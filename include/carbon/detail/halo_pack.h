@@ -35,8 +35,8 @@ env_flag(const char* name,
   if (v == nullptr || *v == '\0') {
     return fallback;
   }
-  return !(std::strcmp(v, "0") == 0 || std::strcmp(v, "off") == 0 ||
-           std::strcmp(v, "false") == 0 || std::strcmp(v, "no") == 0);
+  return !(std::strcmp(v, "0") == 0 || std::strcmp(v, "off") == 0 || std::strcmp(v, "false") == 0 ||
+           std::strcmp(v, "no") == 0);
 }
 
 /** Element widths the type-erased kernels are instantiated for. */
@@ -75,6 +75,29 @@ launch_scatter(const Gpu& gpu,
                const void* stage_region,
                void* field_base,
                const PackKernelArgs& a) -> gpu_error_t;
+
+/**
+ * Fused gather: every step of @p table is covered by one 1D launch (@ref pack_table_decode maps a
+ * block to its step). The table arrays must be device memory readable from @p gpu for as long as
+ * the launch runs. @p stage_base is the staging buffer origin; step @c s uses
+ * @c table.stage_offsets[s].
+ */
+[[nodiscard]] CARBON_API auto
+launch_gather_table(const Gpu& gpu,
+                    gpu_stream_t stream,
+                    std::size_t elem_bytes,
+                    const void* field_base,
+                    void* stage_base,
+                    const PackTable& table) -> gpu_error_t;
+
+/** Inverse of @ref launch_gather_table. */
+[[nodiscard]] CARBON_API auto
+launch_scatter_table(const Gpu& gpu,
+                     gpu_stream_t stream,
+                     std::size_t elem_bytes,
+                     const void* stage_base,
+                     void* field_base,
+                     const PackTable& table) -> gpu_error_t;
 
 }  // namespace carbon::detail::halo_pack
 
