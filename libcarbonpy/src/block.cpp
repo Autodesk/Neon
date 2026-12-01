@@ -36,20 +36,20 @@ block_field_new(BlockGrid* block,
                 void** out_field) -> int {
   switch (components) {
     case 1:
-      *out_field = new BlockGrid::Field<T, 1>(
-          block->newField<T, 1>(carbon::MemorySide::Device, "f"));
+      *out_field =
+          new BlockGrid::Field<T, 1>(block->newField<T, 1>(carbon::MemorySide::Device, "f"));
       return 0;
     case 2:
-      *out_field = new BlockGrid::Field<T, 2>(
-          block->newField<T, 2>(carbon::MemorySide::Device, "f"));
+      *out_field =
+          new BlockGrid::Field<T, 2>(block->newField<T, 2>(carbon::MemorySide::Device, "f"));
       return 0;
     case 3:
-      *out_field = new BlockGrid::Field<T, 3>(
-          block->newField<T, 3>(carbon::MemorySide::Device, "f"));
+      *out_field =
+          new BlockGrid::Field<T, 3>(block->newField<T, 3>(carbon::MemorySide::Device, "f"));
       return 0;
     case 4:
-      *out_field = new BlockGrid::Field<T, 4>(
-          block->newField<T, 4>(carbon::MemorySide::Device, "f"));
+      *out_field =
+          new BlockGrid::Field<T, 4>(block->newField<T, 4>(carbon::MemorySide::Device, "f"));
       return 0;
     default:
       return -1;
@@ -133,8 +133,8 @@ carbonpy_block_new(void** handle,
     const auto all_active = [](const carbon::int64_3d& /*gc*/) -> bool {
       return true;
     };
-    auto block = std::make_unique<BlockGrid>(
-        *sys, carbon::int64_3d{extent_x, extent_y, extent_z}, all_active, "carbonpy_block");
+    auto block = std::make_unique<BlockGrid>(*sys, carbon::int64_3d{extent_x, extent_y, extent_z},
+                                             all_active, "carbonpy_block");
     *handle = block.release();
     return 0;
   } catch (...) {

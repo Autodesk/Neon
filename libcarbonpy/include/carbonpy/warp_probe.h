@@ -25,10 +25,12 @@ struct CarbonProbeFatIdx {
   CarbonDenseIdx idx;
   CarbonDenseSpan span;
 
-  CARBON_WARP_HD CarbonProbeFatIdx() = default;
+  CARBON_WARP_HD
+  CarbonProbeFatIdx() = default;
 
-  CARBON_WARP_HD CarbonProbeFatIdx(const char* bytes,
-                                   size_t n) {
+  CARBON_WARP_HD
+  CarbonProbeFatIdx(const char* bytes,
+                    size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -39,10 +41,12 @@ struct CarbonProbeValidatedIdx {
   CarbonDenseIdx idx;
   int32_t valid;
 
-  CARBON_WARP_HD CarbonProbeValidatedIdx() = default;
+  CARBON_WARP_HD
+  CarbonProbeValidatedIdx() = default;
 
-  CARBON_WARP_HD CarbonProbeValidatedIdx(const char* bytes,
-                                         size_t n) {
+  CARBON_WARP_HD
+  CarbonProbeValidatedIdx(const char* bytes,
+                          size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -89,10 +93,10 @@ probe_set_and_validate(const CarbonDenseSpan& span,
                        int64_t iz) -> CarbonProbeValidatedIdx {
   CarbonProbeValidatedIdx out{};
   out.idx = carbon_dense_set(span, ix, iy, iz);
-  out.valid = (ix >= 0 && iy >= 0 && iz >= 0 && ix < span.logic_x && iy < span.logic_y &&
-               iz < span.logic_z)
-                  ? 1
-                  : 0;
+  out.valid =
+      (ix >= 0 && iy >= 0 && iz >= 0 && ix < span.logic_x && iy < span.logic_y && iz < span.logic_z)
+          ? 1
+          : 0;
   return out;
 }
 

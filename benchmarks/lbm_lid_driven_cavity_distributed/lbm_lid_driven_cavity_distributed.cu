@@ -34,8 +34,8 @@
 #include <carbon/cuda_annotation.h>
 #include <carbon/dense.h>
 #include <carbon/dense_disg.h>
-#include <carbon/dense_distributed.h>
 #include <carbon/dense_disg_distributed.h>
+#include <carbon/dense_distributed.h>
 // CARBON_BACKEND_NAME is "cuda" or "sycl" depending on which backend the
 // library was configured with. Stamped into the JSON report's system block
 // so a sweep that drives both backends from the same scripts/ directory
@@ -75,22 +75,18 @@
 #include <type_traits>
 #include <vector>
 
-
-
 #if __has_include(<nvtx3/nvToolsExt.h>)
-#  include <nvtx3/nvToolsExt.h>
-#  define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
-#  define CARBON_HALO_NVTX_POP()      ::nvtxRangePop()
+#include <nvtx3/nvToolsExt.h>
+#define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
+#define CARBON_HALO_NVTX_POP() ::nvtxRangePop()
 #elif __has_include(<nvToolsExt.h>)
-#  include <nvToolsExt.h>
-#  define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
-#  define CARBON_HALO_NVTX_POP()      ::nvtxRangePop()
+#include <nvToolsExt.h>
+#define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
+#define CARBON_HALO_NVTX_POP() ::nvtxRangePop()
 #else
-#  define CARBON_HALO_NVTX_PUSH(name) ((void)0)
-#  define CARBON_HALO_NVTX_POP()      ((void)0)
+#define CARBON_HALO_NVTX_PUSH(name) ((void)0)
+#define CARBON_HALO_NVTX_POP() ((void)0)
 #endif
-
-
 
 namespace {
 
@@ -150,7 +146,6 @@ struct Options {
   bool hp_halo = false;
   std::string export_dot_path = "";
   std::string export_dot_png_path = "";
-  std::string export_dot_streams_path = "";
   // Opt in to carbon::Skeleton CUDA-graph capture + replay of each ping-pong
   // skeleton. Engaged only for single-GPU / single-stream schedules (the
   // OverlapMode::None single-GPU case); a no-op fallback otherwise.
@@ -233,8 +228,6 @@ build_cli(Options& opts) -> clipp::group {
       (option("--export-dot-png") & value("path", opts.export_dot_png_path)) %
           "Render the launch-matrix schedule to PNG via GraphViz (requires dot on "
           "PATH). Also writes a sibling .dot file.",
-      (option("--export-dot-streams") & value("path", opts.export_dot_streams_path)) %
-          "Write the stream-cluster schedule graph (legacy export_dot format) to PATH.",
       option("--cuda-graph").set(opts.cuda_graph) %
           "Capture + replay each ping-pong skeleton as a CUDA graph (single-GPU / "
           "single-stream only; transparently falls back to eager launch otherwise). "
@@ -704,18 +697,9 @@ run_benchmark(const Options& opts,
           opts.export_dot_png_path);
       return EXIT_FAILURE;
     }
-    CARBON_LOG_INFO("lbm_lid_driven_cavity: wrote launch-matrix PNG to {}", opts.export_dot_png_path);
+    CARBON_LOG_INFO("lbm_lid_driven_cavity: wrote launch-matrix PNG to {}",
+                    opts.export_dot_png_path);
   }
-  if (!opts.export_dot_streams_path.empty()) {
-    if (!sk_ab.export_dot_file(opts.export_dot_streams_path, "lbm_sk_ab")) {
-      CARBON_LOG_ERROR("lbm_lid_driven_cavity: --export-dot-streams failed for {}",
-                       opts.export_dot_streams_path);
-      return EXIT_FAILURE;
-    }
-    CARBON_LOG_INFO("lbm_lid_driven_cavity: wrote stream-cluster DOT to {}",
-                    opts.export_dot_streams_path);
-  }
-
   using Clock = std::chrono::steady_clock;
   using Seconds = std::chrono::duration<double>;
   const int64_t timed_start = opts.no_warmup_skip ? 0 : opts.warmup;
@@ -788,12 +772,12 @@ run_benchmark(const Options& opts,
       }
       const auto now = Clock::now();
       const double elapsed_overall = Seconds(now - overall_started).count();
-      if (world_rank == 0) { 
-        CARBON_LOG_INFO("lbm_lid_driven_cavity: iter {}/{} elapsed={:.3f}s", it + 1, opts.iters,elapsed_overall);
+      if (world_rank == 0) {
+        CARBON_LOG_INFO("lbm_lid_driven_cavity: iter {}/{} elapsed={:.3f}s", it + 1, opts.iters,
+                        elapsed_overall);
       }
     }
     CARBON_HALO_NVTX_POP();
-
   }
 
   try {
@@ -925,7 +909,8 @@ run_benchmark(const Options& opts,
     // Dense-only; those runs still report MLUPS, they just skip the optional
     // VTK export.
 
-    if constexpr (std::is_same_v<Grid, carbon::Dense> || std::is_same_v<Grid, carbon::DenseDistributed>) {
+    if constexpr (std::is_same_v<Grid, carbon::Dense> ||
+                  std::is_same_v<Grid, carbon::DenseDistributed>) {
       // The hot loop alternates sk_ab (reads pop_a, writes pop_b) on even iters
       // with sk_ba (reads pop_b, writes pop_a) on odd. After `iters` iterations
       // the freshest output buffer is therefore pop_b when iters is odd and

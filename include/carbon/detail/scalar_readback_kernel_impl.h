@@ -63,11 +63,11 @@ public:
   launch_on_device(const Stream& stream,
                    DataView view) -> void override {
     ReductionResult<T>& dst = *dst_;
-    if (dst.launch_cursor() == 0U) {
+    if (dst.launch_count(view) == 0U) {
       log::throw_with_log<std::runtime_error>(
           "Kernel::scalar_readback: no preceding reduction launch wrote the device scalar");
     }
-    const size_t slot = dst.active_slot();
+    const size_t slot = dst.active_slot(view);
     dst.system().async_copy(dst.device_allocation(view, slot), dst.host_allocation(view, slot),
                             sizeof(T), stream);
     dst.record_readback_done(view, slot, stream);

@@ -157,7 +157,6 @@ struct Options {
   std::string halo_exchange = "staged";
   std::string export_dot_path = "";
   std::string export_dot_png_path = "";
-  std::string export_dot_streams_path = "";
   // CSV of every rank's cross-rank halo messages of one sk_ab iteration, read from the
   // compiled skeleton.
   std::string export_transfers_path = "";
@@ -251,8 +250,6 @@ build_cli(Options& opts) -> clipp::group {
       (option("--export-dot-png") & value("path", opts.export_dot_png_path)) %
           "Render the launch-matrix schedule to PNG via GraphViz (requires dot on "
           "PATH). Also writes a sibling .dot file.",
-      (option("--export-dot-streams") & value("path", opts.export_dot_streams_path)) %
-          "Write the stream-cluster schedule graph (legacy export_dot format) to PATH.",
       (option("--export-transfers") & value("path", opts.export_transfers_path)) %
           "Write the cross-rank halo messages of one skeleton iteration as CSV to PATH, read "
           "from the compiled skeleton (nothing is launched): one row per rank x message with "
@@ -750,13 +747,6 @@ run_benchmark(const Options& opts,
       return EXIT_FAILURE;
     }
     CARBON_LOG_INFO("lbm_ldc: wrote launch-matrix PNG to {}", opts.export_dot_png_path);
-  }
-  if (!opts.export_dot_streams_path.empty()) {
-    if (!sk_ab.export_streams_dot_file(opts.export_dot_streams_path, "lbm_sk_ab")) {
-      CARBON_LOG_ERROR("lbm_ldc: --export-dot-streams failed for {}", opts.export_dot_streams_path);
-      return EXIT_FAILURE;
-    }
-    CARBON_LOG_INFO("lbm_ldc: wrote stream-cluster DOT to {}", opts.export_dot_streams_path);
   }
   if (!opts.export_transfers_path.empty()) {
     // Collective over all ranks: every rank's messages are read from its compiled sk_ab.

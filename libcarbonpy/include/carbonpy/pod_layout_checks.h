@@ -10,13 +10,14 @@
 
 namespace carbonpy::detail {
 
-#define CARBONPY_CHECK_FIELD(WpType, CType, field)                                       \
-  static_assert(offsetof(WpType, field) == offsetof(CType, field),                       \
+#define CARBONPY_CHECK_FIELD(WpType, CType, field)                 \
+  static_assert(offsetof(WpType, field) == offsetof(CType, field), \
                 "POD layout drift: " #WpType "::" #field " vs " #CType "::" #field)
 
-#define CARBONPY_CHECK_SIZE(WpType, CType)                                               \
-  static_assert(sizeof(WpType) == sizeof(CType),                                         \
-                "POD layout drift: sizeof " #WpType " vs " #CType)
+#define CARBONPY_CHECK_SIZE(WpType, CType)                                           \
+  static_assert(sizeof(WpType) == sizeof(CType), "POD layout drift: sizeof " #WpType \
+                                                 " vs"                               \
+                                                 " " #CType)
 
 inline auto
 check_dense_span_layout() -> void {

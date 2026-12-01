@@ -211,3 +211,17 @@ predecessors feed the head's successors, the tail's predecessors feed the compos
 - [ ] Stale files reintroduced by #86 (not built by CMake): `benchmarks/lbm_lid_driven_cavity_distributed/`,
       `benchmarks/lbm_lid_driven_cavity/scripts/lbm_sweep_config.py`, `dense_distributed_window.patch`
 - [ ] Commit the `carbon` submodule pointer in the outer `ai-repos` repo
+
+## CG implementation experiments (`benchmarks/cg_experiments`)
+
+### Done
+
+- [x] `KernelLoader::read_scalar` + `ScalarView` + `test_reduce_scalar_read`
+- [x] `--impl single|single_fused|chronopoulos|pipelined` (Dense)
+- [x] N=512 Dense / 8 GPU: single_fused ~+13 % vs single
+
+### Open
+
+- [ ] Commit
+- [ ] Wire into a sweep / plot across the four impls
+- [ ] Device-scalar / non-blocking allreduce path for chronopoulos & pipelined

@@ -1,18 +1,14 @@
 # Skeleton DAG export — reference renderings
 
 Visual snapshots of the dependency DAG `carbon::Skeleton` infers from a Jacobi
-ping-pong pipeline, in the stream-cluster format of
-`Skeleton::export_streams_dot` (see `<carbon/skeleton.h>`).
-
-`Skeleton::export_dot()` / `export_dot_file()` / `export_dot_png()` and the
-`log_dot_on_compile` option render the **launch matrix** by default (same as
-`export_launch_matrix_dot()`, see [Launch order listing](#launch-order-listing));
-the stream-cluster graph shown here is `export_streams_dot()` /
-`export_streams_dot_file()`.
+ping-pong pipeline. `Skeleton::export_dot()` / `export_dot_file()` /
+`export_dot_png()` and the `log_dot_on_compile` option render the **launch
+matrix** (same as `export_launch_matrix_dot()`, see
+[Launch order listing](#launch-order-listing)).
 
 | File | Source |
 |------|--------|
-| `jacobi_skeleton.dot` | Raw GraphViz DOT of `export_streams_dot()` for the `examples/jacobi_unified.cu` pipeline (its `--dot` log block printed this format before `export_dot` switched to the launch matrix). |
+| `jacobi_skeleton.dot` | Historical stream-cluster DOT for `examples/jacobi_unified.cu`. Prefer regenerating the launch matrix with `--dot` / `--dot-out` today. |
 | `jacobi_skeleton.svg` | `dot -Tsvg jacobi_skeleton.dot -o jacobi_skeleton.svg` |
 | `jacobi_skeleton.png` | `dot -Tpng -Gdpi=120 jacobi_skeleton.dot -o jacobi_skeleton.png` |
 
@@ -24,16 +20,9 @@ halo_u -> step_ab -> halo_u_next -> step_ba
 
 with two named fields (`u`, `u_next`). Every step has the previous step as a
 direct predecessor, so the multi-stream scheduler collapses the schedule to a
-single stream — visible in the rendering as a single `cluster_stream_0`
-subgraph. Edge labels carry the conflicting field name and the access-mode
-arrows (`u (RW->R)` reads as "predecessor wrote `u`, successor reads `u`");
-node tooltips list each kernel's full token set.
+single stream.
 
 ## Regenerating
-
-`--dot` now logs the launch matrix; to capture the stream-cluster graph again,
-switch the example's `main_pipe.export_dot(...)` call to
-`main_pipe.export_streams_dot(...)` first.
 
 ```bash
 cmake --build build -j
@@ -55,52 +44,71 @@ puts it under `~/.pixi/bin`.
 The Jacobi rendering is single-stream because the DAG is a chain. The
 parallel-sibling subtest in `tests/test_skeleton.cu` exercises a 3-kernel
 pipeline (`copy_uv`, `copy_xy`, `combine_uvxy`) where the first two kernels
-share no fields and land on distinct streams; the resulting DOT has two
-`cluster_stream_0` / `cluster_stream_1` subgraphs and the
-`copy_xy -> combine` edge is rendered dashed-red to flag the cross-stream
-event-mediated dependency. That test does not currently dump the DOT to disk
-— if you want to see the multi-stream rendering, add an `export_streams_dot` call to
-the subtest's `sk` instance and pipe through `dot` the same way.
+share no fields and land on distinct streams; its launch-matrix DOT has
+`stream 0` / `stream 1` columns and cross-stream event sync arrows.
 
 ## Standard overlap scheduling (Neon-style)
 
-For `OverlapMode::None` and `OverlapMode::Standard`, `compile()` lowers a **step
-graph** (data dependencies plus **hint** edges for launch order). Standard OCC
-splits each `(halo, stencil-read compute|reduction)` pair into Internal and
-Boundary steps; reductions add a merge step (`ReduceLaunchMode::Partial` then
-`Merge`). Internal is ordered before the halo; Boundary runs on the halo stream
-right after the halo. A final `compile_prune_syncs_()` pass removes redundant
-waits (already covered by a prior wait, or dominated by a later stronger wait on
-the same stream before the next launch — e.g. an anchor-start wait before a
-stream-0 data-event wait), unused event records, and anchor joins already covered
-by an earlier cross-stream wait.
+For every `OverlapMode`, `compile()` lowers a **step graph** with two edge kinds:
+
+- **Data edges** — finish-before (device events when the endpoints sit on
+  different streams).
+- **Hint edges** — launch-before on the host only (Neon's *scheduling*
+  dependency). They fix issue order without adding events.
+
+Standard OCC splits each `(halo, stencil-read compute|reduction)` pair into
+Internal and Boundary steps; reductions add a merge step
+(`ReduceLaunchMode::Partial` then `Merge`). A hint orders Internal before the
+halo; Boundary runs on the halo stream right after the halo. A final
+`compile_prune_syncs_()` pass removes redundant waits, unused event records, and
+anchor joins already covered by an earlier cross-stream wait.
 
 Extended and TwoWayExtended are further rewrites of the same step graph
 (`compile_step_graph_occ_`). Extended splits each Compute producer of a
 stencil-read field into Boundary then Internal, and the halo waits on the
 Boundary half only, so it overlaps the producer's Internal half. The halves
-write disjoint cells, so Boundary-before-Internal is a hint edge (Neon's
-`scheduling` dependency): it fixes issue order but adds no event. The Boundary
-half runs on the halo stream, so the halo follows it in FIFO order without a
-wait, while the Internal half runs concurrently on stream 0. TwoWayExtended
-also splits Map-only Compute consumers of the stencil's output into Internal +
-Boundary, and Map-pattern Reduction consumers into Partial Internal + Partial
-Boundary + Merge (Neon Two-way Extended OCC), so an Internal reduce can overlap
-the halo. When a consumer only reads what a split producer wrote, each half
-waits on the matching half alone. A stencil reduction gets the same partial +
-merge launches in every mode.
+write disjoint cells, so Boundary-before-Internal is a hint. The Boundary half
+runs on the halo stream (FIFO, no wait), while Internal runs on stream 0.
+TwoWayExtended also splits Map-only Compute consumers of the stencil's output
+into Internal + Boundary, and Map-pattern Reduction consumers into Partial
+Internal + Partial Boundary + Merge. Both the Internal stencil and each Internal
+forward half get a hint to the halo (paper Fig. 4d), so those Internal launches
+precede the exchange on the host. When a consumer only reads what a split
+producer wrote, each half waits on the matching half alone.
+
+### Schedulers (`Options::scheduler` / `CARBON_SKELETON_SCHEDULER`)
+
+- **`Greedy` (default):** one Kahn pass over data + hint edges; that order drives
+  both the greedy stream picker and the host issue sequence.
+- **`NeonBfs`:** Neon's two-BFS plan. Pass 1 levels the graph over **data** edges
+  only — the widest level sets the Normal-stream budget (capped by
+  `max_streams`); nodes in a level prefer a free parent's stream. Pass 2 levels
+  over **data + hint** edges and flattens that into host issue order. Opt in with
+  `Options::scheduler = SchedulerKind::NeonBfs` or
+  `CARBON_SKELETON_SCHEDULER=bfs`.
 
 ## Launch order listing
 
 `Skeleton::export_launch_order()` prints one line per operation issued during a
 single `run()` — anchor fork record/waits, per-step event waits, kernel launches
 (including auto-inserted halos), event records, and anchor join record/waits.
-The same sequence is what the CUDA/HIP graph capture path records when
-`Options::use_cuda_graph` is enabled.
+The same sequence drives CUDA/HIP graph construction when
+`Options::use_cuda_graph` is enabled: multi-stream schedules prefer an explicit
+launch-order stitch (child graph per launch + dependency edges), falling back to
+full stream capture of the eager issue path when reductions share events across
+launches; single-stream schedules still use classic stream capture.
 
-`export_streams_dot()` prefixes each schedule node with `#N` (the launch line number) and
-annotates dashed sync edges with `(rec #R -> wait #W)`. When anchor fork/join is
-active, extra dashed blue edges show the bracket ops.
+**Host state freezes at capture.** Anything the host mutates while issuing the
+schedule (pointers, slot indices, epoch integers, `ReductionResult::view_cursor`)
+is baked into graph nodes and does **not** advance on `cudaGraphLaunch`. Safe
+patterns: device-side counters (replicated `publish_combine` epochs), a single
+`ReductionResult` slot so `read_scalar` / D2H targets never rotate, or peeking
+the frozen host slot with `ReductionResult::value_at_lag(0)` after a post-launch
+origin-stream event (graph-captured `slot_done` events are not host-synchronisable).
+Unsafe: host `advance_inbox_epoch` as a kernel argument, a multi-slot ring with
+in-graph `read_scalar` consumers, host waits on captured events, or assuming
+`wait_value`/`ready` track replays. Distributed NCCL and a detached copy stream
+still ban graphs (`graph_eligible_()`).
 
 `export_launch_matrix_dot()` — the default `export_dot()` — renders the same sequence as a grid: one column per
 stream, one row per operation (anchor syncs, event waits, launches, event
@@ -115,11 +123,10 @@ data dependencies, and the launches each kernel lowers to (`run()` sequence
 number, stream, view) so rows cross-reference the launch matrix.
 
 `benchmarks/jacobi_nvidia` accepts `--dot prefix`, which writes launch-matrix
-`prefix_ab.dot` / `prefix_ba.dot`, stream-cluster sidecars `*_streams.dot`, and
-matching `.txt` launch-order files; add `--dot-matrix` for the kernel lists
-`prefix_ab_kernels.dot` / `prefix_ba_kernels.dot`. LBM `--export-dot` /
-`--export-dot-png` likewise default to the launch matrix (`--export-dot-streams`
-keeps the legacy stream-cluster graph). See `tests/test_skeleton_launch_order.cu`.
+`prefix_ab.dot` / `prefix_ba.dot` and matching `.txt` launch-order files; add
+`--dot-matrix` for the kernel lists `prefix_ab_kernels.dot` /
+`prefix_ba_kernels.dot`. LBM `--export-dot` / `--export-dot-png` write the
+launch matrix. See `tests/test_skeleton_launch_order.cu`.
 
 ## Halo transfer matrix
 
@@ -232,8 +239,8 @@ and `read(f, M)` / `write(f, M)` / `read_write(f, M)` / `L(f, M)` pin one access
 debugging; `Skeleton::region_masks_honoured()` reports the effective setting.
 
 Inspection: `export_kernel_list_dot()` adds a `region {…}` note under each masked access
-chip, `export_streams_dot()` tooltips list each masked token's region, and both option lines show
-`region_masks=ignored` when masks are off. Unmasked pipelines render exactly as before.
+chip, and option lines show `region_masks=ignored` when masks are off. Unmasked
+pipelines render exactly as before.
 
 Costs to keep in mind (numbers from `benchmarks/skeleton_region_mask`, see
 `benchmarks/README.md`):
@@ -244,15 +251,18 @@ Costs to keep in mind (numbers from `benchmarks/skeleton_region_mask`, see
 - Each extra stream costs roughly 1.5–3 µs of host time per iteration (events and
   fork/join). Many tiny disjoint kernels can be slower than the whole-field schedule; cap
   with `Options::max_streams` (2 was best for 16 boundary kernels).
-- CUDA graph capture only covers single-stream schedules; with `use_cuda_graph` a masked
-  multi-stream schedule falls back to eager launches (logged at compile).
-  `max_streams = 1` keeps it capturable.
+- CUDA graphs: multi-stream OCC is eligible when there is no detached copy stream,
+  no distributed NCCL, and no host OpenMP kernels. Schedules without Reduction
+  kernels stitch child graphs from the launch-order matrix; schedules with
+  reductions capture the full multi-stream eager path into one executable graph
+  (shared `ReductionResult` events cannot span separate child captures). Single-stream
+  remains classic stream capture. `max_streams = 1` keeps the simplest capture shape.
 
 `examples/region_mask_cube.cu` is the minimal starting point: on a cube, one kernel fills
 the boundary voxels and two update the interior of the same field, and the printed schedule
 shows the boundary kernel running beside the interior chain (one stream with masks ignored).
 `examples/region_mask_bc.cu` is the end-to-end walk-through (interior stencil + Dirichlet
-boundary kernel, 3 streams vs 1, bit-identical check, `--dot` for both DOT views);
+boundary kernel, 3 streams vs 1, bit-identical check, `--dot` for the launch matrix);
 `tests/test_skeleton_region_mask.cu` pins the semantics.
 
 ## SubGrid (compact iteration over a region)

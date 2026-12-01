@@ -29,7 +29,11 @@ using Idx = ::carbon::detail::dense::Idx;
 using ValidatedIdx = ::carbon::detail::Validated<Idx>;
 
 /** Compile-time storage-map selector for device-kernel specialisation. */
-enum class StorageKind : uint8_t { Slab = 0, Pencil = 1, Brick = 2 };
+enum class StorageKind : uint8_t {
+  Slab = 0,
+  Pencil = 1,
+  Brick = 2
+};
 
 /**
  * The Boundary shell as six disjoint boxes over the owned extent. Per axis the low / high band
@@ -102,9 +106,8 @@ public:
         global_extent_(global_extent),
         xy_slab_elements_(xy_slab_elements),
         y_stride_(y_stride > 0 ? y_stride : haloed_extent.x),
-        component_stride_(component_stride > 0
-                              ? component_stride
-                              : lead_pad + haloed_extent.z * xy_slab_elements),
+        component_stride_(component_stride > 0 ? component_stride
+                                               : lead_pad + haloed_extent.z * xy_slab_elements),
         lead_pad_(lead_pad),
         offset_(offset),
         halo_(halo),
@@ -112,7 +115,8 @@ public:
         legacy_slab_(legacy_slab),
         origin_(origin),
         spacing_(spacing),
-        shell_bands_cache_(make_shell_bands_(haloed_extent, halo)) {}
+        shell_bands_cache_(make_shell_bands_(haloed_extent,
+                                             halo)) {}
 
   /**
    * Construct a span over its @b storage (haloed) extent.
@@ -469,8 +473,8 @@ private:
     const int64_t rx = n.x - b.lo.x;
     const int64_t ry = n.y - b.lo.y;
     const int64_t rz = n.z - b.lo.z;
-    b.hi = int64_3d{halo.x < rx ? halo.x : rx, halo.y < ry ? halo.y : ry,
-                    halo.z < rz ? halo.z : rz};
+    b.hi =
+        int64_3d{halo.x < rx ? halo.x : rx, halo.y < ry ? halo.y : ry, halo.z < rz ? halo.z : rz};
     const int64_t mz = n.z - b.lo.z - b.hi.z;  // middle extents (>= 0 by the clamps)
     const int64_t my = n.y - b.lo.y - b.hi.y;
     b.vol[0] = n.x * n.y * b.lo.z;
@@ -701,7 +705,8 @@ struct TypedSpan : Span {
   static constexpr StorageKind kind = Kind;
 
   CARBON_HD constexpr TypedSpan() noexcept = default;
-  CARBON_HD constexpr explicit TypedSpan(Span span) noexcept : Span(span) {}
+  CARBON_HD constexpr explicit TypedSpan(Span span) noexcept
+      : Span(span) {}
 };
 
 }  // namespace carbon::detail::dense_distributed

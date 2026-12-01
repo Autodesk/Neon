@@ -109,9 +109,7 @@ ProcessGrid::custom(int32_t world_size,
   }
   if (px <= 0 || py <= 0 || pz <= 0) {
     log::throw_with_log<std::invalid_argument>(
-        "carbon::ProcessGrid::custom: all dimensions must be > 0 (got px={}, py={}, pz={})",
-        px,
-        py,
+        "carbon::ProcessGrid::custom: all dimensions must be > 0 (got px={}, py={}, pz={})", px, py,
         pz);
     return ProcessGrid{};
   }
@@ -148,16 +146,11 @@ ProcessGrid::coords_of(int32_t rank) const -> int32_3d {
 
 auto
 ProcessGrid::rank_of(int32_3d coords) const -> int32_t {
-  if (coords.x < 0 || coords.x >= dims_.x || coords.y < 0 || coords.y >= dims_.y ||
-      coords.z < 0 || coords.z >= dims_.z) {
+  if (coords.x < 0 || coords.x >= dims_.x || coords.y < 0 || coords.y >= dims_.y || coords.z < 0 ||
+      coords.z >= dims_.z) {
     log::throw_with_log<std::out_of_range>(
-        "carbon::ProcessGrid::rank_of: coords ({}, {}, {}) outside grid ({}, {}, {})",
-        coords.x,
-        coords.y,
-        coords.z,
-        dims_.x,
-        dims_.y,
-        dims_.z);
+        "carbon::ProcessGrid::rank_of: coords ({}, {}, {}) outside grid ({}, {}, {})", coords.x,
+        coords.y, coords.z, dims_.x, dims_.y, dims_.z);
     return -1;
   }
 

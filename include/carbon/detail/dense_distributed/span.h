@@ -29,7 +29,11 @@ using Idx = ::carbon::detail::dense::Idx;
 using ValidatedIdx = ::carbon::detail::Validated<Idx>;
 
 /** Compile-time storage-map selector for device-kernel specialisation. */
-enum class StorageKind : uint8_t { Slab = 0, Pencil = 1, Brick = 2 };
+enum class StorageKind : uint8_t {
+  Slab = 0,
+  Pencil = 1,
+  Brick = 2
+};
 
 /**
  * Box of owned cells, in @b buffer-relative coordinates, that one kernel launch iterates over.
@@ -127,7 +131,7 @@ class Span {
   bool legacy_slab_{false};
   float32_3d origin_{};
   float spacing_{1.0F};
-  StorageKind kind_{StorageKind::Brick};   
+  StorageKind kind_{StorageKind::Brick};
   // Box this span instance iterates over. Defaults to the Standard window (all owned cells); the
   // launcher swaps it per launch via with_window(). Carried *in the span* (not as a separate kernel
   // argument) because that is the encoding ptxas turns into the leanest address math -- see
@@ -154,9 +158,8 @@ public:
         global_extent_(global_extent),
         xy_slab_elements_(xy_slab_elements),
         y_stride_(y_stride > 0 ? y_stride : haloed_extent.x),
-        component_stride_(component_stride > 0
-                              ? component_stride
-                              : lead_pad + haloed_extent.z * xy_slab_elements),
+        component_stride_(component_stride > 0 ? component_stride
+                                               : lead_pad + haloed_extent.z * xy_slab_elements),
         lead_pad_(lead_pad),
         offset_(offset),
         halo_(halo),
@@ -164,11 +167,14 @@ public:
         legacy_slab_(legacy_slab),
         origin_(origin),
         spacing_(spacing),
-        kind_(compute_kind_(haloed_extent, global_extent, offset, halo)),
+        kind_(compute_kind_(haloed_extent,
+                            global_extent,
+                            offset,
+                            halo)),
         window_origin_(halo),
-        window_extent_(int64_3d{haloed_extent.x - 2 * halo.x, haloed_extent.y - 2 * halo.y,
-                                haloed_extent.z - 2 * halo.z})
-        {}
+        window_extent_(int64_3d{haloed_extent.x - 2 * halo.x,
+                                haloed_extent.y - 2 * halo.y,
+                                haloed_extent.z - 2 * halo.z}) {}
 
   /**
    * Construct a span over its @b storage (haloed) extent.
@@ -438,8 +444,8 @@ public:
     const int64_t my = n.y - b.lo.y - b.hi.y;
     ViewWindowSet set;
     set.push(ViewWindow{int64_3d{halo_.x, halo_.y, halo_.z}, int64_3d{n.x, n.y, b.lo.z}});
-    set.push(ViewWindow{int64_3d{halo_.x, halo_.y, halo_.z + n.z - b.hi.z},
-                        int64_3d{n.x, n.y, b.hi.z}});
+    set.push(
+        ViewWindow{int64_3d{halo_.x, halo_.y, halo_.z + n.z - b.hi.z}, int64_3d{n.x, n.y, b.hi.z}});
     set.push(ViewWindow{int64_3d{halo_.x, halo_.y, halo_.z + b.lo.z}, int64_3d{n.x, b.lo.y, mz}});
     set.push(ViewWindow{int64_3d{halo_.x, halo_.y + n.y - b.hi.y, halo_.z + b.lo.z},
                         int64_3d{n.x, b.hi.y, mz}});
@@ -616,8 +622,8 @@ private:
     const int64_t rx = n.x - b.lo.x;
     const int64_t ry = n.y - b.lo.y;
     const int64_t rz = n.z - b.lo.z;
-    b.hi = int64_3d{halo.x < rx ? halo.x : rx, halo.y < ry ? halo.y : ry,
-                    halo.z < rz ? halo.z : rz};
+    b.hi =
+        int64_3d{halo.x < rx ? halo.x : rx, halo.y < ry ? halo.y : ry, halo.z < rz ? halo.z : rz};
     const int64_t mz = n.z - b.lo.z - b.hi.z;  // middle extents (>= 0 by the clamps)
     const int64_t my = n.y - b.lo.y - b.hi.y;
     b.vol[0] = n.x * n.y * b.lo.z;
@@ -651,7 +657,6 @@ private:
     }
     return StorageKind::Brick;
   }
-
 
   /** Owned-local cell of linear shell index @p t in [0, bands.total); x varies fastest. */
   [[nodiscard]] CARBON_HD constexpr auto
@@ -876,7 +881,8 @@ struct TypedSpan : Span {
   static constexpr StorageKind kind = Kind;
 
   CARBON_HD constexpr TypedSpan() noexcept = default;
-  CARBON_HD constexpr explicit TypedSpan(Span span) noexcept : Span(span) {}
+  CARBON_HD constexpr explicit TypedSpan(Span span) noexcept
+      : Span(span) {}
 };
 
 }  // namespace carbon::detail::dense_distributed

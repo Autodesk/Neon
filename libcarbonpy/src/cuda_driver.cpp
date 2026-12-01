@@ -4,10 +4,10 @@
 #include <carbonpy/detail/field_box.h>
 
 #include <carbon/access_token.h>
+#include <carbon/block.h>
 #include <carbon/boundary_mode.h>
 #include <carbon/data_view.h>
 #include <carbon/dense.h>
-#include <carbon/block.h>
 #include <carbon/detail/block/static_block.h>
 #include <carbon/kernel.h>
 #include <carbon/mgrid.h>
@@ -214,7 +214,8 @@ public:
             int shared_memory_bytes,
             void** kernel_params) const -> int {
     return launch_on_native_stream(gpu_id, function, bounds, block_dim, shared_memory_bytes,
-                                   kernel_params, stream_at(stream_slot, static_cast<size_t>(gpu_id)));
+                                   kernel_params,
+                                   stream_at(stream_slot, static_cast<size_t>(gpu_id)));
   }
 
 private:
@@ -293,8 +294,7 @@ fill_span(carbon::Dense* dense,
   out->global_x = global.x;
   out->global_y = global.y;
   out->global_z = global.z;
-  out->boundary_mode =
-      span.boundary_mode() == carbon::BoundaryMode::PeriodicZ ? 1 : 0;
+  out->boundary_mode = span.boundary_mode() == carbon::BoundaryMode::PeriodicZ ? 1 : 0;
   out->data_view = static_cast<int32_t>(view);
   return 0;
 }
@@ -329,8 +329,8 @@ fill_partition(FieldBox* box,
     out->data_ptr = reinterpret_cast<uint64_t>(part.ptr());
     out->span = CarbonDenseSpan{};
     if (box->dense != nullptr) {
-      fill_span(static_cast<carbon::Dense*>(box->dense), device,
-                carbon::DataView::Standard, &out->span);
+      fill_span(static_cast<carbon::Dense*>(box->dense), device, carbon::DataView::Standard,
+                &out->span);
     }
     return 0;
   };
@@ -369,9 +369,9 @@ launch_dense_gpu(DenseContainer* container,
     // No user params: partitions + span are baked into the kernel as constants.
     void* params[1];
     params[0] = &bounds;
-    return container->driver->launch_on_native_stream(static_cast<int>(gpu),
-                                                    static_cast<CUfunction>(container->hooks[idx]),
-                                                    bounds, 256, 0, params, stream);
+    return container->driver->launch_on_native_stream(
+        static_cast<int>(gpu), static_cast<CUfunction>(container->hooks[idx]), bounds, 256, 0,
+        params, stream);
   }
   if (container->field_count == 1) {
     const auto& part = container->parts[gpu];
@@ -379,9 +379,9 @@ launch_dense_gpu(DenseContainer* container,
     params[0] = &bounds;
     params[1] = const_cast<CarbonDensePartition*>(&part);
     params[2] = const_cast<CarbonDenseSpan*>(&span);
-    return container->driver->launch_on_native_stream(static_cast<int>(gpu),
-                                                    static_cast<CUfunction>(container->hooks[idx]),
-                                                    bounds, 256, 0, params, stream);
+    return container->driver->launch_on_native_stream(
+        static_cast<int>(gpu), static_cast<CUfunction>(container->hooks[idx]), bounds, 256, 0,
+        params, stream);
   }
   if (container->field_count == 2) {
     const size_t base = gpu * 2U;
@@ -391,9 +391,9 @@ launch_dense_gpu(DenseContainer* container,
     params[2] = const_cast<CarbonDenseSpan*>(&span);
     params[3] = const_cast<CarbonDensePartition*>(&container->parts[base + 1U]);
     params[4] = const_cast<CarbonDenseSpan*>(&span);
-    return container->driver->launch_on_native_stream(static_cast<int>(gpu),
-                                                    static_cast<CUfunction>(container->hooks[idx]),
-                                                    bounds, 256, 0, params, stream);
+    return container->driver->launch_on_native_stream(
+        static_cast<int>(gpu), static_cast<CUfunction>(container->hooks[idx]), bounds, 256, 0,
+        params, stream);
   }
   return -1;
 }
@@ -405,8 +405,8 @@ run_dense_container(DenseContainer* container,
                     bool sync_at_end) -> int {
   const size_t n = container->driver->gpu_count();
   for (size_t g = 0; g < n; ++g) {
-    const int rc = launch_dense_gpu(container, g, view,
-                                    container->driver->stream_at(stream_slot, g));
+    const int rc =
+        launch_dense_gpu(container, g, view, container->driver->stream_at(stream_slot, g));
     if (rc != 0) {
       return rc;
     }
@@ -482,8 +482,8 @@ carbonpy_dense_container_new(void** handle,
   try {
     auto* driver = static_cast<CudaDriver*>(driver_handle);
     auto* dense = static_cast<carbon::Dense*>(dense_handle);
-    *handle = new DenseContainer(driver, dense, kernel_hooks, hook_count, field_count,
-                                 capture != 0);
+    *handle =
+        new DenseContainer(driver, dense, kernel_hooks, hook_count, field_count, capture != 0);
     return 0;
   } catch (...) {
     return -1;
@@ -646,17 +646,17 @@ make_bounds_block(const CarbonBlockSpan& span,
   out->shape[2] = span.mem_y;
   out->shape[3] = span.mem_z;
   out->size = static_cast<size_t>(span.iter_block_count) * static_cast<size_t>(span.mem_x) *
-              static_cast<size_t>(span.mem_y) *               static_cast<size_t>(span.mem_z);
+              static_cast<size_t>(span.mem_y) * static_cast<size_t>(span.mem_z);
 }
 
 }  // namespace
 
 extern "C" auto
 carbonpy_block_container_new(void** handle,
-                               void* driver_handle,
-                               void* block_handle,
-                               void** kernel_hooks,
-                               int hook_count) -> int {
+                             void* driver_handle,
+                             void* block_handle,
+                             void** kernel_hooks,
+                             int hook_count) -> int {
   if (handle == nullptr || driver_handle == nullptr || block_handle == nullptr ||
       kernel_hooks == nullptr) {
     return -1;
@@ -747,7 +747,6 @@ carbonpy_block_container_run(void* container_handle,
     return -1;
   }
 }
-
 
 using MGridSBlock = carbon::DefaultMultiResBlock;
 using MGridGrid = carbon::MultiResBlock<MGridSBlock>;
@@ -1081,9 +1080,9 @@ launch_block_gpu(BlockContainer* container,
   params[0] = &bounds;
   params[1] = const_cast<CarbonBlockPartition*>(&part);
   params[2] = const_cast<CarbonBlockSpan*>(&span);
-  return container->driver->launch_on_native_stream(
-      static_cast<int>(gpu), static_cast<CUfunction>(container->hooks[idx]), bounds, 256, 0,
-      params, stream);
+  return container->driver->launch_on_native_stream(static_cast<int>(gpu),
+                                                    static_cast<CUfunction>(container->hooks[idx]),
+                                                    bounds, 256, 0, params, stream);
 }
 
 auto
@@ -1110,9 +1109,9 @@ launch_mgrid_gpu(MgridContainer* container,
   params[0] = &bounds;
   params[1] = const_cast<CarbonBlockPartition*>(&part);
   params[2] = const_cast<CarbonBlockSpan*>(&span);
-  return container->driver->launch_on_native_stream(
-      static_cast<int>(gpu), static_cast<CUfunction>(container->hooks[idx]), bounds, 256, 0,
-      params, stream);
+  return container->driver->launch_on_native_stream(static_cast<int>(gpu),
+                                                    static_cast<CUfunction>(container->hooks[idx]),
+                                                    bounds, 256, 0, params, stream);
 }
 
 auto
@@ -1130,7 +1129,8 @@ run_container_entry(int kind,
       auto* container = static_cast<BlockContainer*>(handle);
       const size_t n = container->driver->gpu_count();
       for (size_t g = 0; g < n; ++g) {
-        const int rc = launch_block_gpu(container, g, view, container->driver->stream_at(stream_slot, g));
+        const int rc =
+            launch_block_gpu(container, g, view, container->driver->stream_at(stream_slot, g));
         if (rc != 0) {
           return rc;
         }

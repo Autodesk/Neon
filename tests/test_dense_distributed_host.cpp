@@ -123,7 +123,11 @@ struct Rank {
   std::vector<uint64_t> stage;
 };
 
-enum class Semantic { Standard, Lattice, LatticeDistributed };
+enum class Semantic {
+  Standard,
+  Lattice,
+  LatticeDistributed
+};
 
 struct World {
   ProcessGrid pg = ProcessGrid::custom(1, 1, 1, 1);
@@ -492,12 +496,13 @@ verify_lattice_distributed_faces(const World& w) -> size_t {
             const bool halo_x = x < rk.g.halo.x || x >= rk.g.halo.x + rk.g.owned.x;
             const bool halo_y = y < rk.g.halo.y || y >= rk.g.halo.y + rk.g.owned.y;
             const bool halo_z = z < rk.g.halo.z || z >= rk.g.halo.z + rk.g.owned.z;
-            if (static_cast<int>(halo_x) + static_cast<int>(halo_y) + static_cast<int>(halo_z) != 1) {
+            if (static_cast<int>(halo_x) + static_cast<int>(halo_y) + static_cast<int>(halo_z) !=
+                1) {
               continue;
             }
             const Axis axis = halo_x ? Axis::X : (halo_y ? Axis::Y : Axis::Z);
-            const size_t idx = static_cast<size_t>(c * rk.comp_stride + z * rk.g.pitch +
-                                                   y * rk.g.haloed.x + x);
+            const size_t idx =
+                static_cast<size_t>(c * rk.comp_stride + z * rk.g.pitch + y * rk.g.haloed.x + x);
             const uint64_t marker =
                 kMarker ^ (static_cast<uint64_t>(i + 1) << 40) ^ static_cast<uint64_t>(idx);
             std::array<int64_t, 3> gw{};
@@ -1288,8 +1293,8 @@ run_scenario(const Scenario& s,
           " semantic=" + (s.lattice_distributed ? "lattice-distributed" : "lattice-or-standard") +
           " pad=" + std::to_string(s.pad);
   const ProcessGrid pg = ProcessGrid::custom(s.px * s.py * s.pz, s.px, s.py, s.pz);
-  World packed = make_world(pg, s.bm, {s.gx, s.gy, s.gz}, {s.hx, s.hy, s.hz}, s.comps,
-                            s.lattice_q, s.lattice_distributed, s.pad);
+  World packed = make_world(pg, s.bm, {s.gx, s.gy, s.gz}, {s.hx, s.hy, s.hz}, s.comps, s.lattice_q,
+                            s.lattice_distributed, s.pad);
   World oracle = packed;  // identical start state
 
   // Old path: run-based X, Y, Z.
@@ -1319,8 +1324,8 @@ run_scenario(const Scenario& s,
   total_checked +=
       verify(packed, &oracle, true, pack_z);  // ...and the packed result must match it bit for bit
   if (packed.semantic == Semantic::LatticeDistributed) {
-    const size_t face_checked = verify_lattice_distributed_faces(oracle) +
-                                verify_lattice_distributed_faces(packed);
+    const size_t face_checked =
+        verify_lattice_distributed_faces(oracle) + verify_lattice_distributed_faces(packed);
     CHECK(face_checked > 0U);
     total_checked += face_checked;
   }
@@ -1341,9 +1346,10 @@ main() {
   size_t geom_neighbours = 0;
   const size_t geom_cases = part_b_geometry(geom_cells, geom_neighbours);
   const size_t validation_cases = part_b_global_validation();
-  std::printf("geometry cases=%zu  owned cells checked=%zu  neighbour reads checked=%zu  "
-              "global-validation cases=%zu\n",
-              geom_cases, geom_cells, geom_neighbours, validation_cases);
+  std::printf(
+      "geometry cases=%zu  owned cells checked=%zu  neighbour reads checked=%zu  "
+      "global-validation cases=%zu\n",
+      geom_cases, geom_cells, geom_neighbours, validation_cases);
 
   size_t vtk_shards = 0;
   size_t vtk_empty = 0;

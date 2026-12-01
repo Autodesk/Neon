@@ -51,6 +51,7 @@
 #include <carbon/detail/gpu.h>
 #include <carbon/detail/kernel_impl.h>
 #include <carbon/detail/launch_traits.h>
+#include <carbon/detail/per_gpu_buffer.h>
 #include <carbon/detail/reduce_scalar_tokens.h>
 #include <carbon/detail/reduce_stages.h>
 #include <carbon/logging.h>
@@ -71,6 +72,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -335,6 +337,62 @@ public:
   }
 
   /**
+   * Per-GPU launch needs the replicated combine (see @ref replicated_combine_ ): CUDA-like
+   * device TU, 2..kMaxInboxGpus local GPUs and no cross-rank stage 3 (the NCCL all-reduce is
+   * a collective over every local GPU).
+   */
+  [[nodiscard]] auto
+  per_gpu_capable(reduce::ReduceLaunchMode /*mode*/) const noexcept -> bool override {
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+    return replicated_combine_();
+#else
+    return false;
+#endif
+  }
+
+  /**
+   * GPU @p gpu 's share of @ref launch_reduction_phase : stage 1 and the replicated combine
+   * into its own replica (Full / Partial), or the local Internal/Boundary merge (Merge);
+   * the root also issues the readback. The GPUs synchronise on device flags; Full and
+   * Partial also rendezvous every host thread at phase 0 when @c rendezvous.host_fan_in()
+   * asks for a host-side barrier (see @c Skeleton::compile_graph_level_plan_ ).
+   */
+  auto
+  launch_gpu(const ::carbon::Stream& stream,
+             DataView view,
+             reduce::ReduceLaunchMode mode,
+             size_t gpu,
+             const GpuRendezvous& rendezvous) -> void override {
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+    ReductionResult<T>& dst = *dst_;
+    const DataView slot_view = mode == reduce::ReduceLaunchMode::Merge ? DataView::Standard : view;
+    (void)dst.begin_launch_slot_gpu(slot_view, stream, gpu);
+    if (mode == reduce::ReduceLaunchMode::Merge) {
+      throw_stage1_(merge_gpu_(stream, gpu), gpu, view);
+    } else {
+      const bool block_atomic = reduce_options_.finalize == reduce::ReduceFinalize::BlockAtomic;
+      Stage1Outcome o = stage1_gpu_(stream, view, gpu, block_atomic);
+      if (o.stage == nullptr) {
+        o = publish_combine_gpu_(stream, view, gpu, mode == reduce::ReduceLaunchMode::Partial);
+      }
+      throw_stage1_(o, gpu, view);
+      if (rendezvous.host_fan_in()) {
+        rendezvous.arrive(0U, gpu);
+        for (size_t h = 0; h < grid_.gpu_count(); ++h) {
+          rendezvous.wait(0U, h);
+        }
+      }
+    }
+    if (gpu == static_cast<size_t>(dst.root_local_gpu()) &&
+        mode != reduce::ReduceLaunchMode::Partial) {
+      readback_root_(stream, slot_view);
+    }
+#else
+    KernelImpl::launch_gpu(stream, view, mode, gpu, rendezvous);
+#endif
+  }
+
+  /**
    * @brief Run stage 1 (fused map + block-reduce) and stage 2 (cub::DeviceReduce::Reduce)
    *        for the requested @p view on every local GPU, then async-D→H copy the
    *        per-view final into @c dst.host_data(view) . Asynchronous: the caller must
@@ -363,168 +421,52 @@ public:
     ReductionResult<T>& dst = *dst_;
     (void)dst.begin_launch_slot(view, stream);
     const size_t gpu_count = grid_.gpu_count();
-    const size_t view_idx = static_cast<size_t>(view);
     // Used only in the CUDALIKE device branch below; a host-compiled TU (or the
     // SYCL branch) leaves it unreferenced, so silence the unused-alias warning.
     using Traits [[maybe_unused]] = ReduceLaunchTraits<Grid>;
 
 #if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
     const bool block_atomic = reduce_options_.finalize == reduce::ReduceFinalize::BlockAtomic;
-    // Per-GPU stage-1 outcome captured inside the OpenMP region so exceptions
-    // never cross the parallel boundary; the diagnostics are raised serially
-    // after the fan-out. `stage` names the first failing step for the message.
-    struct Stage1Outcome {
-      gpu_error_t err{gpu_success};
-      const char* stage{nullptr};
-      int64_t sized{0};
-      int64_t requested{0};
-      int device_id{0};
-    };
-    std::vector<Stage1Outcome> outcomes(gpu_count);
     // Fan the per-GPU stage-1 launches (map + block-reduce + DeviceReduce) out
     // across one host thread per GPU — same rationale as the compute path:
     // each iteration pins its device and issues async work, so a serial loop
     // staircases the GPU start times. Single-GPU stays on the serial path.
+    // Outcomes are captured inside the region so exceptions never cross it.
+    // With the replicated combine each GPU also folds every partial into its own replica
+    // right after its stage 1 (device flags, no events, no root broadcast).
+    const bool replicated = replicated_combine_();
+    PerGpuBuffer<Stage1Outcome> outcomes(gpu_count);
 #pragma omp parallel for num_threads(static_cast<int>(gpu_count)) if (gpu_count > 1)
     for (size_t g_idx = 0; g_idx < gpu_count; ++g_idx) {
-      const auto span = grid_.spans()[g_idx];
-      const int64_t blocks = Traits::stage1_unit_count(grid_, g_idx, view, dense_stage1_threads_,
-                                                       dense_stage1_threads_y_);
-      const int64_t iter_cells = Traits::iter_cell_count(grid_, g_idx, view);
-      if (blocks > stage1_scratch_blocks_per_gpu_[g_idx]) {
-        // Sanity check: the ctor sizes scratch from the maximum over all DataViews; if this
-        // trips, the trait's @c stage1_unit_count for this view exceeds that maximum.
-        outcomes[g_idx] = {gpu_success, "sizing", stage1_scratch_blocks_per_gpu_[g_idx], blocks, 0};
-        continue;
-      }
-
-      // Single-GPU short-circuit: stage 2 writes the per-GPU result straight into the
-      // destination's per-view final slot, since there are no other GPUs to combine
-      // with. Multi-GPU writes into dst.gpu_partial(view, g_idx) and then the stage-2
-      // combine kernel folds those into device_view_[view] on the root GPU.
-      T* const stage2_out =
-          gpu_count == 1U ? dst.device_data(view) : dst.gpu_partial(view, g_idx).data();
-
-      const gpu_stream_t cuda_stream = stream[g_idx].get();
-
-      // Pin the current CUDA device to this slab's GPU before any direct CUDA / CUB
-      // call. typed_launch (used by stage 1 below) sets the device internally, but the
-      // empty-domain shortcut and the stage-1.5 cub::DeviceReduce::Reduce after stage 1
-      // both go through the runtime API directly and would land on whatever device a
-      // prior iteration / launch left current — fine on single-GPU, fatal cross-GPU
-      // (cudaErrorInvalidResourceHandle on streams from other devices). Under the
-      // OpenMP fan-out each host thread owns one GPU, so the per-thread current
-      // device set here is not clobbered by a sibling iteration.
-      const detail::Gpu& gpu = grid_.system().gpu_group().devices()[g_idx];
-      const gpu_error_t set_err = gpu_set_device(gpu.device_id());
-      if (set_err != gpu_success) {
-        outcomes[g_idx] = {set_err, "gpu_set_device", 0, 0, gpu.device_id()};
-        continue;
-      }
-
-      const detail::Allocation<T>& stage2_alloc =
-          gpu_count == 1U ? dst.device_allocation(view) : dst.gpu_partial(view, g_idx);
-
-      if (Traits::is_empty_domain(grid_, g_idx, view)) {
-        if (block_atomic) {
-          try {
-            grid_.system().async_memset(stage2_alloc, 0, sizeof(T), stream);
-          } catch (const std::exception&) {
-            outcomes[g_idx] = {gpu_success, "async_memset", 0, 0, 0};
-          }
-        } else {
-          // Empty domain: write the identity into stage2_out. DeviceReduce::Reduce
-          // with num_items=0 writes init verbatim.
-          size_t temp_bytes = cub_temp_bytes_[g_idx];
-          const gpu_error_t err =
-              gpucub::DeviceReduce::Reduce(cub_temp_storage_[view_idx][g_idx].data(), temp_bytes,
-                                           partials_[view_idx][g_idx].data(), stage2_out,
-                                           /*num_items=*/0, op_, op_.identity(), cuda_stream);
-          if (err != gpu_success) {
-            outcomes[g_idx] = {err, "empty-domain DeviceReduce::Reduce", 0, 0, 0};
-          }
-        }
-        continue;
-      }
-
-      // Stage 1: fused map + block-reduce. Trait absorbs the kernel-choice variation
-      // (dense / disg / block) and the arg-shape variation (block has no iter_cells).
-      KernelLoader ctx{static_cast<unsigned>(g_idx), KernelTarget::Device,
-                       KernelLoaderPhase::Launch};
-      auto device_fn = loading_fn_(ctx);
-      using F = decltype(device_fn);
-      Traits::template assert_reduce_fn<F, T, Op>();
-
-      if (block_atomic) {
-        try {
-          grid_.system().async_memset(stage2_alloc, 0, sizeof(T), stream);
-        } catch (const std::exception&) {
-          outcomes[g_idx] = {gpu_success, "async_memset", 0, 0, 0};
-          continue;
-        }
-        const gpu_error_t launch_err = Traits::template cuda_stage1_block_atomic<F, T, Op>(
-            gpu, blocks, shared_mem_, cuda_stream, span, view, device_fn, op_, op_.identity(),
-            stage2_out, iter_cells, dense_stage1_threads_, dense_stage1_threads_y_);
-        if (launch_err != gpu_success) {
-          outcomes[g_idx] = {launch_err, "stage-1 block-atomic reduce launch", 0, 0, 0};
-        }
-        continue;
-      }
-
-      const gpu_error_t launch_err = Traits::template cuda_stage1<F, T, Op>(
-          gpu, blocks, shared_mem_, cuda_stream, span, view, device_fn, op_, op_.identity(),
-          partials_[view_idx][g_idx].data(), iter_cells, dense_stage1_threads_,
-          dense_stage1_threads_y_);
-      if (launch_err != gpu_success) {
-        outcomes[g_idx] = {launch_err, "stage-1 grid_reduce_kernel launch", 0, 0, 0};
-        continue;
-      }
-
-      // Stage 1.5: DeviceReduce over the per-block partials into stage2_out.
-      size_t temp_bytes = cub_temp_bytes_[g_idx];
-      const gpu_error_t reduce_err = gpucub::DeviceReduce::Reduce(
-          cub_temp_storage_[view_idx][g_idx].data(), temp_bytes, partials_[view_idx][g_idx].data(),
-          stage2_out, static_cast<int>(blocks), op_, op_.identity(), cuda_stream);
-      if (reduce_err != gpu_success) {
-        outcomes[g_idx] = {reduce_err, "stage-1.5 DeviceReduce::Reduce", 0, 0, 0};
+      outcomes[g_idx] = stage1_gpu_(stream, view, g_idx, block_atomic);
+      if (replicated && outcomes[g_idx].stage == nullptr) {
+        outcomes[g_idx] = publish_combine_gpu_(stream, view, g_idx, defer_host_copy);
       }
     }
-
     for (size_t g_idx = 0; g_idx < gpu_count; ++g_idx) {
-      const Stage1Outcome& o = outcomes[g_idx];
-      if (o.stage == nullptr) {
-        continue;
+      throw_stage1_(outcomes[g_idx], g_idx, view);
+    }
+    if (replicated) {
+      if (!defer_host_copy) {
+        readback_root_(stream, view);
       }
-      using namespace std::string_view_literals;
-      if (o.stage == "sizing"sv) {
-        log::throw_with_log<std::runtime_error>(
-            "Kernel::reduce::launch: view {} requires {} stage-1 units on local GPU {} but the "
-            "ctor only sized {} (ReduceLaunchTraits::stage1_unit_count for this view exceeds "
-            "the per-view maximum?)",
-            ::carbon::to_string(view), o.requested, g_idx, o.sized);
-      }
-      if (o.stage == "gpu_set_device"sv) {
-        log::throw_with_log<std::runtime_error>(
-            "Kernel::reduce::launch: gpu_set_device({}) on local GPU {} failed: {} (gpu error "
-            "{})",
-            o.device_id, g_idx, gpu_error_string(o.err), static_cast<int>(o.err));
-      }
-      if (o.stage == "async_memset"sv) {
-        log::throw_with_log<std::runtime_error>(
-            "Kernel::reduce::launch: System::async_memset on local GPU {} failed", g_idx);
-      }
-      log::throw_with_log<std::runtime_error>(
-          "Kernel::reduce::launch: {} on local GPU {} failed: {} (gpu error {})", o.stage, g_idx,
-          gpu_error_string(o.err), static_cast<int>(o.err));
+      return;
     }
 
+    // Without stage 3 the combine kernel also writes every GPU's replica (one launch);
+    // with stage 3 the broadcast must follow the cross-rank all-reduce.
+    const bool cross_rank = !defer_host_copy && reduce_stages::has_cross_rank(grid_.system());
     if (gpu_count > 1U) {
-      reduce_stages::run_stage2_combine<T, Op>(grid_.system(), stream, dst, view, op_);
+      reduce_stages::run_stage2_combine<T, Op>(grid_.system(), stream, dst, view, op_,
+                                               /*broadcast=*/!cross_rank);
     }
     if (!defer_host_copy) {
       reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, view);
+      if (gpu_count > 1U && cross_rank) {
+        reduce_stages::run_broadcast_local<T>(grid_.system(), stream, dst, view);
+      }
       if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
-        const size_t slot = dst.active_slot();
+        const size_t slot = dst.active_slot(view);
         grid_.system().async_copy(dst.device_allocation(view, slot),
                                   dst.host_allocation(view, slot), sizeof(T), stream);
         dst.record_readback_done(view, slot, stream);
@@ -564,13 +506,18 @@ public:
     }
     if (!defer_host_copy) {
       reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, view);
+      if (gpu_count > 1U) {
+        dst.broadcast_to_local_gpus(view, stream);
+      }
       if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
-        const size_t slot = dst.active_slot();
+        const size_t slot = dst.active_slot(view);
         grid_.system().async_copy(dst.device_allocation(view, slot),
                                   dst.host_allocation(view, slot), sizeof(T), stream);
         dst.record_readback_done(view, slot, stream);
         dst.mark_fresh(view);
       }
+    } else if (gpu_count > 1U) {
+      dst.broadcast_to_local_gpus(view, stream);
     }
 #else
     static_assert(reduce_kernel_launch_requires_cudacc_<LoadingFn>,
@@ -593,6 +540,20 @@ public:
     }
     ReductionResult<T>& dst = *dst_;
     (void)dst.begin_launch_slot(DataView::Standard, stream);
+    if (replicated_combine_()) {
+      // Every GPU holds replicated Internal / Boundary scalars: merge locally, no broadcast.
+      const size_t gpu_count = grid_.gpu_count();
+      PerGpuBuffer<Stage1Outcome> outcomes(gpu_count);
+#pragma omp parallel for num_threads(static_cast<int>(gpu_count))
+      for (size_t g_idx = 0; g_idx < gpu_count; ++g_idx) {
+        outcomes[g_idx] = merge_gpu_(stream, g_idx);
+      }
+      for (size_t g_idx = 0; g_idx < gpu_count; ++g_idx) {
+        throw_stage1_(outcomes[g_idx], g_idx, DataView::Standard);
+      }
+      readback_root_(stream, DataView::Standard);
+      return;
+    }
     const int root_gpu_idx = 0;
     const detail::Gpu& root_gpu =
         grid_.system().gpu_group().devices()[static_cast<size_t>(root_gpu_idx)];
@@ -616,8 +577,11 @@ public:
     }
     dense::launch_combine_partials<T, Op>(root_gpu.device_id(), cuda_stream, staging, out, 2, op_);
     reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, DataView::Standard);
+    // Same as Full reduce: non-root GPUs need the merged Standard scalar before any
+    // device-side read_scalar consumer (UpdateP / UpdateXandR under TwoWay OCC).
+    reduce_stages::run_broadcast_local<T>(grid_.system(), stream, dst, DataView::Standard);
     if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
-      const size_t slot = dst.active_slot();
+      const size_t slot = dst.active_slot(DataView::Standard);
       grid_.system().async_copy(dst.device_allocation(DataView::Standard, slot),
                                 dst.host_allocation(DataView::Standard, slot), sizeof(T), stream);
       dst.record_readback_done(DataView::Standard, slot, stream);
@@ -653,8 +617,11 @@ public:
     }
 
     reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, DataView::Standard);
+    if (dst.gpu_count() > 1U) {
+      dst.broadcast_to_local_gpus(DataView::Standard, stream);
+    }
     if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
-      const size_t slot = dst.active_slot();
+      const size_t slot = dst.active_slot(DataView::Standard);
       grid_.system().async_copy(dst.device_allocation(DataView::Standard, slot),
                                 dst.host_allocation(DataView::Standard, slot), sizeof(T), stream);
       dst.record_readback_done(DataView::Standard, slot, stream);
@@ -699,6 +666,252 @@ private:
   // are grid-agnostic; this impl calls detail::reduce_stages::run_stage2_combine and
   // run_stage3_cross_rank directly from the launch body. The dense and block reducers
   // share the same two helpers.
+
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+  /**
+   * Per-GPU stage-1 outcome; `stage` names the first failing step (nullptr on success).
+   * Captured instead of thrown so callers inside an OpenMP region never throw across it.
+   */
+  struct Stage1Outcome {
+    gpu_error_t err{gpu_success};
+    const char* stage{nullptr};
+    int64_t sized{0};
+    int64_t requested{0};
+    int device_id{0};
+  };
+
+  /** Stage 1 + 1.5 on local GPU @p g_idx into its partial (or the final slot, single-GPU). */
+  auto
+  stage1_gpu_(const ::carbon::Stream& stream,
+              DataView view,
+              size_t g_idx,
+              bool block_atomic) -> Stage1Outcome {
+    using Traits = ReduceLaunchTraits<Grid>;
+    ReductionResult<T>& dst = *dst_;
+    const size_t gpu_count = grid_.gpu_count();
+    const size_t view_idx = static_cast<size_t>(view);
+    const auto span = grid_.spans()[g_idx];
+    const int64_t blocks = Traits::stage1_unit_count(grid_, g_idx, view, dense_stage1_threads_,
+                                                     dense_stage1_threads_y_);
+    const int64_t iter_cells = Traits::iter_cell_count(grid_, g_idx, view);
+    if (blocks > stage1_scratch_blocks_per_gpu_[g_idx]) {
+      // Sanity check: the ctor sizes scratch from the maximum over all DataViews; if this
+      // trips, the trait's @c stage1_unit_count for this view exceeds that maximum.
+      return {gpu_success, "sizing", stage1_scratch_blocks_per_gpu_[g_idx], blocks, 0};
+    }
+
+    // Single-GPU short-circuit: stage 2 writes the per-GPU result straight into the
+    // destination's per-view final slot, since there are no other GPUs to combine
+    // with. Multi-GPU writes into dst.gpu_partial(view, g_idx) and then the stage-2
+    // combine kernel folds those into device_view_[view] on the root GPU.
+    T* const stage2_out =
+        gpu_count == 1U ? dst.device_data(view) : dst.gpu_partial(view, g_idx).data();
+
+    const gpu_stream_t cuda_stream = stream[g_idx].get();
+
+    // Pin the current CUDA device to this slab's GPU before any direct CUDA / CUB
+    // call. typed_launch (used by stage 1 below) sets the device internally, but the
+    // empty-domain shortcut and the stage-1.5 cub::DeviceReduce::Reduce after stage 1
+    // both go through the runtime API directly and would land on whatever device a
+    // prior iteration / launch left current — fine on single-GPU, fatal cross-GPU
+    // (cudaErrorInvalidResourceHandle on streams from other devices). Each calling
+    // host thread owns one GPU, so the per-thread current device set here is not
+    // clobbered by a sibling.
+    const detail::Gpu& gpu = grid_.system().gpu_group().devices()[g_idx];
+    const gpu_error_t set_err = gpu_set_device(gpu.device_id());
+    if (set_err != gpu_success) {
+      return {set_err, "gpu_set_device", 0, 0, gpu.device_id()};
+    }
+
+    const detail::Allocation<T>& stage2_alloc =
+        gpu_count == 1U ? dst.device_allocation(view) : dst.gpu_partial(view, g_idx);
+
+    if (Traits::is_empty_domain(grid_, g_idx, view)) {
+      if (block_atomic) {
+        try {
+          grid_.system().async_memset(stage2_alloc, 0, sizeof(T), stream);
+        } catch (const std::exception&) {
+          return {gpu_success, "async_memset", 0, 0, 0};
+        }
+        return {};
+      }
+      // Empty domain: write the identity into stage2_out. DeviceReduce::Reduce
+      // with num_items=0 writes init verbatim.
+      size_t temp_bytes = cub_temp_bytes_[g_idx];
+      const gpu_error_t err =
+          gpucub::DeviceReduce::Reduce(cub_temp_storage_[view_idx][g_idx].data(), temp_bytes,
+                                       partials_[view_idx][g_idx].data(), stage2_out,
+                                       /*num_items=*/0, op_, op_.identity(), cuda_stream);
+      if (err != gpu_success) {
+        return {err, "empty-domain DeviceReduce::Reduce", 0, 0, 0};
+      }
+      return {};
+    }
+
+    // Stage 1: fused map + block-reduce. Trait absorbs the kernel-choice variation
+    // (dense / disg / block) and the arg-shape variation (block has no iter_cells).
+    KernelLoader ctx{static_cast<unsigned>(g_idx), KernelTarget::Device, KernelLoaderPhase::Launch};
+    auto device_fn = loading_fn_(ctx);
+    using F = decltype(device_fn);
+    Traits::template assert_reduce_fn<F, T, Op>();
+
+    if (block_atomic) {
+      try {
+        grid_.system().async_memset(stage2_alloc, 0, sizeof(T), stream);
+      } catch (const std::exception&) {
+        return {gpu_success, "async_memset", 0, 0, 0};
+      }
+      const gpu_error_t launch_err = Traits::template cuda_stage1_block_atomic<F, T, Op>(
+          gpu, blocks, shared_mem_, cuda_stream, span, view, device_fn, op_, op_.identity(),
+          stage2_out, iter_cells, dense_stage1_threads_, dense_stage1_threads_y_);
+      if (launch_err != gpu_success) {
+        return {launch_err, "stage-1 block-atomic reduce launch", 0, 0, 0};
+      }
+      return {};
+    }
+
+    const gpu_error_t launch_err = Traits::template cuda_stage1<F, T, Op>(
+        gpu, blocks, shared_mem_, cuda_stream, span, view, device_fn, op_, op_.identity(),
+        partials_[view_idx][g_idx].data(), iter_cells, dense_stage1_threads_,
+        dense_stage1_threads_y_);
+    if (launch_err != gpu_success) {
+      return {launch_err, "stage-1 grid_reduce_kernel launch", 0, 0, 0};
+    }
+
+    // Stage 1.5: DeviceReduce over the per-block partials into stage2_out.
+    size_t temp_bytes = cub_temp_bytes_[g_idx];
+    const gpu_error_t reduce_err = gpucub::DeviceReduce::Reduce(
+        cub_temp_storage_[view_idx][g_idx].data(), temp_bytes, partials_[view_idx][g_idx].data(),
+        stage2_out, static_cast<int>(blocks), op_, op_.identity(), cuda_stream);
+    if (reduce_err != gpu_success) {
+      return {reduce_err, "stage-1.5 DeviceReduce::Reduce", 0, 0, 0};
+    }
+    return {};
+  }
+
+  static auto
+  throw_stage1_(const Stage1Outcome& o,
+                size_t g_idx,
+                DataView view) -> void {
+    if (o.stage == nullptr) {
+      return;
+    }
+    using namespace std::string_view_literals;
+    if (o.stage == "sizing"sv) {
+      log::throw_with_log<std::runtime_error>(
+          "Kernel::reduce::launch: view {} requires {} stage-1 units on local GPU {} but the "
+          "ctor only sized {} (ReduceLaunchTraits::stage1_unit_count for this view exceeds "
+          "the per-view maximum?)",
+          ::carbon::to_string(view), o.requested, g_idx, o.sized);
+    }
+    if (o.stage == "gpu_set_device"sv) {
+      log::throw_with_log<std::runtime_error>(
+          "Kernel::reduce::launch: gpu_set_device({}) on local GPU {} failed: {} (gpu error "
+          "{})",
+          o.device_id, g_idx, gpu_error_string(o.err), static_cast<int>(o.err));
+    }
+    if (o.stage == "async_memset"sv) {
+      log::throw_with_log<std::runtime_error>(
+          "Kernel::reduce::launch: System::async_memset on local GPU {} failed", g_idx);
+    }
+    log::throw_with_log<std::runtime_error>(
+        "Kernel::reduce::launch: {} on local GPU {} failed: {} (gpu error {})", o.stage, g_idx,
+        gpu_error_string(o.err), static_cast<int>(o.err));
+  }
+
+  /**
+   * Replicated combine applies: 2..kMaxInboxGpus local GPUs and no cross-rank stage 3.
+   * Gate: @c CARBON_REDUCE_REPLICATED=0 forces the classic root stage-2 + broadcast path
+   * (A/B for publish_combine cost on device-scalar multi-GPU CG).
+   */
+  [[nodiscard]] auto
+  replicated_combine_() const noexcept -> bool {
+    const size_t n = grid_.gpu_count();
+    if (!(n > 1U && n <= static_cast<size_t>(dense::kMaxInboxGpus) &&
+          !reduce_stages::has_cross_rank(grid_.system()))) {
+      return false;
+    }
+    if (const char* env = std::getenv("CARBON_REDUCE_REPLICATED");
+        env != nullptr && env[0] == '0' && env[1] == '\0') {
+      return false;
+    }
+    return true;
+  }
+
+  /** GPU @p g_idx publishes its partial and folds every GPU's into its own replica. */
+  auto
+  publish_combine_gpu_(const ::carbon::Stream& stream,
+                       DataView view,
+                       size_t g_idx,
+                       bool defer_host_copy) -> Stage1Outcome {
+    ReductionResult<T>& dst = *dst_;
+    const size_t n = grid_.gpu_count();
+    dense::InboxSet<T> inboxes{};
+    for (size_t d = 0; d < n; ++d) {
+      inboxes.values[d] = dst.inbox_values(view, d);
+      inboxes.epochs[d] = reinterpret_cast<unsigned long long*>(dst.inbox_epochs(view, d));
+    }
+    const int device_id = grid_.system().gpu_group().devices()[g_idx].device_id();
+    (void)dst.advance_inbox_epoch(view, g_idx);  // host diagnostics only
+    const gpu_error_t err = dense::launch_publish_combine<T, Op>(
+        device_id, stream[g_idx].get(), dst.gpu_partial(view, g_idx).data(), inboxes,
+        static_cast<int>(n), static_cast<int>(g_idx),
+        reinterpret_cast<unsigned long long*>(dst.inbox_epoch_counter(view, g_idx)),
+        dst.device_data_local(view, g_idx), host_out_(view, g_idx, defer_host_copy), op_);
+    if (err != gpu_success) {
+      return {err, "replicated combine launch", 0, 0, 0};
+    }
+    return {};
+  }
+
+  /** GPU @p g_idx 's Standard replica = Internal replica (+) Boundary replica. */
+  auto
+  merge_gpu_(const ::carbon::Stream& stream,
+             size_t g_idx) -> Stage1Outcome {
+    ReductionResult<T>& dst = *dst_;
+    const int device_id = grid_.system().gpu_group().devices()[g_idx].device_id();
+    const gpu_error_t err = dense::launch_merge_pair<T, Op>(
+        device_id, stream[g_idx].get(), dst.device_data_local(DataView::Internal, g_idx),
+        dst.device_data_local(DataView::Boundary, g_idx),
+        dst.device_data_local(DataView::Standard, g_idx),
+        host_out_(DataView::Standard, g_idx, /*defer_host_copy=*/false), op_);
+    if (err != gpu_success) {
+      return {err, "merge launch", 0, 0, 0};
+    }
+    return {};
+  }
+
+  /**
+   * Pinned host slot the root's combine / merge kernel stores into directly (inline
+   * readback without a D2H copy), or nullptr.
+   */
+  [[nodiscard]] auto
+  host_out_(DataView view,
+            size_t g_idx,
+            bool defer_host_copy) const -> T* {
+    const ReductionResult<T>& dst = *dst_;
+    if (defer_host_copy || reduce_options_.host_copy != reduce::ReduceHostCopy::Inline ||
+        g_idx != static_cast<size_t>(dst.root_local_gpu())) {
+      return nullptr;
+    }
+    return dst.host_data(view, dst.active_slot(view));
+  }
+
+  /**
+   * Root-stream readback bookkeeping after the root's combine / merge kernel stored the
+   * scalar into the pinned slot (see @ref host_out_ ).
+   */
+  auto
+  readback_root_(const ::carbon::Stream& stream,
+                 DataView view) -> void {
+    if (reduce_options_.host_copy != reduce::ReduceHostCopy::Inline) {
+      return;
+    }
+    ReductionResult<T>& dst = *dst_;
+    dst.record_readback_done(view, dst.active_slot(view), stream);
+    dst.mark_fresh(view);
+  }
+#endif
 
   Grid grid_{};
   /**

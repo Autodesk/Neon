@@ -1,0 +1,13 @@
+======================================================================
+2026-11-27 17:49:15 sweep start: /tmp/kg-sweep-brick.yml (runner docker)
+    experiments: reference pencil_halo_exchange
+    6 runs (0 Peeraccess, 6 NCCL / MPI (P2P)),
+    0 reports already in benchmarks/lbm_ldc/data-halo-exchange-brick/json, force=0
+    timing: warmup 20, 5 x 100 steps, overlap standard
+2026-11-27 17:49:50 [#####.........................] 1/6  16%  elapsed 0m35s  ETA 2m49s   | ok      8343 MLUPS   33.8s | q19-bgk-fp32-dense-mpi-n512-g1
+2026-11-27 17:50:03 [##########....................] 2/6  33%  elapsed 0m48s  ETA 1m33s   | ok     59901 MLUPS   13.0s | q19-bgk-fp32-dense_distributed-slab-mpi-hpoff-n512-g8
+2026-11-27 17:50:16 [###############...............] 3/6  50%  elapsed 1m01s  ETA 0m59s   | ok     57012 MLUPS   13.1s | q19-bgk-fp32-dense_distributed-pencil-mpi-hpoff-n512-g8
+2026-11-27 17:50:32 [####################..........] 4/6  66%  elapsed 1m17s  ETA 0m37s   | ok     60016 MLUPS   15.6s | q19-bgk-fp32-dense_distributed-pencil-direct-mpi-hpoff-n512-g8
+2026-11-27 17:50:47 [#########################.....] 5/6  83%  elapsed 1m32s  ETA 0m18s   | ok     43123 MLUPS   15.2s | q19-bgk-fp32-dense_distributed-brick-mpi-hpoff-n512-g8
+2026-11-27 17:51:05 [##############################] 6/6 100%  elapsed 1m50s  ETA 0m00s   | ok     46671 MLUPS   18.0s | q19-bgk-fp32-dense_distributed-brick-direct-mpi-hpoff-n512-g8
+2026-11-27 17:51:07 sweep done: 6 ok, 0 skipped, 0 redone, 0 failed; took 0h01m52s

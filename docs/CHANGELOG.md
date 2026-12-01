@@ -6602,13 +6602,15 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
   Phase-0 gates (DenseDisg+hp-halo vs DenseDistributed slab, NCCL k-send vs packed,
   brick layout microkernel) and the comparison sweep live in the notes repo under
   `docs/phase0-disg-distributed.md` and `lbm-disg-vs-dense-sweep.yml`.
+- **2026-12 — Drop stream-cluster DOT export.**
+  Removed `Skeleton::export_streams_dot` / `export_streams_dot_file` and LBM
+  `--export-dot-streams`. Schedule visualization is launch-matrix only
+  (`export_dot` / `export_launch_matrix_dot`, plus optional `export_kernel_list_dot`).
 - **2026-11 — Launch-matrix schedule export is the default.**
   `Skeleton::export_dot_png` now renders `export_launch_matrix_dot` (stream columns
   × op rows); `export_launch_matrix_dot_png` is the explicit twin. LBM
-  `--export-dot` / `--export-dot-png` write the matrix; `--export-dot-streams`
-  keeps the legacy stream-cluster graph. Jacobi `--dot` and CG `--dot-out` write
-  the matrix as the primary `.dot` (stream cluster as `*_streams.dot`);
-  `--dot-matrix` now only adds the kernel-list DOT.
+  `--export-dot` / `--export-dot-png` and Jacobi/CG `--dot` / `--dot-out` write
+  the matrix; `--dot-matrix` adds the kernel-list DOT.
 - **2026-11 — DenseDisgDistributed slab hot-path specialization.**
   Device launch stamps `TypedSpan<StorageKind>`; `Partition::read` / `write` /
   `read_pull` `if constexpr` on `SpanT::kind` so slab codegen matches `DenseDisg`
@@ -6713,10 +6715,8 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
 - **2026-11 — `Skeleton::export_dot` defaults to the launch matrix.** `export_dot()` /
   `export_dot_file()` now return / write `export_launch_matrix_dot()`, matching
   `export_dot_png()`, so `log_dot_on_compile`, the examples' `--dot` logs and dumps and the
-  Python `ioToDot` all produce the launch matrix. The stream-cluster graph is renamed
-  `export_streams_dot()` / `export_streams_dot_file()`; the `*_streams.dot` sidecars of
-  jacobi_nvidia, cg and LBM `--export-dot-streams`, and the tests that check its text
-  (stream clusters, field labels, region-mask tooltips, the copy stream) use the new names.
+  Python `ioToDot` all produce the launch matrix. (The former stream-cluster export was
+  later removed; see the 2026-12 entry above.)
 - **2026-11 — Pencil Boundary view in one launch.** A `DenseDistributed` Pencil span
   (`halo.x == 0`, `halo.y > 0`) ran its Boundary view as four launches, one per face box, all
   with the 64x8 block; the Y faces are one cell deep in y, so 7 of 8 threads exited at once.
@@ -6858,3 +6858,62 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
   failed fixed-iteration runs). `benchmarks/cg/scripts/` holds the CG sweep with the same
   experiment (`cg-sweep.yml`, `cg_sweep_config.py` on top of the LBM parser, `cg-sweep-run.sh`,
   `plot_cg_scaling.py` with `vs_gpus` in MDOF/s per GPU and `direct_speedup`).
+- **2026-11 — Device-scalar reads and CG implementation experiments.**
+  `KernelLoader::read_scalar(ReductionResult)` records a `ScalarDevice` Read
+  token and returns a `ScalarView` pointing at the active root-GPU slot, so a
+  compute or reduce kernel can consume a reduction result without a host sync
+  (one GPU per process / rank; throws otherwise). Tested by
+  `test_reduce_scalar_read` (map and OCC-split stencil reduce → scale-by-scalar,
+  edge check, multi-GPU throw). New benchmark `benchmarks/cg_experiments/` with
+  `--impl single|single_fused|chronopoulos|pipelined`. `single` /
+  `single_fused`: one Skeleton, device alpha/beta, rr ping-pong and two
+  unrolled iterations (`single_fused` merges matvec/`<p,Ap>` and axpy/`<r,r>`).
+  `chronopoulos`: Chronopoulos–Gear CG (one combined `(γ,δ)` sync per iter).
+  `pipelined`: Ghysels–Vanroose pipelined CG as one device-scalar Skeleton
+  (unrolled pair): `γ`, `δ`, `q:=Aw`, then a single fused `pipe_step` kernel;
+  dots are independent of `q:=Aw` so OCC can overlap them. `--precision
+  double|single` selects FP64/FP32 (default double). Dense-only for now.
+  At N=512 Dense / 8 A100 FP64, `single_fused` is ~+13 % MDOF/s vs `single`.
+- **2026-11 — Neon two-BFS scheduler and Two-way OCC launch hints.**
+  TwoWayExtended OCC now adds Internal→halo **scheduling hints** for map-forward
+  and reduce-forward halves (Neon paper Fig. 4d), so those Internal launches
+  precede the halo on the host and can overlap the exchange. New
+  `SchedulerKind::{Greedy,NeonBfs}` on `Skeleton::Options` (env override
+  `CARBON_SKELETON_SCHEDULER=bfs`): NeonBfs maps streams from BFS levels over
+  **data** edges only (widest level sets the Normal-stream budget) and issues
+  tasks from a second BFS over **data + hint** edges. Default remains Greedy.
+  Covered by `test_skeleton` (Internal-before-halo issue order; NeonBfs parity
+  vs `OverlapMode::None` for Standard / Extended / TwoWayExtended).
+- **2026-12 — Explicit multi-stream CUDA graphs.**
+  `Options::use_cuda_graph` no longer requires a single Skeleton stream.
+  Multi-stream OCC builds an executable graph from the launch-order matrix:
+  schedules without reductions stitch a child graph per launch plus dependency
+  edges; schedules with `ReductionResult` events (shared across launches) capture
+  the full multi-stream eager issue path into one unified exec (peer streams
+  joined like today’s multi-GPU capture). Single-stream remains classic stream
+  capture. Still banned: detached copy stream, distributed NCCL, host OpenMP
+  kernels. `cg_poisson --cuda-graph` enables the path on device-scalar CG;
+  async residual uses post-launch origin-stream events because slot_done events
+  recorded inside a capture are not host-synchronisable. Tests:
+  `test_skeleton_cuda_graph_occ` (Standard OCC bit-identical + `uses_graph()`).
+  On fused Dense N=320 / 8×A100 Standard OCC, `--cuda-graph` cut `ISSUE_MS`
+  (~0.108 → ~0.089) with MDOFS ≥ non-graph fused (~72.4k → ~73.5k). Re-nsys of
+  fused±graph is under `nsys_g8/fused_post_graph/`; publish_combine stays
+  ~120 µs/pair. Gated A/B `CARBON_REDUCE_REPLICATED=0` (root stage-2 + broadcast
+  instead of all-to-all publish_combine) lost ~20 % MDOFS — **no win, stop**.
+- **2026-12 — CUDA-graph-safe replicated combine epochs.**
+  Host-side `advance_inbox_epoch` values were baked into `publish_combine`
+  kernel args at capture time, so every `cudaGraphLaunch` reused the same epoch
+  and corrupted multi-GPU device scalars (CG residual blow-up). Epochs now
+  advance on device via a per-GPU counter (`atomicAdd` inside the combine
+  kernel). `ReductionResult::value_at_lag` peeks a host slot without syncing
+  graph-captured `slot_done` events. Test: `test_skeleton_cuda_graph_reduce`.
+- **2026-12 — CUDA-graph CG residual correctness.**
+  Device-scalar `UpdateP` no longer captures a host `first_iter` by value (that
+  froze `beta=0` for every graph replay). First-step `beta` is derived from a
+  cleared `rr_old` (`old==0`). Graph residual checks sync a post-launch origin
+  event and read `value_at_lag(0)`.   With `--cuda-graph`, device-scalar
+  `ReductionResult` uses `slots=1` so in-graph `read_scalar` / D2H pointers stay
+  on the only ring entry (a 2-slot ring left consumers on the capture-time slot).
+  `begin_launch_slot` skips the prior `slot_done` stream-wait when `slots==1`
+  so capture does not depend on init's uncaptured event.

@@ -1,0 +1,59 @@
+{
+  "schema": "carbon-cg-report-v1",
+  "benchmark": "cg_poisson",
+  "timestamp_utc": "2026-12-01T09:17:31Z",
+  "config": {
+    "nx": 320,
+    "ny": 320,
+    "nz": 320,
+    "max_iter": 350,
+    "warmup": 50,
+    "reps": 3,
+    "tol_rel": 1e-30,
+    "tol_abs": 1e-30,
+    "grid": "dense",
+    "decomposition": "n/a",
+    "halo_exchange": "staged",
+    "process_grid": null,
+    "overlap": "standard",
+    "hp_halo": true,
+    "executor": "node",
+    "fused_dots": false,
+    "block_atomic": false,
+    "label": "cg-dense-occ-n320-g5-standard-device_node"
+  },
+  "system": {
+    "backend": "cuda",
+    "distributed": false,
+    "gpu_count": 5,
+    "local_gpu_count": 5,
+    "world_size": 1,
+    "gpus": [
+      {"device_id": 0, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 1, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 2, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 3, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 4, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"}
+    ]
+  },
+  "results": {
+    "iterations": 350,
+    "converged": false,
+    "r0_norm": 452.54833995939043,
+    "final_residual": 2.0822656145586629e-14,
+    "timed_iters": 300,
+    "timing_seconds": 0.227365012,
+    "cells": 32768000,
+    "mdofs": 43236.20382,
+    "mdofs_per_gpu": 8647.240764,
+    "iteration_ms": {"median": 0.75196475, "mean": 0.7578833733, "min": 0.742842, "max": 1.5078515, "stddev": 0.06173717257},
+    "issue_ms": {"median": 0.19077, "mean": 0.19089515, "min": 0.1791655, "max": 0.2032265},
+    "repetitions": {
+      "count": 3,
+      "iters_per_rep": 100,
+      "seconds": [0.075877858, 0.075155764, 0.07633139],
+      "mdofs": [43185.19376, 43600.11562, 42928.60382],
+      "median_ms": [0.75864, 0.751594, 0.7467975]
+    }
+  }
+}

@@ -87,12 +87,12 @@ main() {
       return EXIT_FAILURE;
     }
 
-    const std::string dot = sk.export_streams_dot();
+    const std::string dot = sk.export_launch_matrix_dot();
     if (dot.find("scalar_readback") == std::string::npos) {
       CARBON_LOG_ERROR("test_skeleton_scalar_pattern: DOT missing scalar_readback node");
       return EXIT_FAILURE;
     }
-    if (dot.find("copy stream") == std::string::npos) {
+    if (dot.find("copy (detached)") == std::string::npos) {
       CARBON_LOG_ERROR("test_skeleton_scalar_pattern: DOT missing detached copy stream label");
       return EXIT_FAILURE;
     }

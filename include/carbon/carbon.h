@@ -38,6 +38,7 @@ device_count() noexcept -> int;
 #include <carbon/mgrid.h>
 #include <carbon/neighbour_value.h>
 #include <carbon/overlapped_stencil.h>
+#include <carbon/peer_copy_mode.h>
 #include <carbon/qcriterion.h>
 #include <carbon/reduce.h>
 #include <carbon/reduce_dist.h>

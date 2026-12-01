@@ -40,7 +40,8 @@ auto
 System::async_copy(const detail::Allocation<std::byte>& src,
                    const detail::Allocation<std::byte>& dst,
                    size_t size_bytes,
-                   const Stream& stream) const -> void {
+                   const Stream& stream,
+                   PeerCopyMode peer_mode) const -> void {
   if (size_bytes == 0U) {
     return;
   }
@@ -62,13 +63,15 @@ System::async_copy(const detail::Allocation<std::byte>& src,
     return;
   }
 
-  // Pick the per-GPU stream out of the group following the same rule the previous
-  // pick_stream_ helper in transfer.h used: destination's relative_gpu_id for H2D / D2D /
-  // peer copies (the writer side runs the copy), source's for D2H. The check is also the
-  // single place we validate that the Stream group is large enough to cover the device
-  // side of the transfer — callers no longer need to worry about it.
+  // Pick the per-GPU stream: destination for H2D / same-GPU D2D / peer-Get; source for D2H
+  // and peer-Put (Neon TransferMode::put). The check is also the single place we validate
+  // that the Stream group is large enough to cover the device side of the transfer.
+  const bool peer_device = sl == detail::AllocationLocation::Cuda &&
+                           dl == detail::AllocationLocation::Cuda && src.gpu_id() != dst.gpu_id();
   int rel = -1;
-  if (dl == detail::AllocationLocation::Cuda) {
+  if (peer_device && peer_mode == PeerCopyMode::Put) {
+    rel = src.relative_gpu_id();
+  } else if (dl == detail::AllocationLocation::Cuda) {
     rel = dst.relative_gpu_id();
   } else if (sl == detail::AllocationLocation::Cuda) {
     rel = src.relative_gpu_id();

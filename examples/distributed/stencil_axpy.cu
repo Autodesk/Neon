@@ -33,7 +33,7 @@
 #include <carbon/system.h>
 #include <carbon/transfer.h>
 #ifdef CARBON_HAVE_MPI_NCCL
-#  include <carbon/distributed.h>
+#include <carbon/distributed.h>
 #endif
 
 #include <algorithm>
@@ -110,7 +110,9 @@ global_sum(carbon::System& sys,
       grid,
       [&field](carbon::KernelLoader& loader) {
         const auto p = loader.read(field);
-        return [p] CARBON_HOST_DEVICE(Span s, Idx idx) -> double { return p.read(s, idx, 0); };
+        return [p] CARBON_HOST_DEVICE(Span s, Idx idx) -> double {
+          return p.read(s, idx, 0);
+        };
       },
       result, carbon::reduce::Sum<double>{}, name, /*shared_mem=*/0U));
   sk.compile();
@@ -129,7 +131,9 @@ close_enough(double got,
 
 }  // namespace
 
-int main(int argc,  char** argv) {
+int
+main(int argc,
+     char** argv) {
   // ---- CLI:  <slab|pencil|brick>  [--n N]  [--alpha A]  [--iters K] ------------------------
   std::string dec = "slab";
   int64_t n = 64;
@@ -138,8 +142,7 @@ int main(int argc,  char** argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--help" || a == "-h") {
-      std::cout << "usage: " << argv[0]
-                << " <slab|pencil|brick> [--n N] [--alpha A] [--iters K]\n";
+      std::cout << "usage: " << argv[0] << " <slab|pencil|brick> [--n N] [--alpha A] [--iters K]\n";
       return EXIT_SUCCESS;
     }
     if (a == "--n" && i + 1 < argc) {
@@ -184,8 +187,8 @@ int main(int argc,  char** argv) {
 
   // ---- Grid: the 6-neighbour stencil sets the halo width of the decomposition ---------------
   const carbon::Stencil stencil(
-      std::vector<carbon::int32_3d>{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1},
-                                    {0, 0, -1}},
+      std::vector<carbon::int32_3d>{
+          {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}},
       /*remove_center=*/true);
   const carbon::ProcessGrid pg = carbon::ProcessGrid::make(world_size, dec_mode);
   Grid grid(sys, carbon::int64_3d{n, n, n}, pg, stencil);
@@ -201,8 +204,12 @@ int main(int argc,  char** argv) {
   auto s = grid.newField<double, 1>(carbon::MemorySide::HostDevice, "s");
   auto y = grid.newField<double, 1>(carbon::MemorySide::HostDevice, "y");
 
-  x.fill_owned_host([](carbon::int64_3d g, int) -> double { return seed(g); });
-  y.fill_owned_host([](carbon::int64_3d, int) -> double { return 1.0; });
+  x.fill_owned_host([](carbon::int64_3d g, int) -> double {
+    return seed(g);
+  });
+  y.fill_owned_host([](carbon::int64_3d, int) -> double {
+    return 1.0;
+  });
   {
     carbon::Stream st = sys.stream();
     carbon::Transfer<double>(sys, x.cpu_buffers(), x.gpu_buffers())(st);

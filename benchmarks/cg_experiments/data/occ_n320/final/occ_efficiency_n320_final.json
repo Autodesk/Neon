@@ -1,0 +1,90 @@
+{
+  "efficiency_g8": {
+    "host_node": {
+      "none": 0.6508368904762251,
+      "standard": 0.6927945440062202,
+      "extended": 0.6269647236992203,
+      "two_way_extended": 0.6049429752369458
+    },
+    "host_graph": {
+      "none": 0.6739260148685742,
+      "standard": 0.7333116353701924,
+      "extended": 0.7119440518405158,
+      "two_way_extended": 0.7024504502801262
+    },
+    "device_node": {
+      "none": 0.7137681003560878,
+      "standard": 0.7116449030718697,
+      "extended": 0.6907823831982478,
+      "two_way_extended": 0.6959218665173971
+    },
+    "device_graph": {
+      "none": 0.7216095429353372,
+      "standard": 0.7832422937091915,
+      "extended": 0.7385618509475562,
+      "two_way_extended": 0.736499660145311
+    },
+    "device_graph_fused": {
+      "none": 0.8095444079918603,
+      "standard": 0.8734362991565329,
+      "extended": 0.8390156564603085,
+      "two_way_extended": NaN
+    },
+    "device_graph_fused_cuda": {
+      "none": 0.8063575239621915,
+      "standard": 0.8545132350588885,
+      "extended": 0.8259195696471681,
+      "two_way_extended": NaN
+    }
+  },
+  "mdofs_g8": {
+    "host_node": {
+      "none": 54063.60677,
+      "standard": 57548.93791,
+      "extended": 52080.59773,
+      "two_way_extended": 50251.29892
+    },
+    "host_graph": {
+      "none": 55981.57018,
+      "standard": 60914.60468,
+      "extended": 59139.64593,
+      "two_way_extended": 58351.03307
+    },
+    "device_node": {
+      "none": 59142.74177,
+      "standard": 58966.81389,
+      "extended": 57238.14792,
+      "two_way_extended": 57664.00491
+    },
+    "device_graph": {
+      "none": 59792.48279,
+      "standard": 64899.36535,
+      "extended": 61197.14906,
+      "two_way_extended": 61026.27617
+    },
+    "device_graph_fused": {
+      "none": 67078.75548,
+      "standard": 72372.83015,
+      "extended": 69520.7397,
+      "two_way_extended": null
+    },
+    "device_graph_fused_cuda": {
+      "none": 66814.69064,
+      "standard": 70804.86726,
+      "extended": 68435.59947,
+      "two_way_extended": null
+    }
+  },
+  "neon_efficiency_g8": {
+    "none": 0.6337495805257074,
+    "standard": 0.6988270916665053,
+    "extended": 0.7460352190189531,
+    "two_way_extended": 0.7965476655457313
+  },
+  "neon_mdofs_g8": {
+    "none": 25992.799360500114,
+    "standard": 28661.90833026116,
+    "extended": 30598.11692141989,
+    "two_way_extended": 32669.849871032908
+  }
+}

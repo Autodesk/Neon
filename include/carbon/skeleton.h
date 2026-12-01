@@ -74,11 +74,11 @@
  * - Cross-rank coordination — @c Halo and @c DistTransfer already handle
  *   that inside the kernel; the skeleton just sequences halo nodes alongside
  *   compute.
- * - Critical-path-aware list scheduling (today the algorithm is greedy, so
- *   a deeper pipeline with branchier dependencies might pick a sub-optimal
- *   stream assignment; the anchor fork-join is also coarser than strictly
- *   necessary — it serialises whole iterations rather than only the stream
- *   pairs that actually conflict across the run boundary).
+ * - Critical-path-aware list scheduling beyond @ref SchedulerKind::NeonBfs (the
+ *   default remains greedy; NeonBfs is the paper's two-pass level schedule). The
+ *   anchor fork-join is also coarser than strictly necessary — it serialises
+ *   whole iterations rather than only the stream pairs that actually conflict
+ *   across the run boundary.
  *
  * Example (parallel-sibling pipeline):
  * @code
@@ -173,6 +173,39 @@ enum class OverlapMode : unsigned char {
 };
 
 /**
+ * @brief How @ref Skeleton::compile maps the step graph onto streams and host launch order.
+ *
+ * - @c Greedy (default): one Kahn pass over data + hint edges; that order drives both the
+ *   greedy stream picker and the host issue sequence.
+ * - @c NeonBfs: Neon's two-BFS plan — stream mapping from levels over **data** edges only
+ *   (widest level sets the stream budget), then host issue order from a second BFS over
+ *   **data + hint** edges. Opt in via @ref Skeleton::Options::scheduler or
+ *   @c CARBON_SKELETON_SCHEDULER=bfs .
+ */
+enum class SchedulerKind : unsigned char {
+  Greedy = 0,
+  NeonBfs = 1,
+};
+
+/**
+ * @brief How the eager path issues the compiled schedule on multi-GPU layouts.
+ *
+ * - @c NodeLevel: one host thread walks the schedule; each multi-GPU launch forks its own
+ *   short-lived OpenMP team (one fork/join per node).
+ * - @c GraphLevel: one OpenMP team per @ref Skeleton::run , thread @c g pinned to GPU
+ *   @c g , each thread walking the whole schedule for its own GPU (Neon's graph-level
+ *   OpenMP executor). Cross-GPU orderings inside a kernel (halo fences, reduce fan-in /
+ *   broadcast) synchronise through host-side per-step flags; kernels without a per-GPU
+ *   launch run on thread 0 between team barriers. Falls back to @c NodeLevel for
+ *   single-GPU, distributed, CUDA-graph or non-CUDA-like runs. Also selected by
+ *   @c CARBON_SKELETON_EXECUTOR=graph ( @c node forces @c NodeLevel ).
+ */
+enum class SkeletonExecutor : unsigned char {
+  NodeLevel = 0,
+  GraphLevel = 1,
+};
+
+/**
  * @brief Dependency-aware sequencer for a heterogeneous pipeline of @c Kernel s.
  *
  * Holds the kernels by value (each is a cheap @c shared_ptr handle), runs them
@@ -201,14 +234,17 @@ public:
    *   insert" (default) to "throw at @c compile time". Useful for users who
    *   want to enforce that every halo is explicit at the call site (Neon's
    *   default before Containers gained automatic halo derivation).
-   * - @ref max_streams caps the greedy stream-assignment pass at the given
-   *   stream count (0 = no cap, the default). Useful on resource-
-   *   constrained boxes where allocating one CUDA stream per parallel-
-   *   sibling pair is wasteful; the OCC rewrite will still allocate halo
-   *   streams beyond the cap because they're load-bearing (the rewrite
-   *   needs a dedicated halo stream to overlap with), and any cap below
-   *   the rewrite's needs simply does nothing for those streams. Stream
-   *   reuse across @ref reset cycles is independent of this knob.
+   * - @ref max_streams caps the stream-assignment pass at the given stream
+   *   count (0 = no cap, the default). Useful on resource-constrained boxes
+   *   where allocating one CUDA stream per parallel-sibling pair is wasteful;
+   *   the OCC rewrite will still allocate halo streams beyond the cap because
+   *   they're load-bearing (the rewrite needs a dedicated halo stream to
+   *   overlap with), and any cap below the rewrite's needs simply does nothing
+   *   for those streams. Stream reuse across @ref reset cycles is independent
+   *   of this knob.
+   * - @ref scheduler selects @ref SchedulerKind::Greedy (default) or
+   *   @ref SchedulerKind::NeonBfs . Also forced to NeonBfs by
+   *   @c CARBON_SKELETON_SCHEDULER=bfs .
    * - @ref log_dot_on_compile dumps @ref export_dot through
    *   @c CARBON_LOG_INFO right after every successful @ref compile . Cheap
    *   debug aid for "did the schedule come out as I expected" checks
@@ -229,14 +265,13 @@ public:
     size_t max_streams;
     bool log_dot_on_compile;
     // Opt in to CUDA/HIP graph capture + replay of the compiled schedule (see
-    // @ref run ). Off by default. Engaged when the schedule is single-*Skeleton*-
-    // stream (OverlapMode::None), intra-process (not distributed), free of host
-    // kernels, and the backend supports capture. The single GPU behind the stream
-    // is captured thread-locally; multiple GPUs are captured together via the
-    // global-mode fork/join origin-stream pattern (the halo's cross-device peer
-    // copies + event fences fold into one unified cross-device graph). Otherwise
-    // the eager launch path is used transparently. Safe to leave on — it never
-    // changes results, only how the launches are issued.
+    // @ref run ). Off by default. Engaged when the schedule is intra-process
+    // (not distributed), free of host kernels and detached scalar-copy streams,
+    // and the backend supports capture. Single-*Skeleton*-stream schedules use
+    // stream capture (multi-GPU via fork/join). Multi-stream OCC schedules use
+    // an explicit launch-order builder (one child graph per Launch + dependency
+    // edges). Otherwise the eager path is used transparently. Safe to leave on —
+    // it never changes results, only how the launches are issued.
     bool use_cuda_graph;
     /** When @c High, streams carrying @c KernelKind::Halo steps use greatest driver priority. */
     StreamPriority halo_stream_priority{StreamPriority::Normal};
@@ -256,6 +291,10 @@ public:
      * off by the environment variable @c CARBON_EXPAND_KERNEL_GRAPHS=0 .
      */
     bool expand_kernel_graphs{true};
+    /** Stream / issue-order algorithm; see @ref SchedulerKind . */
+    SchedulerKind scheduler{SchedulerKind::Greedy};
+    /** Host issue model for multi-GPU eager runs; see @ref SkeletonExecutor . */
+    SkeletonExecutor executor{SkeletonExecutor::GraphLevel};
 
     constexpr Options() noexcept
         : overlap_mode(OverlapMode::None),
@@ -263,7 +302,10 @@ public:
           max_streams(0U),
           log_dot_on_compile(false),
           use_cuda_graph(false),
-          halo_stream_priority(StreamPriority::Normal) {}
+          halo_stream_priority(StreamPriority::Normal),
+          ignore_region_masks(false),
+          expand_kernel_graphs(true),
+          scheduler(SchedulerKind::Greedy) {}
     constexpr Options(OverlapMode mode,
                       bool strict = false,
                       size_t max_streams_cap = 0U,
@@ -275,7 +317,10 @@ public:
           max_streams(max_streams_cap),
           log_dot_on_compile(dot_on_compile),
           use_cuda_graph(cuda_graph),
-          halo_stream_priority(halo_priority) {}
+          halo_stream_priority(halo_priority),
+          ignore_region_masks(false),
+          expand_kernel_graphs(true),
+          scheduler(SchedulerKind::Greedy) {}
     constexpr Options(OverlapMode mode,
                       StreamPriority halo_priority) noexcept
         : overlap_mode(mode),
@@ -283,7 +328,10 @@ public:
           max_streams(0U),
           log_dot_on_compile(false),
           use_cuda_graph(false),
-          halo_stream_priority(halo_priority) {}
+          halo_stream_priority(halo_priority),
+          ignore_region_masks(false),
+          expand_kernel_graphs(true),
+          scheduler(SchedulerKind::Greedy) {}
   };
 
   /**
@@ -437,13 +485,13 @@ public:
 
   /** One scheduled launch observed by @ref run_profile . */
   struct ProfileStep {
-    size_t kernel_index{kNoKernel};       /**< Index into @ref effective_kernels . */
-    size_t user_kernel_index{kNoKernel};  /**< Index into @ref kernels , or @ref kNoKernel
+    size_t kernel_index{kNoKernel};      /**< Index into @ref effective_kernels . */
+    size_t user_kernel_index{kNoKernel}; /**< Index into @ref kernels , or @ref kNoKernel
                                                for an auto-inserted halo. */
-    size_t stream_index{0U};              /**< Stream the step was issued on. */
-    DataView view{DataView::Standard};    /**< Effective DataView of this launch. */
+    size_t stream_index{0U};             /**< Stream the step was issued on. */
+    DataView view{DataView::Standard};   /**< Effective DataView of this launch. */
     reduce::ReduceLaunchMode reduce_mode{reduce::ReduceLaunchMode::Full};
-    std::string name{};                   /**< Kernel display name at profile time. */
+    std::string name{}; /**< Kernel display name at profile time. */
   };
 
   /**
@@ -490,10 +538,10 @@ public:
    *        graph (true) rather than the eager launch path (false).
    *
    * Reflects live state: @c false until the first graph-eligible @ref run
-   * captures, and @c false whenever @ref Options::use_cuda_graph is off, the
-   * backend cannot capture, the schedule is multi-*Skeleton*-stream (OCC) or
-   * distributed, or a capture attempt fell back to eager. Primarily for tests /
-   * introspection.
+   * builds/captures, and @c false whenever @ref Options::use_cuda_graph is off,
+   * the backend cannot capture, the schedule is distributed / has host kernels /
+   * a detached copy stream, or a build/capture attempt fell back to eager.
+   * Primarily for tests / introspection.
    */
   [[nodiscard]] auto
   uses_graph() const noexcept -> bool {
@@ -540,6 +588,8 @@ public:
     graph_disabled_ = false;
     captured_view_ = DataView::Standard;
     rank_consistency_checked_ = false;
+    graph_level_enabled_ = false;
+    step_per_gpu_.clear();
     compiled_ = false;
   }
 
@@ -629,6 +679,15 @@ public:
   [[nodiscard]] auto
   num_streams() const noexcept -> size_t {
     return streams_.size();
+  }
+
+  /**
+   * @brief Whether @ref run issues through the @ref SkeletonExecutor::GraphLevel executor
+   *        (requested and eligible after @ref compile ; CUDA-graph replay still wins).
+   */
+  [[nodiscard]] auto
+  graph_level_executor_active() const noexcept -> bool {
+    return graph_level_enabled_;
   }
 
   /**
@@ -723,17 +782,17 @@ public:
    * @ref AccessToken::field_name is captured by copy at @c KernelLoader
    * record time, so renaming a @ref Field via @c Field::set_name AFTER
    * adding the kernel that references it does not retroactively rewrite
-   * the existing tokens. @ref export_streams_dot already prefers the most-recent
-   * non-empty token name across all kernels, so the typical "rename
-   * then add more kernels" pattern works without this API. This setter
-   * is the escape hatch for the rarer "rename AFTER all kernels are
-   * added" case: the override wins over every token snapshot for the
-   * matching uid in the next @ref export_streams_dot call.
+   * the existing tokens. @ref export_kernel_list_dot already prefers the
+   * most-recent non-empty token name across all kernels, so the typical
+   * "rename then add more kernels" pattern works without this API. This
+   * setter is the escape hatch for the rarer "rename AFTER all kernels
+   * are added" case: the override wins over every token snapshot for the
+   * matching uid in the next @ref export_kernel_list_dot call.
    *
    * Calling with an empty @p label removes any prior override for that
-   * uid (so @ref export_streams_dot falls back to the token-snapshot chain).
-   * No-op when @p field_uid corresponds to a field no kernel in the
-   * skeleton ever touched.
+   * uid (so @ref export_kernel_list_dot falls back to the token-snapshot
+   * chain). No-op when @p field_uid corresponds to a field no kernel in
+   * the skeleton ever touched.
    */
   auto
   set_field_label(std::uint64_t field_uid,
@@ -748,7 +807,7 @@ public:
   /**
    * @brief Default schedule visualization: the launch matrix of one @ref run
    *        iteration as a GraphViz DOT string (same as @ref export_launch_matrix_dot ).
-   *        Lazy-compiles. The stream-cluster graph is @ref export_streams_dot .
+   *        Lazy-compiles.
    */
   [[nodiscard]] auto
   export_dot(std::string graph_name = "carbon_skeleton") -> std::string {
@@ -766,53 +825,10 @@ public:
   }
 
   /**
-   * @brief Render the inferred DAG as a stream-cluster GraphViz DOT graph string.
-   *
-   * The graph is a digraph (one node per @c Kernel in user-add order; one edge
-   * per inferred dependency). Each node is labelled with the kernel's
-   * @c Kernel::name (or @c k<index> when unnamed), shows its @c kind() , the
-   * stream index @ref compile picked, and a tooltip listing the per-token
-   * @c (field_name, mode) pairs the kernel reports — exactly the records that
-   * drive the dependency analysis. Each edge is labelled with the field
-   * name(s) whose token conflict produced the edge ( @c "u_a (W→R)" reads as
-   * "predecessor wrote @c u_a , successor reads @c u_a "). Edge tooltips list
-   * all conflicting tokens, useful when several fields contribute to the
-   * same edge.
-   *
-   * Streams are encoded as DOT subgraph clusters. Nodes are **schedule steps**
-   * (post-OCC), labelled with kernel name, kind, and @c DataView . Solid
-   * edges follow execution order; dashed red edges are cross-stream event
-   * waits. Token-conflict edges between user kernels are omitted here in
-   * favour of the lowered schedule (Neon @c ioToDot parity).
-   *
-   * @param graph_name Identifier placed after the @c digraph keyword. Free-
-   *                   form; defaults to @c "carbon_skeleton" . Useful when
-   *                   round-tripping the DOT through a tool that wants a
-   *                   stable name.
-   *
-   * @return DOT graph as a string. Always non-empty (at minimum carries the
-   *         @c digraph header and a blank body, even on an empty pipeline);
-   *         lazy-compiles before rendering so the user does not have to call
-   *         @ref compile first.
-   */
-  // Definition lives in src/skeleton.cpp (export_streams_dot).
-  [[nodiscard]] auto
-  export_streams_dot(std::string graph_name = "carbon_skeleton") -> std::string;
-
-  /**
-   * @brief Write @ref export_streams_dot to @p path (GraphViz @c .dot file).
-   * @return @c false if the file could not be opened.
-   */
-  [[nodiscard]] auto
-  export_streams_dot_file(std::string path,
-                          std::string graph_name = "carbon_skeleton") -> bool;
-
-  /**
    * @brief Write a launch-matrix @c .dot beside @p png_path and render PNG via
    *        GraphViz (@c dot -Tpng ). Requires @c dot on @c PATH .
    *
-   * Same graph as @ref export_dot (the launch matrix). For the stream-cluster
-   * graph use @ref export_streams_dot_file then render separately.
+   * Same graph as @ref export_dot (the launch matrix).
    * @return @c false if the dot file or render step failed.
    */
   [[nodiscard]] auto
@@ -1340,11 +1356,11 @@ private:
   /** Index in @ref streams_ of the detached copy stream (scalar readback), or @c kNoStream_. */
   size_t copy_stream_idx_{kNoStream_};
   bool has_detached_stream_{false};
-  // Optional per-uid label overrides for @ref export_streams_dot . Populated by
-  // @ref set_field_label ; consulted by export_streams_dot's uid_to_label map
-  // BEFORE the token-snapshot fallback so users can rename fields after
-  // adding kernels and still get readable graphs without re-building
-  // the pipeline.
+  // Optional per-uid label overrides for @ref export_kernel_list_dot .
+  // Populated by @ref set_field_label ; consulted by the kernel-list
+  // uid_to_label map BEFORE the token-snapshot fallback so users can rename
+  // fields after adding kernels and still get readable graphs without
+  // re-building the pipeline.
   std::unordered_map<std::uint64_t, std::string> field_label_overrides_{};
   bool compiled_{false};
   // Resolved by compile_validate_region_masks_ on every compile().
@@ -1380,26 +1396,63 @@ private:
   issue_step_(const Step& step,
               DataView view) -> void;
 
+  /** Kernel launch only (no event wait/record) for explicit graph child capture. */
+  auto
+  issue_launch_only_(size_t step_idx,
+                     DataView view) -> void;
+
   /** Eager (non-graph) run: anchor fork + @ref issue_schedule_ + anchor join. */
   auto
   run_eager_(DataView view) -> void;
 
   /**
-   * Graph run: capture-on-first-eligible-run, then replay. Single-*Skeleton*-
-   * stream, intra-process (1..N GPUs via fork/join capture).
+   * Graph run: build/capture-on-first-eligible-run, then replay. Multi-stream
+   * OCC uses the launch-order stitched builder; single-stream uses capture.
    */
   auto
   run_graph_(DataView view) -> void;
 
+  /** Build an explicit multi-stream graph from @ref build_launch_order_ops_ . */
+  [[nodiscard]] auto
+  try_build_explicit_graph_(DataView view) -> bool;
+
   /** Whether the compiled schedule is eligible for graph capture right now. */
   [[nodiscard]] auto
   graph_eligible_() const noexcept -> bool;
+
+  /**
+   * @brief Plan the @ref SkeletonExecutor::GraphLevel run after @ref compile : sets
+   *        @c graph_level_enabled_ and, per step, whether it issues per GPU or as a
+   *        team-barrier collective on thread 0.
+   */
+  auto
+  compile_graph_level_plan_() -> void;
+
+  /** Graph-level run (see @ref SkeletonExecutor::GraphLevel ). */
+  auto
+  run_graph_level_(DataView view) -> void;
+
+  /** GPU @p gpu 's share of one per-GPU step: its waits, @c launch_gpu , its record. */
+  auto
+  issue_step_gpu_(size_t step_idx,
+                  DataView view,
+                  size_t gpu,
+                  const detail::GpuRendezvous& rendezvous) -> void;
+
+  // Graph-level executor state (see compile_graph_level_plan_). step_per_gpu_[i] is 0 when
+  // schedule_[i] issues as a collective on thread 0, 1 when it issues per GPU and 2 when it
+  // issues per GPU with a host fan-in. graph_level_flags_ holds one cache-line slot per
+  // (step, phase, gpu), storing the run epoch at which that GPU reached that phase.
+  bool graph_level_enabled_{false};
+  std::vector<unsigned char> step_per_gpu_{};
+  std::vector<std::uint64_t> graph_level_flags_{};
+  std::uint64_t graph_level_epoch_{0U};
 };
 
 }  // namespace carbon
 
 // Out-of-class member definitions for compile() / run() / compile_step_graph_occ_() /
-// compile_allocate_anchor_events_() / export_streams_dot() / export_launch_order() live in
+// compile_allocate_anchor_events_() / export_launch_matrix_dot() / export_launch_order() live in
 // src/skeleton.cpp .
 // User code only needs <carbon/skeleton.h>; the .cpp is statically linked
 // into libcarbon. The Skeleton class above is non-template, so moving the

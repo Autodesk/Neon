@@ -21,7 +21,11 @@ namespace carbon::detail::dense_disg_distributed {
 using ValidatedIdx = ::carbon::detail::Validated<Idx>;
 
 /** Compile-time storage map selector for device-kernel specialisation. */
-enum class StorageKind : uint8_t { Slab = 0, Pencil = 1, Brick = 2 };
+enum class StorageKind : uint8_t {
+  Slab = 0,
+  Pencil = 1,
+  Brick = 2
+};
 
 /**
  * The physically disjoint storage groups of a disaggregated chunk buffer. The first
@@ -1281,7 +1285,8 @@ struct TypedSpan : Span {
   static constexpr StorageKind kind = Kind;
 
   CARBON_HD constexpr TypedSpan() noexcept = default;
-  CARBON_HD constexpr explicit TypedSpan(Span span) noexcept : Span(span) {}
+  CARBON_HD constexpr explicit TypedSpan(Span span) noexcept
+      : Span(span) {}
 };
 
 }  // namespace carbon::detail::dense_disg_distributed

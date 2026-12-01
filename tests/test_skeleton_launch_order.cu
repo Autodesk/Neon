@@ -1,5 +1,7 @@
 // export_launch_order() mirrors Skeleton::run_eager_ operation order.
 
+#include "test_domain.h"
+
 #include <carbon/carbon.h>
 #include <carbon/dense.h>
 #include <carbon/kernel.h>
@@ -76,7 +78,8 @@ main() {
       std::vector<carbon::int32_3d>{
           {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}},
       /*remove_center=*/true);
-  carbon::Dense dense(sys, {8, 6, 12}, stencil);
+  const int64_t depth = carbon::test::dense_slab_z(12, sys.gpu_group().size(), stencil.radius());
+  carbon::Dense dense(sys, {8, 6, depth}, stencil);
   auto u = dense.newField<float, 1>(carbon::MemorySide::HostDevice, "u");
   auto v = dense.newField<float, 1>(carbon::MemorySide::HostDevice, "v");
 

@@ -157,10 +157,12 @@ struct CarbonIndex3 {
   int64_t y;
   int64_t z;
 
-  CARBON_WARP_HD CarbonIndex3() = default;
+  CARBON_WARP_HD
+  CarbonIndex3() = default;
 
-  CARBON_WARP_HD CarbonIndex3(const char* bytes,
-                              size_t n) {
+  CARBON_WARP_HD
+  CarbonIndex3(const char* bytes,
+               size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -172,10 +174,12 @@ struct CarbonDenseIdx {
   int64_t iy;
   int64_t iz;
 
-  CARBON_WARP_HD CarbonDenseIdx() = default;
+  CARBON_WARP_HD
+  CarbonDenseIdx() = default;
 
-  CARBON_WARP_HD CarbonDenseIdx(const char* bytes,
-                                size_t n) {
+  CARBON_WARP_HD
+  CarbonDenseIdx(const char* bytes,
+                 size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -258,37 +262,37 @@ carbon_dense_partition_read_i64(const CarbonDensePartitionI64& part,
 
 CARBON_WARP_HD void
 carbon_dense_partition_write_f32(const CarbonDensePartitionF32& part,
-                                   const CarbonDenseSpan& span,
-                                   const CarbonDenseIdx& idx,
-                                   int component_id,
-                                   float value) {
+                                 const CarbonDenseSpan& span,
+                                 const CarbonDenseIdx& idx,
+                                 int component_id,
+                                 float value) {
   carbon_dense_partition_write_f32(part, span, idx.ix, idx.iy, idx.iz, component_id, value);
 }
 
 CARBON_WARP_HD void
 carbon_dense_partition_write_f64(const CarbonDensePartitionF64& part,
-                                   const CarbonDenseSpan& span,
-                                   const CarbonDenseIdx& idx,
-                                   int component_id,
-                                   double value) {
+                                 const CarbonDenseSpan& span,
+                                 const CarbonDenseIdx& idx,
+                                 int component_id,
+                                 double value) {
   carbon_dense_partition_write_f64(part, span, idx.ix, idx.iy, idx.iz, component_id, value);
 }
 
 CARBON_WARP_HD void
 carbon_dense_partition_write_i32(const CarbonDensePartitionI32& part,
-                                   const CarbonDenseSpan& span,
-                                   const CarbonDenseIdx& idx,
-                                   int component_id,
-                                   int32_t value) {
+                                 const CarbonDenseSpan& span,
+                                 const CarbonDenseIdx& idx,
+                                 int component_id,
+                                 int32_t value) {
   carbon_dense_partition_write_i32(part, span, idx.ix, idx.iy, idx.iz, component_id, value);
 }
 
 CARBON_WARP_HD void
 carbon_dense_partition_write_i64(const CarbonDensePartitionI64& part,
-                                   const CarbonDenseSpan& span,
-                                   const CarbonDenseIdx& idx,
-                                   int component_id,
-                                   int64_t value) {
+                                 const CarbonDenseSpan& span,
+                                 const CarbonDenseIdx& idx,
+                                 int component_id,
+                                 int64_t value) {
   carbon_dense_partition_write_i64(part, span, idx.ix, idx.iy, idx.iz, component_id, value);
 }
 
@@ -302,10 +306,10 @@ carbon_dense_partition_read_u8(const CarbonDensePartitionU8& part,
 
 CARBON_WARP_HD void
 carbon_dense_partition_write_u8(const CarbonDensePartitionU8& part,
-                                  const CarbonDenseSpan& span,
-                                  const CarbonDenseIdx& idx,
-                                  int component_id,
-                                  uint8_t value) {
+                                const CarbonDenseSpan& span,
+                                const CarbonDenseIdx& idx,
+                                int component_id,
+                                uint8_t value) {
   carbon_dense_partition_write_u8(part, span, idx.ix, idx.iy, idx.iz, component_id, value);
 }
 
@@ -316,10 +320,12 @@ struct CarbonNeighbourValueF32 {
   float value;
   int32_t valid;
 
-  CARBON_WARP_HD CarbonNeighbourValueF32() = default;
+  CARBON_WARP_HD
+  CarbonNeighbourValueF32() = default;
 
-  CARBON_WARP_HD CarbonNeighbourValueF32(const char* bytes,
-                                         size_t n) {
+  CARBON_WARP_HD
+  CarbonNeighbourValueF32(const char* bytes,
+                          size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -330,10 +336,12 @@ struct CarbonNeighbourValueF64 {
   double value;
   int32_t valid;
 
-  CARBON_WARP_HD CarbonNeighbourValueF64() = default;
+  CARBON_WARP_HD
+  CarbonNeighbourValueF64() = default;
 
-  CARBON_WARP_HD CarbonNeighbourValueF64(const char* bytes,
-                                         size_t n) {
+  CARBON_WARP_HD
+  CarbonNeighbourValueF64(const char* bytes,
+                          size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -344,10 +352,12 @@ struct CarbonNeighbourValueI32 {
   int32_t value;
   int32_t valid;
 
-  CARBON_WARP_HD CarbonNeighbourValueI32() = default;
+  CARBON_WARP_HD
+  CarbonNeighbourValueI32() = default;
 
-  CARBON_WARP_HD CarbonNeighbourValueI32(const char* bytes,
-                                         size_t n) {
+  CARBON_WARP_HD
+  CarbonNeighbourValueI32(const char* bytes,
+                          size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -358,10 +368,12 @@ struct CarbonNeighbourValueI64 {
   int64_t value;
   int32_t valid;
 
-  CARBON_WARP_HD CarbonNeighbourValueI64() = default;
+  CARBON_WARP_HD
+  CarbonNeighbourValueI64() = default;
 
-  CARBON_WARP_HD CarbonNeighbourValueI64(const char* bytes,
-                                         size_t n) {
+  CARBON_WARP_HD
+  CarbonNeighbourValueI64(const char* bytes,
+                          size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -372,10 +384,12 @@ struct CarbonNeighbourValueU8 {
   uint8_t value;
   int32_t valid;
 
-  CARBON_WARP_HD CarbonNeighbourValueU8() = default;
+  CARBON_WARP_HD
+  CarbonNeighbourValueU8() = default;
 
-  CARBON_WARP_HD CarbonNeighbourValueU8(const char* bytes,
-                                        size_t n) {
+  CARBON_WARP_HD
+  CarbonNeighbourValueU8(const char* bytes,
+                         size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -390,12 +404,10 @@ carbon_dense_neighbour_idx_valid(const CarbonDenseSpan& span,
                                  int oz) -> bool {
   const int64_t bx = idx.ix + static_cast<int64_t>(ox);
   const int64_t by = idx.iy + static_cast<int64_t>(oy);
-  const int64_t bz =
-      static_cast<int64_t>(span.halo_z) + idx.iz + static_cast<int64_t>(oz);
+  const int64_t bz = static_cast<int64_t>(span.halo_z) + idx.iz + static_cast<int64_t>(oz);
   const int64_t haloed_x = span.logic_x;
   const int64_t haloed_y = span.logic_y;
-  const int64_t haloed_z =
-      span.logic_z + 2 * static_cast<int64_t>(span.halo_z);
+  const int64_t haloed_z = span.logic_z + 2 * static_cast<int64_t>(span.halo_z);
   if (bx < 0 || bx >= haloed_x || by < 0 || by >= haloed_y || bz < 0 || bz >= haloed_z) {
     return false;
   }
@@ -406,56 +418,55 @@ carbon_dense_neighbour_idx_valid(const CarbonDenseSpan& span,
   return true;
 }
 
-#define CARBON_DEFINE_DENSE_NEIGHBOUR(TypeName, ValueType, ReadFn)                     \
-  CARBON_WARP_HD auto carbon_dense_neighbour_##TypeName(                               \
-      const CarbonDensePartition##TypeName& part,                                      \
-      const CarbonDenseSpan& span,                                                     \
-      const CarbonDenseIdx& idx,                                                       \
-      int ox,                                                                          \
-      int oy,                                                                          \
-      int oz,                                                                          \
-      int component_id) -> CarbonNeighbourValue##TypeName {                            \
-    CarbonNeighbourValue##TypeName out{};                                              \
-    if (!carbon_dense_neighbour_idx_valid(span, idx, ox, oy, oz)) {                    \
-      return out;                                                                      \
-    }                                                                                  \
-    out.value = ReadFn(part, span, idx.ix + ox, idx.iy + oy, idx.iz + oz,              \
-                       component_id);                                                  \
-    out.valid = 1;                                                                     \
-    return out;                                                                        \
-  }                                                                                    \
-  CARBON_WARP_HD auto carbon_neighbour_value_or_##TypeName(                            \
-      const CarbonNeighbourValue##TypeName& nv,                                         \
-      ValueType alternative) -> ValueType {                                            \
-    return nv.valid ? nv.value : alternative;                                          \
-  }                                                                                    \
-  CARBON_WARP_HD auto carbon_neighbour_value_##TypeName(                               \
-      const CarbonNeighbourValue##TypeName& nv) -> ValueType {                           \
-    return nv.value;                                                                   \
-  }                                                                                    \
-  CARBON_WARP_HD auto carbon_neighbour_valid_##TypeName(                               \
-      const CarbonNeighbourValue##TypeName& nv) -> bool {                              \
-    return nv.valid != 0;                                                              \
-  }                                                                                    \
-  CARBON_WARP_HD auto carbon_dense_read_ngh_##TypeName(                                \
-      const CarbonDensePartition##TypeName& part,                                      \
-      const CarbonDenseSpan& span,                                                     \
-      const CarbonDenseIdx& idx,                                                       \
-      int ox,                                                                          \
-      int oy,                                                                          \
-      int oz,                                                                          \
-      int component_id,                                                                \
-      ValueType alternative) -> ValueType {                                            \
-    return carbon_neighbour_value_or_##TypeName(                                       \
-        carbon_dense_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id), \
-        alternative);                                                                  \
+#define CARBON_DEFINE_DENSE_NEIGHBOUR(TypeName, ValueType, ReadFn)                                \
+  CARBON_WARP_HD auto carbon_dense_neighbour_##TypeName(                                          \
+      const CarbonDensePartition##TypeName& part, const CarbonDenseSpan& span,                    \
+      const CarbonDenseIdx& idx, int ox, int oy, int oz, int component_id)                        \
+      -> CarbonNeighbourValue##TypeName {                                                         \
+    CarbonNeighbourValue##TypeName out{};                                                         \
+    if (!carbon_dense_neighbour_idx_valid(span, idx, ox, oy, oz)) {                               \
+      return out;                                                                                 \
+    }                                                                                             \
+    out.value = ReadFn(part, span, idx.ix + ox, idx.iy + oy, idx.iz + oz, component_id);          \
+    out.valid = 1;                                                                                \
+    return out;                                                                                   \
+  }                                                                                               \
+  CARBON_WARP_HD auto carbon_neighbour_value_or_##TypeName(                                       \
+      const CarbonNeighbourValue##TypeName& nv, ValueType alternative) -> ValueType {             \
+    return nv.valid ? nv.value : alternative;                                                     \
+  }                                                                                               \
+  CARBON_WARP_HD auto carbon_neighbour_value_##TypeName(const CarbonNeighbourValue##TypeName& nv) \
+      -> ValueType {                                                                              \
+    return nv.value;                                                                              \
+  }                                                                                               \
+  CARBON_WARP_HD auto carbon_neighbour_valid_##TypeName(const CarbonNeighbourValue##TypeName& nv) \
+      -> bool {                                                                                   \
+    return nv.valid != 0;                                                                         \
+  }                                                                                               \
+  CARBON_WARP_HD auto carbon_dense_read_ngh_##TypeName(                                           \
+      const CarbonDensePartition##TypeName& part, const CarbonDenseSpan& span,                    \
+      const CarbonDenseIdx& idx, int ox, int oy, int oz, int component_id, ValueType alternative) \
+      -> ValueType {                                                                              \
+    return carbon_neighbour_value_or_##TypeName(                                                  \
+        carbon_dense_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id),             \
+        alternative);                                                                             \
   }
 
-CARBON_DEFINE_DENSE_NEIGHBOUR(F32, float, carbon_dense_partition_read_f32)
-CARBON_DEFINE_DENSE_NEIGHBOUR(F64, double, carbon_dense_partition_read_f64)
-CARBON_DEFINE_DENSE_NEIGHBOUR(I32, int32_t, carbon_dense_partition_read_i32)
-CARBON_DEFINE_DENSE_NEIGHBOUR(I64, int64_t, carbon_dense_partition_read_i64)
-CARBON_DEFINE_DENSE_NEIGHBOUR(U8, uint8_t, carbon_dense_partition_read_u8)
+CARBON_DEFINE_DENSE_NEIGHBOUR(F32,
+                              float,
+                              carbon_dense_partition_read_f32)
+CARBON_DEFINE_DENSE_NEIGHBOUR(F64,
+                              double,
+                              carbon_dense_partition_read_f64)
+CARBON_DEFINE_DENSE_NEIGHBOUR(I32,
+                              int32_t,
+                              carbon_dense_partition_read_i32)
+CARBON_DEFINE_DENSE_NEIGHBOUR(I64,
+                              int64_t,
+                              carbon_dense_partition_read_i64)
+CARBON_DEFINE_DENSE_NEIGHBOUR(U8,
+                              uint8_t,
+                              carbon_dense_partition_read_u8)
 
 #undef CARBON_DEFINE_DENSE_NEIGHBOUR
 

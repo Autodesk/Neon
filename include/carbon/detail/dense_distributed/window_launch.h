@@ -16,8 +16,8 @@ namespace carbon::detail::dense_distributed {
 
 /** Blocks needed to cover @p extent with @p block, per axis (0 on an empty axis). */
 [[nodiscard]] inline auto
-window_grid_shape(const int64_3d& extent, ::carbon::LaunchShape block) noexcept
-    -> ::carbon::LaunchShape {
+window_grid_shape(const int64_3d& extent,
+                  ::carbon::LaunchShape block) noexcept -> ::carbon::LaunchShape {
   auto ceil_div = [](int64_t n, std::uint32_t d) -> std::uint32_t {
     return n <= 0 ? 0U : static_cast<std::uint32_t>((n + static_cast<int64_t>(d) - 1) / d);
   };
@@ -27,7 +27,8 @@ window_grid_shape(const int64_3d& extent, ::carbon::LaunchShape block) noexcept
 
 /** Stage-1 blocks for the flat 1-D reduce kernel over @p w. */
 [[nodiscard]] inline auto
-window_flat_units(const ViewWindow& w, int64_t block_threads) noexcept -> int64_t {
+window_flat_units(const ViewWindow& w,
+                  int64_t block_threads) noexcept -> int64_t {
   const int64_t cells = w.volume();
   if (cells <= 0 || block_threads <= 0) {
     return 0;

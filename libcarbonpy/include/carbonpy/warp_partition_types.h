@@ -11,13 +11,12 @@
 
 namespace wp {
 
-#define CARBON_DEFINE_POD_BINARY_CTOR(TypeName)                                        \
-  CARBON_PART_WARP_HD TypeName() = default;                                            \
-  CARBON_PART_WARP_HD TypeName(const char* bytes,                                      \
-                               size_t n) {                                             \
-    if (n == sizeof(*this)) {                                                          \
-      memcpy(this, bytes, n);                                                          \
-    }                                                                                  \
+#define CARBON_DEFINE_POD_BINARY_CTOR(TypeName)               \
+  CARBON_PART_WARP_HD TypeName() = default;                   \
+  CARBON_PART_WARP_HD TypeName(const char* bytes, size_t n) { \
+    if (n == sizeof(*this)) {                                 \
+      memcpy(this, bytes, n);                                 \
+    }                                                         \
   }
 
 // Defined here (ahead of the partitions) so the dense partitions can embed it; the

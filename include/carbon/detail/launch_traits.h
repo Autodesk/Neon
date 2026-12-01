@@ -489,8 +489,7 @@ struct ReduceLaunchTraits {
         const int by = dense_stage1_threads_y;
         int64_t total = 0;
         for (int i = 0; i < windows.count; ++i) {
-          total += ::carbon::detail::dense_distributed::window_2d_units(windows.windows[i], bx,
-                                                                        by);
+          total += ::carbon::detail::dense_distributed::window_2d_units(windows.windows[i], bx, by);
         }
         return total;
       }
@@ -741,8 +740,8 @@ struct ReduceLaunchTraits {
       ::carbon::log::throw_with_log<std::logic_error>(
           "Kernel::reduce: ReduceFinalize::BlockAtomic is not supported on DenseDisg grids");
     } else if constexpr (requires { typename Grid::DenseDistributedPolicy; }) {
-      ::carbon::detail::dense_distributed::launch_dense_reduce_block_atomic(
-          q, span, view, fn, out, iter_cells);
+      ::carbon::detail::dense_distributed::launch_dense_reduce_block_atomic(q, span, view, fn, out,
+                                                                            iter_cells);
     } else {
       ::carbon::detail::sycl_reduce::launch_dense_block_atomic_sum(q, span, view, fn, out,
                                                                    iter_cells);

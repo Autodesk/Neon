@@ -43,8 +43,8 @@ carbonpy_skeleton_export_dot(void* skeleton_handle,
 
 CARBONPY_API auto
 carbonpy_skeleton_run(void* skeleton_handle,
-                        int stream_idx,
-                        int data_view) -> int;
+                      int stream_idx,
+                      int data_view) -> int;
 
 CARBONPY_API auto
 carbonpy_skeleton_kernel_stream_count(void* skeleton_handle) -> int;

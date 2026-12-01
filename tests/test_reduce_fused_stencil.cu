@@ -1,5 +1,7 @@
 // Fused stencil write + sum reduction in one Kernel::reduce launch inside a Skeleton.
 
+#include "test_domain.h"
+
 #include <carbon/carbon.h>
 #include <carbon/cuda_annotation.h>
 #include <carbon/dense.h>
@@ -132,7 +134,10 @@ main() {
   }
 
   carbon::System sys(carbon::get_all_devices());
-  Dense dense(sys, {kWidth, kHeight, kDepth}, make_stencil());
+  const carbon::Stencil stencil = make_stencil();
+  const int64_t depth =
+      carbon::test::dense_slab_z(kDepth, sys.gpu_group().size(), stencil.radius());
+  Dense dense(sys, {kWidth, kHeight, depth}, stencil);
 
   Field u = dense.newField<float, 1>(carbon::MemorySide::HostDevice, "u");
   Field u_next = dense.newField<float, 1>(carbon::MemorySide::HostDevice, "u_next");

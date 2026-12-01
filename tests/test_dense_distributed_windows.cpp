@@ -50,12 +50,15 @@ std::string g_ctx;
   } while (0)
 
 auto
-eq3(const int64_3d& a, const int64_3d& b) -> bool {
+eq3(const int64_3d& a,
+    const int64_3d& b) -> bool {
   return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
 auto
-describe(const int64_3d& owned, const int64_3d& halo, bool legacy) -> std::string {
+describe(const int64_3d& owned,
+         const int64_3d& halo,
+         bool legacy) -> std::string {
   char buf[160];
   std::snprintf(buf, sizeof(buf), "owned=(%lld,%lld,%lld) halo=(%lld,%lld,%lld) legacy_slab=%d",
                 static_cast<long long>(owned.x), static_cast<long long>(owned.y),
@@ -70,10 +73,13 @@ struct Visits {
 
   explicit Visits(const int64_3d& h)
       : haloed(h),
-        count(static_cast<size_t>(h.x * h.y * h.z), 0) {}
+        count(static_cast<size_t>(h.x * h.y * h.z),
+              0) {}
 
   auto
-  at(int64_t x, int64_t y, int64_t z) -> int& {
+  at(int64_t x,
+     int64_t y,
+     int64_t z) -> int& {
     CHECK(x >= 0 && x < haloed.x && y >= 0 && y < haloed.y && z >= 0 && z < haloed.z);
     return count[static_cast<size_t>((z * haloed.y + y) * haloed.x + x)];
   }
@@ -81,7 +87,8 @@ struct Visits {
 
 // Buffer cells visited by the legacy path: every valid thread of iter_extent(view).
 auto
-legacy_cells(const dd::Span& span, DataView view) -> Visits {
+legacy_cells(const dd::Span& span,
+             DataView view) -> Visits {
   Visits v(span.haloed_extent());
   const int64_3d e = span.iter_extent(view);
   for (int64_t iz = 0; iz < e.z; ++iz) {
@@ -100,7 +107,8 @@ legacy_cells(const dd::Span& span, DataView view) -> Visits {
 // Buffer cells visited by the new path: window_origin() + (ix, iy, iz) over window_extent(),
 // exactly what dense_grid_kernel does, for every window of the view.
 auto
-window_cells(const dd::Span& span, DataView view) -> Visits {
+window_cells(const dd::Span& span,
+             DataView view) -> Visits {
   Visits v(span.haloed_extent());
   const dd::ViewWindowSet set = span.view_windows(view);
   CHECK(set.count >= 0 && set.count <= dd::ViewWindowSet::kMaxWindows);
@@ -128,12 +136,12 @@ window_cells(const dd::Span& span, DataView view) -> Visits {
 // decoded by pencil_boundary_cell and shifted by halo(), exactly what
 // dense_pencil_boundary_kernel does.
 auto
-pencil_launch_cells(const dd::Span& span, carbon::LaunchShape block) -> Visits {
+pencil_launch_cells(const dd::Span& span,
+                    carbon::LaunchShape block) -> Visits {
   Visits v(span.haloed_extent());
   const dd::PencilBoundaryLayout l = dd::pencil_boundary_layout(span);
   const carbon::LaunchShape grid = dd::pencil_boundary_grid(l, block);
-  CHECK(grid.volume() == 0U ||
-        grid.z == static_cast<std::uint32_t>(dd::pencil_boundary_slices(l)));
+  CHECK(grid.volume() == 0U || grid.z == static_cast<std::uint32_t>(dd::pencil_boundary_slices(l)));
   const int64_3d h = span.halo();
   for (std::uint32_t bz = 0; bz < grid.z; ++bz) {
     for (std::uint32_t by = 0; by < grid.y; ++by) {
@@ -155,7 +163,8 @@ pencil_launch_cells(const dd::Span& span, carbon::LaunchShape block) -> Visits {
 // The single pencil Boundary launch visits exactly the cells of boundary_windows(), each once,
 // for several block shapes; a block with z > 1 falls back to the per-window launches.
 void
-check_pencil_launch(const int64_3d& owned, const int64_3d& halo) {
+check_pencil_launch(const int64_3d& owned,
+                    const int64_3d& halo) {
   const int64_3d haloed{owned.x + 2 * halo.x, owned.y + 2 * halo.y, owned.z + 2 * halo.z};
   const int64_3d global{owned.x * 2, owned.y * 2, owned.z * 2};
   const dd::Span span(haloed, global, haloed.x * haloed.y, int64_3d{0, 0, 0}, halo,
@@ -239,7 +248,9 @@ check_brick_launch(const int64_3d& owned,
 }
 
 void
-check_span(const int64_3d& owned, const int64_3d& halo, bool legacy_slab) {
+check_span(const int64_3d& owned,
+           const int64_3d& halo,
+           bool legacy_slab) {
   g_ctx = describe(owned, halo, legacy_slab);
   const int64_3d haloed{owned.x + 2 * halo.x, owned.y + 2 * halo.y, owned.z + 2 * halo.z};
   const int64_3d global{owned.x * 2, owned.y * 2, owned.z * 2};

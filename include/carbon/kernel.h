@@ -43,6 +43,7 @@
 
 #include <carbon/access_token.h>
 #include <carbon/block.h>
+#include <carbon/cuda_annotation.h>
 #include <carbon/data_view.h>
 #include <carbon/dense.h>
 #include <carbon/dense_disg.h>
@@ -120,6 +121,24 @@ enum class KernelTarget : unsigned char {
 enum class KernelLoaderPhase : unsigned char {
   Discovery = 0,
   Launch = 1,
+};
+
+/**
+ * Device-side view of a @ref ReductionResult scalar for the loader's local GPU.
+ * Returned by @ref KernelLoader::read_scalar ; copyable into a per-cell lambda.
+ *
+ * The pointer is resolved in the loader at launch, after the producing reduce has
+ * chosen its ring slot (and, on multi-GPU, after @c broadcast_to_local_gpus ), so it
+ * stays correct for @c slots >= 1 .
+ */
+template <typename T>
+struct ScalarView {
+  T* ptr{nullptr};
+
+  [[nodiscard]] CARBON_HOST_DEVICE auto
+  value() const noexcept -> T {
+    return *ptr;
+  }
 };
 
 /**
@@ -420,14 +439,46 @@ struct KernelLoader {
                StencilSemantic semantic) const;
 
   /**
+   * @brief Read a @ref ReductionResult device scalar and record a
+   *        @c ResourceKind::ScalarDevice @c AccessMode::Read token.
+   *
+   * The Skeleton's conflict scan then orders this kernel after every reduce that
+   * writes @p r (and the next reduce that overwrites @p r after this read). The
+   * returned @ref ScalarView points at the active slot of
+   * @c DataView::Standard on the root GPU — the same location a merged Partial /
+   * Merge reduce writes.
+   *
+   * @throws std::invalid_argument when this loader targets Host.
+   */
+  template <typename T>
+  [[nodiscard]] auto
+  read_scalar(const ReductionResult<T>& r) const -> ScalarView<T> {
+    if (target_ == KernelTarget::Host) {
+      log::throw_with_log<std::invalid_argument>(
+          "KernelLoader::read_scalar: host kernels cannot read device scalars");
+    }
+    if (phase_ != KernelLoaderPhase::Launch) {
+      tokens_.push_back(AccessToken{r.device_uid(),
+                                    ResourceKind::ScalarDevice,
+                                    AccessMode::Read,
+                                    AccessPattern::Map,
+                                    "scalar_device",
+                                    {},
+                                    {}});
+      explicit_mask_.push_back(true);
+    }
+    return ScalarView<T>{r.device_data_local(DataView::Standard, relative_gpu_id_)};
+  }
+
+  /**
    * @brief Snapshot of the access tokens recorded since this loader was constructed.
    *
-   * Populated by @ref operator(), @ref read, @ref write, and @ref read_write. Used
-   * by every concrete @c KernelImpl to invoke the user's loading lambda once at
-   * construction with a fresh loader and stash the resulting @c tokens() for the
-   * @ref Skeleton's dependency analysis. The token vector is per-loader, not
-   * per-process — concurrent launches creating their own @c KernelLoader stacks do
-   * not race.
+   * Populated by @ref operator(), @ref read, @ref write, @ref read_write, and
+   * @ref read_scalar. Used by every concrete @c KernelImpl to invoke the user's
+   * loading lambda once at construction with a fresh loader and stash the resulting
+   * @c tokens() for the @ref Skeleton's dependency analysis. The token vector is
+   * per-loader, not per-process — concurrent launches creating their own
+   * @c KernelLoader stacks do not race.
    */
   [[nodiscard]] auto
   tokens() const noexcept -> const std::vector<AccessToken>& {

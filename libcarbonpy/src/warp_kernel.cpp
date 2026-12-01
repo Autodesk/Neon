@@ -37,12 +37,11 @@ public:
     }
     const size_t n = stream.size();
     for (size_t g = 0; g < n; ++g) {
-      const int rc = detail::launch_dense_container_on_carbon_stream(
-          container_, g, stream.native_at(g), view);
+      const int rc =
+          detail::launch_dense_container_on_carbon_stream(container_, g, stream.native_at(g), view);
       if (rc != 0) {
         carbon::log::throw_with_log<std::runtime_error>(
-            "WarpDenseKernelImpl::launch_on_device: launch failed on gpu {} (rc={})",
-            g, rc);
+            "WarpDenseKernelImpl::launch_on_device: launch failed on gpu {} (rc={})", g, rc);
       }
     }
   }
@@ -91,12 +90,11 @@ public:
     }
     const size_t n = stream.size();
     for (size_t g = 0; g < n; ++g) {
-      const int rc = detail::launch_block_container_on_carbon_stream(
-          container_, g, stream.native_at(g), view);
+      const int rc =
+          detail::launch_block_container_on_carbon_stream(container_, g, stream.native_at(g), view);
       if (rc != 0) {
         carbon::log::throw_with_log<std::runtime_error>(
-            "WarpBlockKernelImpl::launch_on_device: launch failed on gpu {} (rc={})",
-            g, rc);
+            "WarpBlockKernelImpl::launch_on_device: launch failed on gpu {} (rc={})", g, rc);
       }
     }
   }
@@ -145,12 +143,11 @@ public:
     }
     const size_t n = stream.size();
     for (size_t g = 0; g < n; ++g) {
-      const int rc = detail::launch_mgrid_container_on_carbon_stream(
-          container_, g, stream.native_at(g), view);
+      const int rc =
+          detail::launch_mgrid_container_on_carbon_stream(container_, g, stream.native_at(g), view);
       if (rc != 0) {
         carbon::log::throw_with_log<std::runtime_error>(
-            "WarpMgridKernelImpl::launch_on_device: launch failed on gpu {} (rc={})",
-            g, rc);
+            "WarpMgridKernelImpl::launch_on_device: launch failed on gpu {} (rc={})", g, rc);
       }
     }
   }
@@ -180,24 +177,24 @@ private:
 auto
 make_warp_dense_kernel(void* dense_container_handle) -> carbon::Kernel {
   const auto& tokens = detail::dense_container_tokens(dense_container_handle);
-  auto impl = std::make_shared<WarpDenseKernelImpl>(dense_container_handle,
-                                                    tokens, "warp_dense_kernel");
+  auto impl =
+      std::make_shared<WarpDenseKernelImpl>(dense_container_handle, tokens, "warp_dense_kernel");
   return carbon::Kernel::from_impl(std::move(impl));
 }
 
 auto
 make_warp_block_kernel(void* block_container_handle) -> carbon::Kernel {
   const auto& tokens = detail::block_container_tokens(block_container_handle);
-  auto impl = std::make_shared<WarpBlockKernelImpl>(block_container_handle,
-                                                    tokens, "warp_block_kernel");
+  auto impl =
+      std::make_shared<WarpBlockKernelImpl>(block_container_handle, tokens, "warp_block_kernel");
   return carbon::Kernel::from_impl(std::move(impl));
 }
 
 auto
 make_warp_mgrid_kernel(void* mgrid_container_handle) -> carbon::Kernel {
   const auto& tokens = detail::mgrid_container_tokens(mgrid_container_handle);
-  auto impl = std::make_shared<WarpMgridKernelImpl>(mgrid_container_handle,
-                                                    tokens, "warp_mgrid_kernel");
+  auto impl =
+      std::make_shared<WarpMgridKernelImpl>(mgrid_container_handle, tokens, "warp_mgrid_kernel");
   return carbon::Kernel::from_impl(std::move(impl));
 }
 

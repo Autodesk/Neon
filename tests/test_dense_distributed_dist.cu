@@ -326,8 +326,8 @@ run_halo_once(carbon::System& sys,
         const bool halo_x = x < halo.x || x >= halo.x + owned.x;
         const bool halo_y = y < halo.y || y >= halo.y + owned.y;
         const bool halo_z = z < halo.z || z >= halo.z + owned.z;
-        const int halo_axes = static_cast<int>(halo_x) + static_cast<int>(halo_y) +
-                              static_cast<int>(halo_z);
+        const int halo_axes =
+            static_cast<int>(halo_x) + static_cast<int>(halo_y) + static_cast<int>(halo_z);
         const Axis halo_axis = halo_x ? Axis::X : (halo_y ? Axis::Y : Axis::Z);
         const int64_t off = z * pitch + y * haloed.x + x;
         for (int c = 0; c < Components; ++c) {
@@ -344,8 +344,7 @@ run_halo_once(carbon::System& sys,
               check = false;
             } else {
               const auto& p = stencil.points()[static_cast<size_t>(c)];
-              const int64_t v =
-                  halo_axis == Axis::X ? p.x : (halo_axis == Axis::Y ? p.y : p.z);
+              const int64_t v = halo_axis == Axis::X ? p.x : (halo_axis == Axis::Y ? p.y : p.z);
               want = v != 0 ? encode(wx, wy, wz, c) : kSentinel;
             }
           } else {
@@ -396,11 +395,9 @@ run_halo(carbon::System& sys,
   bool ok = true;
   for (const bool pack : {true, false}) {
     ::setenv("CARBON_HALO_PACK", pack ? "1" : "0", 1);
-    const std::string tagged = label + "/c" + std::to_string(Components) +
-                               (pack ? "/packed" : "/runs") +
-                               (semantic == carbon::StencilSemantic::LatticeDistributed
-                                    ? "/lattice-distributed"
-                                    : "");
+    const std::string tagged =
+        label + "/c" + std::to_string(Components) + (pack ? "/packed" : "/runs") +
+        (semantic == carbon::StencilSemantic::LatticeDistributed ? "/lattice-distributed" : "");
     ok = run_halo_once<Components>(sys, rank, pg, mode, tagged.c_str(), global, semantic);
     if (!ok) {
       break;
@@ -639,14 +636,14 @@ run_vtk(carbon::System& sys,
         }
       }
       const int64_3d o0 = span.global_location(span.make_idx(halo.x, halo.y, halo.z));
-      if (whole[0] != 0 || whole[1] != owned.x - 1 || whole[2] != 0 ||
-          whole[3] != owned.y - 1 || whole[4] != 0 || whole[5] != owned.z - 1 ||
-          org[0] != o0.x || org[1] != o0.y || org[2] != o0.z) {
+      if (whole[0] != 0 || whole[1] != owned.x - 1 || whole[2] != 0 || whole[3] != owned.y - 1 ||
+          whole[4] != 0 || whole[5] != owned.z - 1 || org[0] != o0.x || org[1] != o0.y ||
+          org[2] != o0.z) {
         CARBON_LOG_ERROR(
             "test_dense_distributed_dist[{}]: rank {} shard WholeExtent=({},{},{},{},{},{}) "
             "Origin=({},{},{}) want owned=({},{},{}) origin=({},{},{})",
-            label, rank, whole[0], whole[1], whole[2], whole[3], whole[4], whole[5], org[0],
-            org[1], org[2], owned.x, owned.y, owned.z, o0.x, o0.y, o0.z);
+            label, rank, whole[0], whole[1], whole[2], whole[3], whole[4], whole[5], org[0], org[1],
+            org[2], owned.x, owned.y, owned.z, o0.x, o0.y, o0.z);
         ok = false;
       }
       std::ifstream raw(shard, std::ios::binary);
@@ -746,10 +743,10 @@ run_reduce_2d(carbon::System& sys,
 
     const auto loader = [&field](carbon::KernelLoader& kl) {
       const auto in = kl.read(field);
-      return [in] CARBON_HOST_DEVICE(DenseDistributed::Span s,
-                                     DenseDistributed::Idx idx) -> int64_t {
-        return in.read(s, idx, 0);
-      };
+      return
+          [in] CARBON_HOST_DEVICE(DenseDistributed::Span s, DenseDistributed::Idx idx) -> int64_t {
+            return in.read(s, idx, 0);
+          };
     };
 
     int64_t want = 0;
@@ -876,8 +873,9 @@ main() {
   if (exchange == "direct") {
     g_halo_exchange = carbon::HaloExchangeMode::Direct;
   } else if (exchange != "staged") {
-    CARBON_LOG_ERROR("test_dense_distributed_dist: CARBON_DIST_HALO_EXCHANGE must be staged or "
-                     "direct");
+    CARBON_LOG_ERROR(
+        "test_dense_distributed_dist: CARBON_DIST_HALO_EXCHANGE must be staged or "
+        "direct");
     return 1;
   }
 

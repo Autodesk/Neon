@@ -547,6 +547,60 @@ gpu_graph_exec_destroy(gpu_graph_exec_t exec) noexcept -> gpu_error_t {
 #endif
 }
 
+inline auto
+gpu_graph_create(gpu_graph_t* graph,
+                 unsigned int flags = 0U) noexcept -> gpu_error_t {
+#if CARBON_GRAPH_USE_HIP_ENTRY_POINTS
+  return hipGraphCreate(graph, flags);
+#else
+  return CARBON_GRAPH_STATUS(cudaGraphCreate(graph, flags));
+#endif
+}
+
+using gpu_graph_node_t =
+#if CARBON_BACKEND_IS_HIP
+    hipGraphNode_t;
+#else
+    cudaGraphNode_t;
+#endif
+
+inline auto
+gpu_graph_add_child_graph_node(gpu_graph_node_t* node,
+                               gpu_graph_t graph,
+                               const gpu_graph_node_t* deps,
+                               size_t num_deps,
+                               gpu_graph_t child) noexcept -> gpu_error_t {
+#if CARBON_GRAPH_USE_HIP_ENTRY_POINTS
+  return hipGraphAddChildGraphNode(node, graph, deps, num_deps, child);
+#else
+  return CARBON_GRAPH_STATUS(cudaGraphAddChildGraphNode(node, graph, deps, num_deps, child));
+#endif
+}
+
+inline auto
+gpu_graph_add_empty_node(gpu_graph_node_t* node,
+                         gpu_graph_t graph,
+                         const gpu_graph_node_t* deps,
+                         size_t num_deps) noexcept -> gpu_error_t {
+#if CARBON_GRAPH_USE_HIP_ENTRY_POINTS
+  return hipGraphAddEmptyNode(node, graph, deps, num_deps);
+#else
+  return CARBON_GRAPH_STATUS(cudaGraphAddEmptyNode(node, graph, deps, num_deps));
+#endif
+}
+
+inline auto
+gpu_graph_add_dependencies(gpu_graph_t graph,
+                           const gpu_graph_node_t* from,
+                           const gpu_graph_node_t* to,
+                           size_t num_deps) noexcept -> gpu_error_t {
+#if CARBON_GRAPH_USE_HIP_ENTRY_POINTS
+  return hipGraphAddDependencies(graph, from, to, num_deps);
+#else
+  return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, num_deps));
+#endif
+}
+
 #undef CARBON_GRAPH_USE_HIP_ENTRY_POINTS
 #undef CARBON_GRAPH_STATUS
 

@@ -5,6 +5,7 @@
 #include <carbon/detail/stream_group.h>
 #include <carbon/export.h>
 #include <carbon/logging.h>
+#include <carbon/peer_copy_mode.h>
 #include <carbon/system.h>
 
 #include <cstddef>
@@ -83,7 +84,8 @@ public:
    */
   Transfer(System system,
            SrcBuffer src,
-           DstBuffer dst);
+           DstBuffer dst,
+           PeerCopyMode peer_mode = PeerCopyMode::Get);
 
   /**
    * Construct from explicit per-GPU sub-ranges. Each pair @c (src_first_element[i],
@@ -92,6 +94,8 @@ public:
    * disagreements and @c std::out_of_range on bounds violations. @p src_counts[i] /
    * @p dst_counts[i] may be zero on a per-GPU basis to skip that pair. @p system is captured
    * (shallow copy) for use by @ref operator().
+   * @p peer_mode selects Put (enqueue on src) vs Get (enqueue on dst) for peer Device→Device
+   * copies — ignored for same-GPU and host transfers.
    */
   Transfer(System system,
            SrcBuffer src,
@@ -99,7 +103,8 @@ public:
            std::vector<size_t> src_counts,
            DstBuffer dst,
            std::vector<size_t> dst_first_element,
-           std::vector<size_t> dst_counts);
+           std::vector<size_t> dst_counts,
+           PeerCopyMode peer_mode = PeerCopyMode::Get);
 
   /** The @c System this transfer was built against; copies share the same underlying state. */
   [[nodiscard]] auto
@@ -137,6 +142,16 @@ public:
     return dst_counts_;
   }
 
+  [[nodiscard]] auto
+  peer_copy_mode() const noexcept -> PeerCopyMode {
+    return peer_mode_;
+  }
+
+  auto
+  set_peer_copy_mode(PeerCopyMode mode) noexcept -> void {
+    peer_mode_ = mode;
+  }
+
   /**
    * Issue the per-GPU transfers. For each entry @c i with @c src_counts[i] > 0, builds typed
    * @ref detail::Allocation::unmanaged sub-range views of both sides (location / gpu_id /
@@ -147,7 +162,23 @@ public:
   auto
   operator()(const Stream& stream) const -> void;
 
+  /**
+   * Issue only the entries that @c System::async_copy enqueues on @c stream[gpu] (source
+   * for peer @c Put and D2H, destination otherwise; host-to-host entries belong to GPU 0).
+   * The union over every @p gpu equals @ref operator() .
+   */
+  auto
+  issue_gpu(const Stream& stream,
+            size_t gpu) const -> void;
+
 private:
+  auto
+  issue_entry_(const Stream& stream,
+               size_t i) const -> void;
+
+  [[nodiscard]] auto
+  enqueue_gpu_(size_t i) const noexcept -> size_t;
+
   /**
    * Validate the six-way invariant (same cardinality across all vectors; sub-ranges fit; per-pair
    * byte sizes agree). Throws @c std::invalid_argument or @c std::out_of_range on failure with a
@@ -168,6 +199,7 @@ private:
   std::vector<size_t> dst_first_element_{};
   std::vector<size_t> src_counts_{};
   std::vector<size_t> dst_counts_{};
+  PeerCopyMode peer_mode_{PeerCopyMode::Get};
 };
 
 template <typename Src,
@@ -175,7 +207,8 @@ template <typename Src,
 inline Transfer<Src,
                 Dst>::Transfer(System system,
                                SrcBuffer src,
-                               DstBuffer dst) {
+                               DstBuffer dst,
+                               PeerCopyMode peer_mode) {
   if (src.size() != dst.size()) {
     log::throw_with_log<std::invalid_argument>(
         "Transfer: src/dst Buffer sizes disagree (src={}, dst={})", src.size(), dst.size());
@@ -197,6 +230,7 @@ inline Transfer<Src,
   dst_first_element_ = std::move(df);
   src_counts_ = std::move(sc);
   dst_counts_ = std::move(dc);
+  peer_mode_ = peer_mode;
 }
 
 template <typename Src,
@@ -208,7 +242,8 @@ inline Transfer<Src,
                                std::vector<size_t> src_counts,
                                DstBuffer dst,
                                std::vector<size_t> dst_first_element,
-                               std::vector<size_t> dst_counts) {
+                               std::vector<size_t> dst_counts,
+                               PeerCopyMode peer_mode) {
   validate_(src, src_first_element, src_counts, dst, dst_first_element, dst_counts);
   system_ = std::move(system);
   src_ = std::move(src);
@@ -217,6 +252,7 @@ inline Transfer<Src,
   dst_first_element_ = std::move(dst_first_element);
   src_counts_ = std::move(src_counts);
   dst_counts_ = std::move(dst_counts);
+  peer_mode_ = peer_mode;
 }
 
 template <typename Src,
@@ -278,23 +314,66 @@ Transfer<Src,
          Dst>::operator()(const Stream& stream) const -> void {
   const size_t n = src_.size();
   for (size_t i = 0; i < n; ++i) {
-    const size_t bytes = src_counts_[i] * sizeof(Src);
-    if (bytes == 0U) {
-      continue;
-    }
-    const auto& sb = src_[i];
-    const auto& db = dst_[i];
-    // Build typed sub-range views starting at the per-pair element offset; the System wrapper
-    // converts both ends to byte views before dispatching to the byte primitive, which also
-    // picks the per-pair stream out of @p stream using the relative_gpu_id rule.
-    const auto src_view =
-        detail::Allocation<Src>::unmanaged(sb.location(), sb.data() + src_first_element_[i],
-                                           src_counts_[i], sb.gpu_id(), sb.relative_gpu_id());
-    const auto dst_view =
-        detail::Allocation<Dst>::unmanaged(db.location(), db.data() + dst_first_element_[i],
-                                           dst_counts_[i], db.gpu_id(), db.relative_gpu_id());
-    system_.async_copy(src_view, dst_view, bytes, stream);
+    issue_entry_(stream, i);
   }
+}
+
+template <typename Src,
+          typename Dst>
+inline auto
+Transfer<Src,
+         Dst>::issue_gpu(const Stream& stream,
+                         size_t gpu) const -> void {
+  const size_t n = src_.size();
+  for (size_t i = 0; i < n; ++i) {
+    if (enqueue_gpu_(i) == gpu) {
+      issue_entry_(stream, i);
+    }
+  }
+}
+
+template <typename Src,
+          typename Dst>
+inline auto
+Transfer<Src,
+         Dst>::enqueue_gpu_(size_t i) const noexcept -> size_t {
+  const auto& sb = src_[i];
+  const auto& db = dst_[i];
+  const bool src_dev = sb.location() == detail::AllocationLocation::Cuda;
+  const bool dst_dev = db.location() == detail::AllocationLocation::Cuda;
+  int rel = 0;
+  if (src_dev && dst_dev && sb.gpu_id() != db.gpu_id() && peer_mode_ == PeerCopyMode::Put) {
+    rel = sb.relative_gpu_id();
+  } else if (dst_dev) {
+    rel = db.relative_gpu_id();
+  } else if (src_dev) {
+    rel = sb.relative_gpu_id();
+  }
+  return rel < 0 ? 0U : static_cast<size_t>(rel);
+}
+
+template <typename Src,
+          typename Dst>
+inline auto
+Transfer<Src,
+         Dst>::issue_entry_(const Stream& stream,
+                            size_t i) const -> void {
+  const size_t bytes = src_counts_[i] * sizeof(Src);
+  if (bytes == 0U) {
+    return;
+  }
+  const auto& sb = src_[i];
+  const auto& db = dst_[i];
+  // Build typed sub-range views starting at the per-pair element offset; the System wrapper
+  // converts both ends to byte views before dispatching to the byte primitive, which also
+  // picks the per-pair stream out of @p stream using the relative_gpu_id rule.
+  const auto src_view =
+      detail::Allocation<Src>::unmanaged(sb.location(), sb.data() + src_first_element_[i],
+                                         src_counts_[i], sb.gpu_id(), sb.relative_gpu_id());
+  const auto dst_view =
+      detail::Allocation<Dst>::unmanaged(db.location(), db.data() + dst_first_element_[i],
+                                         dst_counts_[i], db.gpu_id(), db.relative_gpu_id());
+  system_.async_copy(src_view, dst_view, bytes, stream, peer_mode_);
 }
 
 }  // namespace carbon

@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Fig.8-style efficiency: Carbon node vs graph executor (host/device/fused/cuda-graph) + Neon."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE))
+if Path("/plotlib").is_dir():
+    sys.path.insert(0, "/plotlib")
+from plot_host_device_neon import MODES, eff, load_carbon, load_neon_1d, plot_panel  # noqa: E402
+
+
+def main() -> None:
+    sweep = Path(sys.argv[1])
+    neon_dir = Path(sys.argv[2])
+    neon_label = sys.argv[3]
+    out = Path(sys.argv[4])
+
+    keys = (
+        "host_node",
+        "host_graph",
+        "device_node",
+        "device_graph",
+        "device_graph_fused",
+        "device_graph_fused_cuda",
+    )
+    series = {k: load_carbon(str(sweep / k / "cg-dense-occ-n320-g*-*.json")) for k in keys}
+    neon = load_neon_1d(neon_dir, xfer="get")
+
+    base_h = series["host_node"]["none"][1]
+    base_d = series["device_node"]["none"][1]
+    effs = {
+        "host_node": eff(series["host_node"], base_h),
+        "host_graph": eff(series["host_graph"], base_h),
+        "device_node": eff(series["device_node"], base_d),
+        "device_graph": eff(series["device_graph"], base_d),
+        "device_graph_fused": eff(series["device_graph_fused"], base_d),
+        "device_graph_fused_cuda": eff(series["device_graph_fused_cuda"], base_d),
+    }
+    eff_neon = eff(neon, neon["none"].get(1) or neon["standard"][1])
+
+    fig, axes = plt.subplots(2, 4, figsize=(19.5, 7.4), dpi=160, sharey=True)
+    plot_panel(axes[0][0], effs["host_node"], "Carbon host scalars, node-level", True)
+    plot_panel(axes[0][1], effs["host_graph"], "Carbon host scalars, graph-level", False)
+    plot_panel(axes[0][2], eff_neon, f"Neon ({neon_label} GET, 1d)", False)
+    axes[0][3].axis("off")
+    plot_panel(axes[1][0], effs["device_node"], "Carbon device scalars, node-level", True)
+    plot_panel(axes[1][1], effs["device_graph"], "Carbon device scalars, graph-level", False)
+    plot_panel(axes[1][2], effs["device_graph_fused"], "Carbon device+fused-dots, graph-level", False)
+    plot_panel(
+        axes[1][3],
+        effs["device_graph_fused_cuda"],
+        "Carbon device+fused-dots+cuda-graph",
+        False,
+    )
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncol=4, frameon=False, bbox_to_anchor=(0.5, 1.03))
+    fig.tight_layout()
+    fig.savefig(out, bbox_inches="tight")
+    print("wrote", out)
+
+    summary = {
+        "efficiency_g8": {k: {t: e[t][7] for t, *_ in MODES} for k, e in effs.items()},
+        "mdofs_g8": {k: {t: d[t].get(8) for t, *_ in MODES} for k, d in series.items()},
+        "neon_efficiency_g8": {t: eff_neon[t][7] for t, *_ in MODES},
+        "neon_mdofs_g8": {t: neon[t].get(8) for t, *_ in MODES},
+    }
+    out.with_suffix(".json").write_text(json.dumps(summary, indent=2))
+    for key, e in summary["efficiency_g8"].items():
+        print(key, {t: round(v, 3) if v == v else None for t, v in e.items()})
+    print("neon", {t: round(v, 3) for t, v in summary["neon_efficiency_g8"].items()})
+
+
+if __name__ == "__main__":
+    main()

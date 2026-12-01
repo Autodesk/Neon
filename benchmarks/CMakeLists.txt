@@ -47,4 +47,5 @@ add_subdirectory(skeleton_region_mask)
 add_subdirectory(block_sparse)
 add_subdirectory(jacobi_nvidia)
 add_subdirectory(cg)
+add_subdirectory(cg_experiments)
 
