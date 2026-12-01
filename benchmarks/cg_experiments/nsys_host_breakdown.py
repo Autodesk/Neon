@@ -6,7 +6,8 @@ For the timed window (the iteration NVTX ranges after the first quarter) it repo
 * per-GPU busy fraction and idle time per iteration range,
 * GPU start minus launch-API return latency (small => GPUs are waiting on the host),
 * CUDA runtime API time per range, split by thread (main vs OpenMP workers),
-* main-thread API time grouped by the innermost enclosing NVTX range.
+* main-thread and (aggregated) worker-thread API time grouped by the innermost
+  enclosing NVTX range.
 
 Usage::
 
@@ -101,32 +102,43 @@ def main() -> int:
     workers = sorted(round(v / n_it / 1e3) for t, v in per_thread.items() if t != main_tid)
     print(f"  API us/range: main {per_thread[main_tid] / n_it / 1e3:.0f}, workers {workers}")
 
-    ranges = [(s, e, t) for s, e, t, g in nvtx if g == main_tid and t != args.range and w0 <= s <= w1]
-    ranges.sort()
+    # NVTX ranges from every thread (graph-level workers push their own labels).
+    ranges_by_tid: dict[int, list[tuple[int, int, str]]] = collections.defaultdict(list)
+    for s, e, t, g in nvtx:
+        if t != args.range and w0 <= s <= w1:
+            ranges_by_tid[g].append((s, e, t))
+    for tid in ranges_by_tid:
+        ranges_by_tid[tid].sort()
 
-    def enclosing(ts: int) -> str:
+    def enclosing(tid: int, ts: int) -> str:
         best = None
-        for s, e, t in ranges:
+        for s, e, t in ranges_by_tid.get(tid, ()):
             if s > ts:
                 break
             if ts <= e and (best is None or e - s < best[1] - best[0]):
                 best = (s, e, t)
         return best[2] if best else "<outside ranges>"
 
-    agg = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
-    for _, s, e, tid, name_id in runtime:
-        if tid != main_tid:
-            continue
-        api = names[name_id].split("_v")[0]
-        slot = agg[enclosing(s)][api]
-        slot[0] += 1
-        slot[1] += e - s
-    print("  main-thread API by NVTX range (per range):")
-    for rng, apis in sorted(agg.items(), key=lambda kv: -sum(v[1] for v in kv[1].values())):
-        total = sum(v[1] for v in apis.values()) / n_it / 1e3
-        top = sorted(apis.items(), key=lambda kv: -kv[1][1])[:5]
-        detail = ", ".join(f"{k} {v[0] / n_it:.0f}x/{v[1] / n_it / 1e3:.0f}us" for k, v in top)
-        print(f"    {rng:28s} {total:7.1f} us  {detail}")
+    def report(label: str, tid_pred) -> None:
+        agg = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
+        for _, s, e, tid, name_id in runtime:
+            if not tid_pred(tid):
+                continue
+            api = names[name_id].split("_v")[0]
+            slot = agg[enclosing(tid, s)][api]
+            slot[0] += 1
+            slot[1] += e - s
+        print(f"  {label} API by NVTX range (per range):")
+        for rng, apis in sorted(agg.items(), key=lambda kv: -sum(v[1] for v in kv[1].values())):
+            total = sum(v[1] for v in apis.values()) / n_it / 1e3
+            top = sorted(apis.items(), key=lambda kv: -kv[1][1])[:5]
+            detail = ", ".join(
+                f"{k} {v[0] / n_it:.0f}x/{v[1] / n_it / 1e3:.0f}us" for k, v in top)
+            print(f"    {rng:28s} {total:7.1f} us  {detail}")
+
+    report("main-thread", lambda tid: tid == main_tid)
+    if any(t != main_tid for t in per_thread):
+        report("worker-thread (sum)", lambda tid: tid != main_tid)
     return 0
 
 

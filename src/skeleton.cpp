@@ -1526,9 +1526,11 @@ Skeleton::compile_step_graph_occ_(const std::vector<std::vector<size_t>>& direct
       };
 
       // True when a data path already orders @p to after @p from (adding from<-to as a hint
-      // would cycle). Used to drop the Neon Internal-before-halo hint when a Map reader of
-      // the stencil field (the halo's ReadWrite token) sits on the path halo ->* -> consumer,
-      // e.g. a masked BC writer of the same output the forward Map reads.
+      // would cycle). Skip the current stencil's Boundary half: halo -> stencil_B -> consumer
+      // is the intended OCC shape and must not suppress the Neon Internal-before-halo hint.
+      // Paths through other kernels (e.g. a masked BC Map-reader of the halo field) still
+      // count, so we drop the hint when it would close halo -> bc -> back_I -> halo.
+      const size_t sb_occ = boundary_node[s];
       auto data_reaches = [&](size_t from, size_t to) -> bool {
         if (from == to) {
           return true;
@@ -1540,7 +1542,7 @@ Skeleton::compile_step_graph_occ_(const std::vector<std::vector<size_t>>& direct
           const size_t u = stack.back();
           stack.pop_back();
           for (size_t v : nodes[u].data_succs) {
-            if (!nodes[v].active || seen[v]) {
+            if (!nodes[v].active || seen[v] || v == sb_occ) {
               continue;
             }
             if (v == to) {
