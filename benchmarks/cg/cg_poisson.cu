@@ -1297,6 +1297,13 @@ run_cg(Grid& grid,
     CARBON_LOG_ERROR("cg_poisson_unified: --fused-dots requires --scalars device");
     return EXIT_FAILURE;
   }
+  if (opts.fused_dots && opts.overlap_raw == "two-way-extended") {
+    // A fused write+reduce is both a stencil consumer and a Map writer; TwoWay's
+    // forward-split then builds a step-graph cycle. Use --overlap extended or below.
+    CARBON_LOG_ERROR(
+        "cg_poisson_unified: --fused-dots is not supported with --overlap two-way-extended");
+    return EXIT_FAILURE;
+  }
   carbon::reduce::ReduceOptions reduce_opts{};
   if (opts.block_atomic) {
     reduce_opts.finalize = carbon::reduce::ReduceFinalize::BlockAtomic;
