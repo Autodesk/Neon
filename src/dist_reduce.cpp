@@ -206,10 +206,9 @@ dist_allreduce_in_place(const System& sys,
       log::throw_with_log<std::invalid_argument>(
           "dist_allreduce_in_place: count={} exceeds MPI_Allreduce's int element limit", count);
     }
-    check_mpi("MPI_Allreduce",
-              ::MPI_Allreduce(MPI_IN_PLACE, device_ptr, static_cast<int>(count),
-                              to_mpi_dtype(dtype), to_mpi_op(op),
-                              detail::distributed_mpi_world(*dist_ptr)));
+    check_mpi("MPI_Allreduce", ::MPI_Allreduce(MPI_IN_PLACE, device_ptr, static_cast<int>(count),
+                                               to_mpi_dtype(dtype), to_mpi_op(op),
+                                               detail::distributed_mpi_world(*dist_ptr)));
     return;
   }
 #else

@@ -751,88 +751,85 @@ write(const CarbonBlockPartitionI64& part,
   carbon_block_partition_write_i64(part, span, idx, component_id, value);
 }
 
-#define CARBON_WARP_NEIGHBOUR_DENSE(TypeName, ValueType)                                 \
-  CARBON_WARP_HD auto                                                                    \
-  neighbour(const CarbonDensePartition##TypeName& part,                                  \
-            const CarbonDenseSpan& span,                                                 \
-            const CarbonDenseIdx& idx,                                                   \
-            int ox,                                                                      \
-            int oy,                                                                      \
-            int oz,                                                                      \
-            int component_id) -> CarbonNeighbourValue##TypeName {                        \
-    return carbon_dense_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id); \
-  }                                                                                      \
-  CARBON_WARP_HD auto                                                                    \
-  read_ngh(const CarbonDensePartition##TypeName& part,                                   \
-           const CarbonDenseSpan& span,                                                  \
-           const CarbonDenseIdx& idx,                                                    \
-           int ox,                                                                       \
-           int oy,                                                                       \
-           int oz,                                                                       \
-           int component_id,                                                             \
-           ValueType alternative) -> ValueType {                                         \
-    return carbon_dense_read_ngh_##TypeName(part, span, idx, ox, oy, oz, component_id,  \
-                                            alternative);                                \
-  }                                                                                      \
-  CARBON_WARP_HD auto                                                                    \
-  value_or(const CarbonNeighbourValue##TypeName& nv,                                     \
-           ValueType alternative) -> ValueType {                                         \
-    return carbon_neighbour_value_or_##TypeName(nv, alternative);                        \
-  }                                                                                      \
-  CARBON_WARP_HD auto                                                                    \
-  value(const CarbonNeighbourValue##TypeName& nv) -> ValueType {                       \
-    return carbon_neighbour_value_##TypeName(nv);                                        \
-  }                                                                                      \
-  CARBON_WARP_HD auto                                                                    \
-  valid(const CarbonNeighbourValue##TypeName& nv) -> bool {                            \
-    return carbon_neighbour_valid_##TypeName(nv);                                        \
+#define CARBON_WARP_NEIGHBOUR_DENSE(TypeName, ValueType)                                        \
+  CARBON_WARP_HD auto neighbour(const CarbonDensePartition##TypeName& part,                     \
+                                const CarbonDenseSpan& span, const CarbonDenseIdx& idx, int ox, \
+                                int oy, int oz, int component_id)                               \
+      -> CarbonNeighbourValue##TypeName {                                                       \
+    return carbon_dense_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id);        \
+  }                                                                                             \
+  CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,                      \
+                               const CarbonDenseSpan& span, const CarbonDenseIdx& idx, int ox,  \
+                               int oy, int oz, int component_id, ValueType alternative)         \
+      -> ValueType {                                                                            \
+    return carbon_dense_read_ngh_##TypeName(part, span, idx, ox, oy, oz, component_id,          \
+                                            alternative);                                       \
+  }                                                                                             \
+  CARBON_WARP_HD auto value_or(const CarbonNeighbourValue##TypeName& nv, ValueType alternative) \
+      -> ValueType {                                                                            \
+    return carbon_neighbour_value_or_##TypeName(nv, alternative);                               \
+  }                                                                                             \
+  CARBON_WARP_HD auto value(const CarbonNeighbourValue##TypeName& nv) -> ValueType {            \
+    return carbon_neighbour_value_##TypeName(nv);                                               \
+  }                                                                                             \
+  CARBON_WARP_HD auto valid(const CarbonNeighbourValue##TypeName& nv) -> bool {                 \
+    return carbon_neighbour_valid_##TypeName(nv);                                               \
   }
 
-CARBON_WARP_NEIGHBOUR_DENSE(F32, float)
-CARBON_WARP_NEIGHBOUR_DENSE(F64, double)
-CARBON_WARP_NEIGHBOUR_DENSE(I32, int32_t)
-CARBON_WARP_NEIGHBOUR_DENSE(I64, int64_t)
-CARBON_WARP_NEIGHBOUR_DENSE(U8, uint8_t)
+CARBON_WARP_NEIGHBOUR_DENSE(F32,
+                            float)
+CARBON_WARP_NEIGHBOUR_DENSE(F64,
+                            double)
+CARBON_WARP_NEIGHBOUR_DENSE(I32,
+                            int32_t)
+CARBON_WARP_NEIGHBOUR_DENSE(I64,
+                            int64_t)
+CARBON_WARP_NEIGHBOUR_DENSE(U8,
+                            uint8_t)
 
 #undef CARBON_WARP_NEIGHBOUR_DENSE
 
 // Spanless dense overloads (Neon parity): address memory from the span embedded in the
 // partition, so kernels call read/write/set/global_idx/neighbour/read_ngh with the
 // partition alone. Each forwards to the span-carrying overload above via part.span.
-#define CARBON_WARP_DENSE_SPANLESS(TypeName, ValueType)                                  \
-  CARBON_WARP_HD auto set(const CarbonDensePartition##TypeName& part, int64_t ix,        \
-                          int64_t iy, int64_t iz) -> CarbonDenseIdx {                    \
-    return set(part.span, ix, iy, iz);                                                   \
-  }                                                                                      \
-  CARBON_WARP_HD auto global_idx(const CarbonDensePartition##TypeName& part,             \
-                                 const CarbonDenseIdx& idx) -> CarbonIndex3 {            \
-    return global_idx(part.span, idx);                                                   \
-  }                                                                                      \
-  CARBON_WARP_HD auto read(const CarbonDensePartition##TypeName& part,                   \
-                           const CarbonDenseIdx& idx, int component_id) -> ValueType {  \
-    return read(part, part.span, idx, component_id);                                     \
-  }                                                                                      \
-  CARBON_WARP_HD void write(const CarbonDensePartition##TypeName& part,                  \
-                            const CarbonDenseIdx& idx, int component_id,                 \
-                            ValueType value) {                                           \
-    write(part, part.span, idx, component_id, value);                                    \
-  }                                                                                      \
-  CARBON_WARP_HD auto neighbour(const CarbonDensePartition##TypeName& part,              \
-                                const CarbonDenseIdx& idx, int ox, int oy, int oz,       \
-                                int component_id) -> CarbonNeighbourValue##TypeName {    \
-    return neighbour(part, part.span, idx, ox, oy, oz, component_id);                    \
-  }                                                                                      \
-  CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,               \
-                               const CarbonDenseIdx& idx, int ox, int oy, int oz,        \
-                               int component_id, ValueType alternative) -> ValueType {  \
-    return read_ngh(part, part.span, idx, ox, oy, oz, component_id, alternative);        \
+#define CARBON_WARP_DENSE_SPANLESS(TypeName, ValueType)                                            \
+  CARBON_WARP_HD auto set(const CarbonDensePartition##TypeName& part, int64_t ix, int64_t iy,      \
+                          int64_t iz) -> CarbonDenseIdx {                                          \
+    return set(part.span, ix, iy, iz);                                                             \
+  }                                                                                                \
+  CARBON_WARP_HD auto global_idx(const CarbonDensePartition##TypeName& part,                       \
+                                 const CarbonDenseIdx& idx) -> CarbonIndex3 {                      \
+    return global_idx(part.span, idx);                                                             \
+  }                                                                                                \
+  CARBON_WARP_HD auto read(const CarbonDensePartition##TypeName& part, const CarbonDenseIdx& idx,  \
+                           int component_id) -> ValueType {                                        \
+    return read(part, part.span, idx, component_id);                                               \
+  }                                                                                                \
+  CARBON_WARP_HD void write(const CarbonDensePartition##TypeName& part, const CarbonDenseIdx& idx, \
+                            int component_id, ValueType value) {                                   \
+    write(part, part.span, idx, component_id, value);                                              \
+  }                                                                                                \
+  CARBON_WARP_HD auto neighbour(const CarbonDensePartition##TypeName& part,                        \
+                                const CarbonDenseIdx& idx, int ox, int oy, int oz,                 \
+                                int component_id) -> CarbonNeighbourValue##TypeName {              \
+    return neighbour(part, part.span, idx, ox, oy, oz, component_id);                              \
+  }                                                                                                \
+  CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,                         \
+                               const CarbonDenseIdx& idx, int ox, int oy, int oz,                  \
+                               int component_id, ValueType alternative) -> ValueType {             \
+    return read_ngh(part, part.span, idx, ox, oy, oz, component_id, alternative);                  \
   }
 
-CARBON_WARP_DENSE_SPANLESS(F32, float)
-CARBON_WARP_DENSE_SPANLESS(F64, double)
-CARBON_WARP_DENSE_SPANLESS(I32, int32_t)
-CARBON_WARP_DENSE_SPANLESS(I64, int64_t)
-CARBON_WARP_DENSE_SPANLESS(U8, uint8_t)
+CARBON_WARP_DENSE_SPANLESS(F32,
+                           float)
+CARBON_WARP_DENSE_SPANLESS(F64,
+                           double)
+CARBON_WARP_DENSE_SPANLESS(I32,
+                           int32_t)
+CARBON_WARP_DENSE_SPANLESS(I64,
+                           int64_t)
+CARBON_WARP_DENSE_SPANLESS(U8,
+                           uint8_t)
 
 #undef CARBON_WARP_DENSE_SPANLESS
 
@@ -852,83 +849,78 @@ ngh_idx(int8_t dx,
 // read_ngh taking a packed offset + trailing is_valid (Neon's wp.neon_read_ngh shape).
 // is_valid is currently ignored (single-res callers pass an unused flag); the multires
 // pass will wire it to the neighbour's validity.
-#define CARBON_WARP_DENSE_READ_NGH_OFFSET(TypeName, ValueType)                           \
-  CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,               \
-                               const CarbonDenseIdx& idx, const CarbonIndex3& ngh,       \
-                               int component_id, ValueType alternative, bool is_valid)   \
-      -> ValueType {                                                                     \
-    (void)is_valid;                                                                      \
-    return read_ngh(part, idx, static_cast<int>(ngh.x), static_cast<int>(ngh.y),         \
-                    static_cast<int>(ngh.z), component_id, alternative);                 \
+#define CARBON_WARP_DENSE_READ_NGH_OFFSET(TypeName, ValueType)                         \
+  CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,             \
+                               const CarbonDenseIdx& idx, const CarbonIndex3& ngh,     \
+                               int component_id, ValueType alternative, bool is_valid) \
+      -> ValueType {                                                                   \
+    (void)is_valid;                                                                    \
+    return read_ngh(part, idx, static_cast<int>(ngh.x), static_cast<int>(ngh.y),       \
+                    static_cast<int>(ngh.z), component_id, alternative);               \
   }
 
-CARBON_WARP_DENSE_READ_NGH_OFFSET(F32, float)
-CARBON_WARP_DENSE_READ_NGH_OFFSET(F64, double)
-CARBON_WARP_DENSE_READ_NGH_OFFSET(I32, int32_t)
-CARBON_WARP_DENSE_READ_NGH_OFFSET(I64, int64_t)
-CARBON_WARP_DENSE_READ_NGH_OFFSET(U8, uint8_t)
+CARBON_WARP_DENSE_READ_NGH_OFFSET(F32,
+                                  float)
+CARBON_WARP_DENSE_READ_NGH_OFFSET(F64,
+                                  double)
+CARBON_WARP_DENSE_READ_NGH_OFFSET(I32,
+                                  int32_t)
+CARBON_WARP_DENSE_READ_NGH_OFFSET(I64,
+                                  int64_t)
+CARBON_WARP_DENSE_READ_NGH_OFFSET(U8,
+                                  uint8_t)
 
 #undef CARBON_WARP_DENSE_READ_NGH_OFFSET
 
-#define CARBON_WARP_NEIGHBOUR_BLOCK(TypeName, ValueType)                                 \
-  CARBON_WARP_HD auto                                                                    \
-  neighbour(const CarbonBlockPartition##TypeName& part,                                  \
-            const CarbonBlockSpan& span,                                                 \
-            const CarbonBlockIdx& idx,                                                   \
-            int ox,                                                                      \
-            int oy,                                                                      \
-            int oz,                                                                      \
-            int component_id) -> CarbonNeighbourValue##TypeName {                        \
-    return carbon_block_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id); \
-  }                                                                                      \
-  CARBON_WARP_HD auto                                                                    \
-  read_ngh(const CarbonBlockPartition##TypeName& part,                                   \
-           const CarbonBlockSpan& span,                                                  \
-           const CarbonBlockIdx& idx,                                                    \
-           int ox,                                                                       \
-           int oy,                                                                       \
-           int oz,                                                                       \
-           int component_id,                                                             \
-           ValueType alternative) -> ValueType {                                         \
-    return carbon_block_read_ngh_##TypeName(part, span, idx, ox, oy, oz, component_id,  \
-                                            alternative);                                \
+#define CARBON_WARP_NEIGHBOUR_BLOCK(TypeName, ValueType)                                        \
+  CARBON_WARP_HD auto neighbour(const CarbonBlockPartition##TypeName& part,                     \
+                                const CarbonBlockSpan& span, const CarbonBlockIdx& idx, int ox, \
+                                int oy, int oz, int component_id)                               \
+      -> CarbonNeighbourValue##TypeName {                                                       \
+    return carbon_block_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id);        \
+  }                                                                                             \
+  CARBON_WARP_HD auto read_ngh(const CarbonBlockPartition##TypeName& part,                      \
+                               const CarbonBlockSpan& span, const CarbonBlockIdx& idx, int ox,  \
+                               int oy, int oz, int component_id, ValueType alternative)         \
+      -> ValueType {                                                                            \
+    return carbon_block_read_ngh_##TypeName(part, span, idx, ox, oy, oz, component_id,          \
+                                            alternative);                                       \
   }
 
-CARBON_WARP_NEIGHBOUR_BLOCK(F32, float)
-CARBON_WARP_NEIGHBOUR_BLOCK(F64, double)
-CARBON_WARP_NEIGHBOUR_BLOCK(I32, int32_t)
-CARBON_WARP_NEIGHBOUR_BLOCK(I64, int64_t)
+CARBON_WARP_NEIGHBOUR_BLOCK(F32,
+                            float)
+CARBON_WARP_NEIGHBOUR_BLOCK(F64,
+                            double)
+CARBON_WARP_NEIGHBOUR_BLOCK(I32,
+                            int32_t)
+CARBON_WARP_NEIGHBOUR_BLOCK(I64,
+                            int64_t)
 
 #undef CARBON_WARP_NEIGHBOUR_BLOCK
 
-#define CARBON_WARP_NEIGHBOUR_MGRID(TypeName, ValueType)                                 \
-  CARBON_WARP_HD auto                                                                    \
-  neighbour(const CarbonMgridPartition##TypeName& part,                                  \
-            const CarbonBlockSpan& span,                                                 \
-            const CarbonBlockIdx& idx,                                                   \
-            int ox,                                                                      \
-            int oy,                                                                      \
-            int oz,                                                                      \
-            int component_id) -> CarbonNeighbourValue##TypeName {                        \
-    return carbon_mgrid_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id); \
-  }                                                                                      \
-  CARBON_WARP_HD auto                                                                    \
-  read_ngh(const CarbonMgridPartition##TypeName& part,                                   \
-           const CarbonBlockSpan& span,                                                  \
-           const CarbonBlockIdx& idx,                                                    \
-           int ox,                                                                       \
-           int oy,                                                                       \
-           int oz,                                                                       \
-           int component_id,                                                             \
-           ValueType alternative) -> ValueType {                                         \
-    return carbon_mgrid_read_ngh_##TypeName(part, span, idx, ox, oy, oz, component_id,  \
-                                            alternative);                                \
+#define CARBON_WARP_NEIGHBOUR_MGRID(TypeName, ValueType)                                        \
+  CARBON_WARP_HD auto neighbour(const CarbonMgridPartition##TypeName& part,                     \
+                                const CarbonBlockSpan& span, const CarbonBlockIdx& idx, int ox, \
+                                int oy, int oz, int component_id)                               \
+      -> CarbonNeighbourValue##TypeName {                                                       \
+    return carbon_mgrid_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id);        \
+  }                                                                                             \
+  CARBON_WARP_HD auto read_ngh(const CarbonMgridPartition##TypeName& part,                      \
+                               const CarbonBlockSpan& span, const CarbonBlockIdx& idx, int ox,  \
+                               int oy, int oz, int component_id, ValueType alternative)         \
+      -> ValueType {                                                                            \
+    return carbon_mgrid_read_ngh_##TypeName(part, span, idx, ox, oy, oz, component_id,          \
+                                            alternative);                                       \
   }
 
-CARBON_WARP_NEIGHBOUR_MGRID(F32, float)
-CARBON_WARP_NEIGHBOUR_MGRID(F64, double)
-CARBON_WARP_NEIGHBOUR_MGRID(I32, int32_t)
-CARBON_WARP_NEIGHBOUR_MGRID(I64, int64_t)
+CARBON_WARP_NEIGHBOUR_MGRID(F32,
+                            float)
+CARBON_WARP_NEIGHBOUR_MGRID(F64,
+                            double)
+CARBON_WARP_NEIGHBOUR_MGRID(I32,
+                            int32_t)
+CARBON_WARP_NEIGHBOUR_MGRID(I64,
+                            int64_t)
 
 #undef CARBON_WARP_NEIGHBOUR_MGRID
 
@@ -936,94 +928,96 @@ CARBON_WARP_NEIGHBOUR_MGRID(I64, int64_t)
 // own-level span, so kernels call set/global_idx/read/write/neighbour/read_ngh with the
 // partition alone. Each forwards to the span-carrying own-level op via part.own_span.
 // (The 3-arg read(part, span, idx, c) overload above stays the *parent* read.)
-#define CARBON_WARP_MGRID_SPANLESS(TypeName, ValueType)                                  \
-  CARBON_WARP_HD auto set(const CarbonMgridPartition##TypeName& part, uint32_t iter_idx,  \
-                          int x, int y, int z) -> CarbonBlockIdx {                        \
-    return carbon_block_set(part.own_span, iter_idx, x, y, z);                            \
-  }                                                                                      \
-  CARBON_WARP_HD auto global_idx(const CarbonMgridPartition##TypeName& part,             \
-                                 const CarbonBlockIdx& idx) -> CarbonIndex3 {            \
-    return global_idx(part.own_span, idx);                                               \
-  }                                                                                      \
-  CARBON_WARP_HD auto read(const CarbonMgridPartition##TypeName& part,                   \
-                           const CarbonBlockIdx& idx, int component_id) -> ValueType {  \
-    return carbon_mgrid_own_read_##TypeName(part, part.own_span, idx.block_idx, idx.x,   \
-                                            idx.y, idx.z, component_id);                  \
-  }                                                                                      \
-  CARBON_WARP_HD void write(const CarbonMgridPartition##TypeName& part,                  \
-                            const CarbonBlockIdx& idx, int component_id,                 \
-                            ValueType value) {                                           \
-    carbon_mgrid_own_write_##TypeName(part, part.own_span, idx.block_idx, idx.x, idx.y,  \
-                                      idx.z, component_id, value);                        \
-  }                                                                                      \
-  CARBON_WARP_HD auto neighbour(const CarbonMgridPartition##TypeName& part,              \
-                                const CarbonBlockIdx& idx, int ox, int oy, int oz,       \
-                                int component_id) -> CarbonNeighbourValue##TypeName {    \
-    return carbon_mgrid_neighbour_##TypeName(part, part.own_span, idx, ox, oy, oz,       \
-                                             component_id);                              \
-  }                                                                                      \
-  CARBON_WARP_HD auto read_ngh(const CarbonMgridPartition##TypeName& part,               \
-                               const CarbonBlockIdx& idx, int ox, int oy, int oz,        \
-                               int component_id, ValueType alternative) -> ValueType {  \
-    return carbon_mgrid_read_ngh_##TypeName(part, part.own_span, idx, ox, oy, oz,        \
-                                            component_id, alternative);                  \
-  }                                                                                      \
+#define CARBON_WARP_MGRID_SPANLESS(TypeName, ValueType)                                            \
+  CARBON_WARP_HD auto set(const CarbonMgridPartition##TypeName& part, uint32_t iter_idx, int x,    \
+                          int y, int z) -> CarbonBlockIdx {                                        \
+    return carbon_block_set(part.own_span, iter_idx, x, y, z);                                     \
+  }                                                                                                \
+  CARBON_WARP_HD auto global_idx(const CarbonMgridPartition##TypeName& part,                       \
+                                 const CarbonBlockIdx& idx) -> CarbonIndex3 {                      \
+    return global_idx(part.own_span, idx);                                                         \
+  }                                                                                                \
+  CARBON_WARP_HD auto read(const CarbonMgridPartition##TypeName& part, const CarbonBlockIdx& idx,  \
+                           int component_id) -> ValueType {                                        \
+    return carbon_mgrid_own_read_##TypeName(part, part.own_span, idx.block_idx, idx.x, idx.y,      \
+                                            idx.z, component_id);                                  \
+  }                                                                                                \
+  CARBON_WARP_HD void write(const CarbonMgridPartition##TypeName& part, const CarbonBlockIdx& idx, \
+                            int component_id, ValueType value) {                                   \
+    carbon_mgrid_own_write_##TypeName(part, part.own_span, idx.block_idx, idx.x, idx.y, idx.z,     \
+                                      component_id, value);                                        \
+  }                                                                                                \
+  CARBON_WARP_HD auto neighbour(const CarbonMgridPartition##TypeName& part,                        \
+                                const CarbonBlockIdx& idx, int ox, int oy, int oz,                 \
+                                int component_id) -> CarbonNeighbourValue##TypeName {              \
+    return carbon_mgrid_neighbour_##TypeName(part, part.own_span, idx, ox, oy, oz, component_id);  \
+  }                                                                                                \
+  CARBON_WARP_HD auto read_ngh(const CarbonMgridPartition##TypeName& part,                         \
+                               const CarbonBlockIdx& idx, int ox, int oy, int oz,                  \
+                               int component_id, ValueType alternative) -> ValueType {             \
+    return carbon_mgrid_read_ngh_##TypeName(part, part.own_span, idx, ox, oy, oz, component_id,    \
+                                            alternative);                                          \
+  }                                                                                                \
   /* Offset form (Neon wp.neon_read_ngh shape): packed dir + trailing is_valid out-ref, \
-     wired to own-level neighbour validity so multires stream steps can branch on it. */ \
-  CARBON_WARP_HD auto read_ngh(const CarbonMgridPartition##TypeName& part,               \
-                               const CarbonBlockIdx& idx, const CarbonIndex3& ngh,       \
-                               int component_id, ValueType alternative, bool& is_valid)  \
-      -> ValueType {                                                                     \
-    const auto nv = carbon_mgrid_neighbour_##TypeName(                                   \
-        part, part.own_span, idx, static_cast<int>(ngh.x), static_cast<int>(ngh.y),      \
-        static_cast<int>(ngh.z), component_id);                                          \
-    is_valid = carbon_neighbour_valid_##TypeName(nv);                                    \
-    return carbon_neighbour_value_or_##TypeName(nv, alternative);                        \
+     wired to own-level neighbour validity so multires stream steps can branch on it. */          \
+  CARBON_WARP_HD auto read_ngh(const CarbonMgridPartition##TypeName& part,                         \
+                               const CarbonBlockIdx& idx, const CarbonIndex3& ngh,                 \
+                               int component_id, ValueType alternative, bool& is_valid)            \
+      -> ValueType {                                                                               \
+    const auto nv = carbon_mgrid_neighbour_##TypeName(                                             \
+        part, part.own_span, idx, static_cast<int>(ngh.x), static_cast<int>(ngh.y),                \
+        static_cast<int>(ngh.z), component_id);                                                    \
+    is_valid = carbon_neighbour_valid_##TypeName(nv);                                              \
+    return carbon_neighbour_value_or_##TypeName(nv, alternative);                                  \
   }
 
-CARBON_WARP_MGRID_SPANLESS(F32, float)
-CARBON_WARP_MGRID_SPANLESS(F64, double)
-CARBON_WARP_MGRID_SPANLESS(I32, int32_t)
-CARBON_WARP_MGRID_SPANLESS(I64, int64_t)
+CARBON_WARP_MGRID_SPANLESS(F32,
+                           float)
+CARBON_WARP_MGRID_SPANLESS(F64,
+                           double)
+CARBON_WARP_MGRID_SPANLESS(I32,
+                           int32_t)
+CARBON_WARP_MGRID_SPANLESS(I64,
+                           int64_t)
 
 #undef CARBON_WARP_MGRID_SPANLESS
 
 // Multires LBM builtins (Neon parity). has_child / has_parent take a CarbonBlockIdx (the
 // spanless own-level index); has_finer_ngh / lbm_read_coarser_ngh / mres_lbm_store_op take a
 // packed CarbonIndex3 direction (from ngh_idx). These are the wp.neon_* multires surface.
-#define CARBON_WARP_MGRID_LBM(TypeName, ValueType)                                       \
-  CARBON_WARP_HD auto has_child(const CarbonMgridPartition##TypeName& part,              \
-                                const CarbonBlockIdx& idx) -> bool {                     \
-    return carbon_mgrid_has_child_idx(part, idx);                                        \
-  }                                                                                      \
-  CARBON_WARP_HD auto has_parent(const CarbonMgridPartition##TypeName& part,             \
-                                 const CarbonBlockIdx& idx) -> bool {                    \
-    return carbon_mgrid_has_parent_idx(part, idx);                                       \
-  }                                                                                      \
-  CARBON_WARP_HD auto has_finer_ngh(const CarbonMgridPartition##TypeName& part,          \
-                                    const CarbonBlockIdx& idx, const CarbonIndex3& ngh)  \
-      -> bool {                                                                          \
-    return carbon_mgrid_has_finer_ngh(part, idx, static_cast<int>(ngh.x),                \
-                                      static_cast<int>(ngh.y), static_cast<int>(ngh.z)); \
-  }                                                                                      \
-  CARBON_WARP_HD auto lbm_read_coarser_ngh(const CarbonMgridPartition##TypeName& part,   \
-                                           const CarbonBlockIdx& idx,                    \
-                                           const CarbonIndex3& ngh, int card,            \
-                                           ValueType alternative, bool& valid)           \
-      -> ValueType {                                                                     \
-    return carbon_mgrid_lbm_read_coarser_ngh_##TypeName(part, idx, ngh, card, alternative, \
-                                                        valid);                          \
-  }                                                                                      \
-  CARBON_WARP_HD void mres_lbm_store_op(const CarbonMgridPartition##TypeName& part,      \
-                                        const CarbonBlockIdx& idx, int card,             \
-                                        const CarbonIndex3& ngh, ValueType value) {      \
-    carbon_mgrid_mres_lbm_store_op_##TypeName(part, idx, card, ngh, value);              \
+#define CARBON_WARP_MGRID_LBM(TypeName, ValueType)                                                 \
+  CARBON_WARP_HD auto has_child(const CarbonMgridPartition##TypeName& part,                        \
+                                const CarbonBlockIdx& idx) -> bool {                               \
+    return carbon_mgrid_has_child_idx(part, idx);                                                  \
+  }                                                                                                \
+  CARBON_WARP_HD auto has_parent(const CarbonMgridPartition##TypeName& part,                       \
+                                 const CarbonBlockIdx& idx) -> bool {                              \
+    return carbon_mgrid_has_parent_idx(part, idx);                                                 \
+  }                                                                                                \
+  CARBON_WARP_HD auto has_finer_ngh(const CarbonMgridPartition##TypeName& part,                    \
+                                    const CarbonBlockIdx& idx, const CarbonIndex3& ngh) -> bool {  \
+    return carbon_mgrid_has_finer_ngh(part, idx, static_cast<int>(ngh.x), static_cast<int>(ngh.y), \
+                                      static_cast<int>(ngh.z));                                    \
+  }                                                                                                \
+  CARBON_WARP_HD auto lbm_read_coarser_ngh(                                                        \
+      const CarbonMgridPartition##TypeName& part, const CarbonBlockIdx& idx,                       \
+      const CarbonIndex3& ngh, int card, ValueType alternative, bool& valid) -> ValueType {        \
+    return carbon_mgrid_lbm_read_coarser_ngh_##TypeName(part, idx, ngh, card, alternative, valid); \
+  }                                                                                                \
+  CARBON_WARP_HD void mres_lbm_store_op(const CarbonMgridPartition##TypeName& part,                \
+                                        const CarbonBlockIdx& idx, int card,                       \
+                                        const CarbonIndex3& ngh, ValueType value) {                \
+    carbon_mgrid_mres_lbm_store_op_##TypeName(part, idx, card, ngh, value);                        \
   }
 
-CARBON_WARP_MGRID_LBM(F32, float)
-CARBON_WARP_MGRID_LBM(F64, double)
-CARBON_WARP_MGRID_LBM(I32, int32_t)
-CARBON_WARP_MGRID_LBM(I64, int64_t)
+CARBON_WARP_MGRID_LBM(F32,
+                      float)
+CARBON_WARP_MGRID_LBM(F64,
+                      double)
+CARBON_WARP_MGRID_LBM(I32,
+                      int32_t)
+CARBON_WARP_MGRID_LBM(I64,
+                      int64_t)
 
 #undef CARBON_WARP_MGRID_LBM
 

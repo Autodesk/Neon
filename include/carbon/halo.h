@@ -18,9 +18,9 @@
 #endif
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -370,7 +370,8 @@ private:
   static auto
   wait_edges_gpu_(const Stream& stream,
                   const Event& events,
-                  const std::vector<std::pair<size_t, size_t>>& edges,
+                  const std::vector<std::pair<size_t,
+                                              size_t>>& edges,
                   size_t gpu,
                   size_t phase,
                   const Rendezvous& rendezvous) -> void {
@@ -681,7 +682,7 @@ Halo<T,
     producer_wait_edges_.clear();
     drain_wait_edges_.clear();
     for (const auto& e : host_intra_) {
-      const auto prod = std::make_pair(e.dst_slab, e.src_slab);  // dst waits for src
+      const auto prod = std::make_pair(e.dst_slab, e.src_slab);   // dst waits for src
       const auto drain = std::make_pair(e.src_slab, e.dst_slab);  // src waits for dst
       if (std::find(producer_wait_edges_.begin(), producer_wait_edges_.end(), prod) ==
           producer_wait_edges_.end()) {

@@ -1080,10 +1080,9 @@ write_vti_box_header(std::ostream& out,
   out << "<?xml version=\"1.0\"?>\n";
   out << "<VTKFile type=\"ImageData\" version=\"1.0\" byte_order=\"LittleEndian\" "
          "header_type=\"UInt64\">\n";
-  out << "  <ImageData WholeExtent=\"0 " << (empty ? -1 : nx - 1) << " 0 "
-      << (empty ? -1 : ny - 1) << " 0 " << (empty ? -1 : nz - 1) << "\" Origin=\""
-      << box.origin[0] << ' ' << box.origin[1] << ' ' << box.origin[2]
-      << "\" Spacing=\"1 1 1\">\n";
+  out << "  <ImageData WholeExtent=\"0 " << (empty ? -1 : nx - 1) << " 0 " << (empty ? -1 : ny - 1)
+      << " 0 " << (empty ? -1 : nz - 1) << "\" Origin=\"" << box.origin[0] << ' ' << box.origin[1]
+      << ' ' << box.origin[2] << "\" Spacing=\"1 1 1\">\n";
   out << "    <Piece Extent=\"0 " << (empty ? -1 : nx - 1) << " 0 " << (empty ? -1 : ny - 1)
       << " 0 " << (empty ? -1 : nz - 1) << "\">\n";
   out << "      <PointData>\n";
@@ -1126,8 +1125,8 @@ parse_u64_attribute(std::string_view tag,
                     std::string_view path) -> std::uint64_t {
   const std::string text = xml_attribute(tag, key);
   if (text.empty()) {
-    log::throw_with_log<std::invalid_argument>("io::read_vtk: '{}' is missing attribute '{}'",
-                                               path, key);
+    log::throw_with_log<std::invalid_argument>("io::read_vtk: '{}' is missing attribute '{}'", path,
+                                               key);
   }
   try {
     size_t used = 0;
@@ -1378,8 +1377,7 @@ VtkBoxSession::write_field(std::string_view name,
   }
   validate_pieces_for_box(name, cells, components, impl_->box, pieces);
   write_vti_box_field_begin(impl_->writer, name, dtype_tag, components);
-  const auto bytes = static_cast<std::uint64_t>(cells) *
-                     static_cast<std::uint64_t>(components) *
+  const auto bytes = static_cast<std::uint64_t>(cells) * static_cast<std::uint64_t>(components) *
                      static_cast<std::uint64_t>(element_size);
   Base64EncodeBuf encoded_buf(impl_->writer);
   std::ostream encoded(&encoded_buf);
@@ -1459,8 +1457,8 @@ VtkBoxSession::read_field(std::string_view /*name*/,
         "io::read_vtk: field {} has {} components but the bound Field has {}", rec.name,
         rec.components, components);
   }
-  read_vti_box_field_payload(impl_->reader, impl_->path, rec, element_size, components,
-                             impl_->box, pieces);
+  read_vti_box_field_payload(impl_->reader, impl_->path, rec, element_size, components, impl_->box,
+                             pieces);
 }
 
 auto

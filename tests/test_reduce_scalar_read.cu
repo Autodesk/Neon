@@ -147,8 +147,7 @@ run_pipeline(carbon::System& sys,
   size_t reduce_idx = static_cast<size_t>(-1);
   size_t scale_idx = static_cast<size_t>(-1);
   for (size_t i = 0; i < eff.size(); ++i) {
-    if (eff[i].name() == "sum_x" ||
-        std::string{eff[i].name()}.find("sum_x") == 0) {
+    if (eff[i].name() == "sum_x" || std::string{eff[i].name()}.find("sum_x") == 0) {
       reduce_idx = i;
     }
     if (eff[i].name() == "y:=sum*x") {
@@ -156,9 +155,10 @@ run_pipeline(carbon::System& sys,
     }
   }
   if (reduce_idx == static_cast<size_t>(-1) || scale_idx == static_cast<size_t>(-1)) {
-    CARBON_LOG_ERROR("test_reduce_scalar_read: could not find sum_x / y:=sum*x in effective "
-                     "kernels (mode={}, stencil={})",
-                     static_cast<int>(mode), stencil_reduce);
+    CARBON_LOG_ERROR(
+        "test_reduce_scalar_read: could not find sum_x / y:=sum*x in effective "
+        "kernels (mode={}, stencil={})",
+        static_cast<int>(mode), stencil_reduce);
     return EXIT_FAILURE;
   }
   // With OCC split, Partial Internal/Boundary + Merge replace the reduce; the scale

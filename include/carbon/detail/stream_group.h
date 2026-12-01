@@ -193,7 +193,8 @@ public:
    */
   inline auto
   wait_for_edges(const EventGroup& events,
-                 const std::vector<std::pair<size_t, size_t>>& edges) const -> void;
+                 const std::vector<std::pair<size_t,
+                                             size_t>>& edges) const -> void;
 
   /**
    * @brief Record @c events[g] on @c stream[g] only (per-GPU share of
@@ -444,10 +445,10 @@ StreamGroup::wait_for_all(const EventGroup& events) const -> void {
 #endif
 }
 
-
 inline auto
 StreamGroup::wait_for_edges(const EventGroup& events,
-                            const std::vector<std::pair<size_t, size_t>>& edges) const -> void {
+                            const std::vector<std::pair<size_t,
+                                                        size_t>>& edges) const -> void {
   if (this->empty() || edges.empty()) {
     return;
   }

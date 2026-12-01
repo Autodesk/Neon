@@ -523,17 +523,15 @@ run_profile_subtest(carbon::System& sys,
   }
   if (phases[0].steps.size() != 1U || phases[1].steps.size() != 2U ||
       phases[2].steps.size() != 1U) {
-    CARBON_LOG_ERROR(
-        "test_skeleton: profile expected phase sizes [1, 2, 1], got [{}, {}, {}]",
-        phases[0].steps.size(), phases[1].steps.size(), phases[2].steps.size());
+    CARBON_LOG_ERROR("test_skeleton: profile expected phase sizes [1, 2, 1], got [{}, {}, {}]",
+                     phases[0].steps.size(), phases[1].steps.size(), phases[2].steps.size());
     return false;
   }
   if (phases[0].steps[0].name != "seed" || phases[1].steps[0].name != "left" ||
       phases[1].steps[1].name != "right" || phases[2].steps[0].name != "join") {
-    CARBON_LOG_ERROR(
-        "test_skeleton: profile phase labels mismatch: [{}, {}+{}, {}]",
-        phases[0].steps[0].name, phases[1].steps[0].name, phases[1].steps[1].name,
-        phases[2].steps[0].name);
+    CARBON_LOG_ERROR("test_skeleton: profile phase labels mismatch: [{}, {}+{}, {}]",
+                     phases[0].steps[0].name, phases[1].steps[0].name, phases[1].steps[1].name,
+                     phases[2].steps[0].name);
     return false;
   }
   for (const auto& phase : phases) {
@@ -1170,18 +1168,20 @@ run_auto_halo_subtest(carbon::System& sys,
                                              std::string("bfs_work_a_") + tag);
       auto work_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
                                              std::string("bfs_work_b_") + tag);
-      auto mid_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
-                                            std::string("bfs_mid_a_") + tag);
-      auto mid_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
-                                            std::string("bfs_mid_b_") + tag);
-      auto out_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
-                                            std::string("bfs_out_a_") + tag);
-      auto out_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
-                                            std::string("bfs_out_b_") + tag);
+      auto mid_a =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_mid_a_") + tag);
+      auto mid_b =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_mid_b_") + tag);
+      auto out_a =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_out_a_") + tag);
+      auto out_b =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_out_b_") + tag);
       init_with_sentinel_halo(dense, seed_a);
       init_with_sentinel_halo(dense, seed_b);
       for (auto* f : {&work_a, &work_b, &mid_a, &mid_b, &out_a, &out_b}) {
-        fill_storage_host(dense, *f, [](int64_t, int64_t, int64_t) { return kSentinel; });
+        fill_storage_host(dense, *f, [](int64_t, int64_t, int64_t) {
+          return kSentinel;
+        });
       }
       carbon::Stream s_a = sys.stream();
       carbon::Stream s_b = sys.stream();
@@ -1213,8 +1213,7 @@ run_auto_halo_subtest(carbon::System& sys,
                   out.write(s, idx, 0, self);
                   return;
                 }
-                const float sum =
-                    xp.value + xm.value + yp.value + ym.value + zp.value + zm.value;
+                const float sum = xp.value + xm.value + yp.value + ym.value + zp.value + zm.value;
                 out.write(s, idx, 0, sum * (1.0F / 6.0F));
               };
             },
@@ -1257,9 +1256,8 @@ run_auto_halo_subtest(carbon::System& sys,
       // Widest data-level for this OCC graph is small (Internal || halo/Boundary).
       // Allow +1 for a dedicated High-priority halo stream beyond the Normal budget.
       if (sk_b.num_streams() > 4U) {
-        CARBON_LOG_ERROR(
-            "test_skeleton: NeonBfs {} unexpected stream count {} (expected <= 4)", tag,
-            sk_b.num_streams());
+        CARBON_LOG_ERROR("test_skeleton: NeonBfs {} unexpected stream count {} (expected <= 4)",
+                         tag, sk_b.num_streams());
         return false;
       }
       return true;

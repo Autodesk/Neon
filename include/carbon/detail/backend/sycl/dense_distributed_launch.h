@@ -51,7 +51,8 @@ namespace carbon::detail::dense_distributed {
 namespace detail {
 
 /** Submit one typed launch so @c Partition::neighbour can specialise on the storage kind. */
-template <StorageKind Kind, typename F>
+template <StorageKind Kind,
+          typename F>
 requires dense_distributed_kernel_fn<F> inline void
 launch_dense_grid_typed(sycl::queue& queue,
                         const TypedSpan<Kind>& span,
@@ -81,8 +82,7 @@ launch_dense_grid_window(sycl::queue& queue,
   if (!grid_shape.is_nonzero()) {
     return;
   }
-  const sycl::range<3> local{static_cast<size_t>(block_shape.z),
-                             static_cast<size_t>(block_shape.y),
+  const sycl::range<3> local{static_cast<size_t>(block_shape.z), static_cast<size_t>(block_shape.y),
                              static_cast<size_t>(block_shape.x)};
   const sycl::range<3> global{
       static_cast<size_t>(grid_shape.z) * static_cast<size_t>(block_shape.z),
@@ -90,16 +90,16 @@ launch_dense_grid_window(sycl::queue& queue,
       static_cast<size_t>(grid_shape.x) * static_cast<size_t>(block_shape.x)};
   switch (span.storage_kind()) {
     case StorageKind::Slab:
-      launch_dense_grid_typed<StorageKind::Slab>(
-          queue, TypedSpan<StorageKind::Slab>{span}, global, local, fn);
+      launch_dense_grid_typed<StorageKind::Slab>(queue, TypedSpan<StorageKind::Slab>{span}, global,
+                                                 local, fn);
       return;
     case StorageKind::Pencil:
-      launch_dense_grid_typed<StorageKind::Pencil>(
-          queue, TypedSpan<StorageKind::Pencil>{span}, global, local, fn);
+      launch_dense_grid_typed<StorageKind::Pencil>(queue, TypedSpan<StorageKind::Pencil>{span},
+                                                   global, local, fn);
       return;
     case StorageKind::Brick:
-      launch_dense_grid_typed<StorageKind::Brick>(
-          queue, TypedSpan<StorageKind::Brick>{span}, global, local, fn);
+      launch_dense_grid_typed<StorageKind::Brick>(queue, TypedSpan<StorageKind::Brick>{span},
+                                                  global, local, fn);
       return;
   }
 }

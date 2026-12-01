@@ -36,10 +36,9 @@ template <typename F>
 concept dense_kernel_fn = dense_kernel_fn_for<F, Span>;
 
 template <typename F>
-concept dense_distributed_kernel_fn =
-    dense_kernel_fn_for<F, TypedSpan<StorageKind::Slab>> &&
-    dense_kernel_fn_for<F, TypedSpan<StorageKind::Pencil>> &&
-    dense_kernel_fn_for<F, TypedSpan<StorageKind::Brick>>;
+concept dense_distributed_kernel_fn = dense_kernel_fn_for<F, TypedSpan<StorageKind::Slab>> &&
+                                      dense_kernel_fn_for<F, TypedSpan<StorageKind::Pencil>> &&
+                                      dense_kernel_fn_for<F, TypedSpan<StorageKind::Brick>>;
 
 #if CARBON_CUDALIKE_DEVICE_TU
 
@@ -72,10 +71,13 @@ concept dense_distributed_kernel_fn =
  *              @c if constexpr -specialise the slab path (pass the span into user lambdas as
  *              @c auto ).
  */
-template <StorageKind Kind, typename F>
-requires dense_kernel_fn_for<F, TypedSpan<Kind>> __global__ void
-dense_grid_kernel(TypedSpan<Kind> span,
-                  F fn) {
+template <StorageKind Kind,
+          typename F>
+requires dense_kernel_fn_for<F,
+                             TypedSpan<Kind>>
+    __global__ void
+    dense_grid_kernel(TypedSpan<Kind> span,
+                      F fn) {
   const int64_t ix = static_cast<int64_t>(blockIdx.x * blockDim.x + threadIdx.x);
   const int64_t iy = static_cast<int64_t>(blockIdx.y * blockDim.y + threadIdx.y);
   const int64_t iz = static_cast<int64_t>(blockIdx.z * blockDim.z + threadIdx.z);
@@ -95,9 +97,11 @@ dense_grid_kernel(TypedSpan<Kind> span,
  * @ref dense_grid_kernel so the Standard / Internal path keeps its register footprint.
  */
 template <typename F>
-requires dense_kernel_fn_for<F, TypedSpan<StorageKind::Pencil>> __global__ void
-dense_pencil_boundary_kernel(TypedSpan<StorageKind::Pencil> span,
-                             F fn) {
+requires dense_kernel_fn_for<F,
+                             TypedSpan<StorageKind::Pencil>>
+    __global__ void
+    dense_pencil_boundary_kernel(TypedSpan<StorageKind::Pencil> span,
+                                 F fn) {
   const TypedSpan<StorageKind::Pencil> local{span};
   const PencilBoundaryLayout l = pencil_boundary_layout(local);
   int64_3d c{};

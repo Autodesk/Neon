@@ -31,7 +31,6 @@ device_count() noexcept -> int;
 #include <carbon/devices.h>
 #include <carbon/floating3d.h>
 #include <carbon/halo.h>
-#include <carbon/peer_copy_mode.h>
 #include <carbon/halo_distributed.h>
 #include <carbon/integer3d.h>
 #include <carbon/kernel.h>
@@ -39,6 +38,7 @@ device_count() noexcept -> int;
 #include <carbon/mgrid.h>
 #include <carbon/neighbour_value.h>
 #include <carbon/overlapped_stencil.h>
+#include <carbon/peer_copy_mode.h>
 #include <carbon/qcriterion.h>
 #include <carbon/reduce.h>
 #include <carbon/reduce_dist.h>

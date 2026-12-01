@@ -366,8 +366,7 @@ carbonpy_skeleton_kernel_stream_count(void* skeleton_handle) -> int {
     return -1;
   }
   try {
-    return static_cast<int>(
-        static_cast<CarbonSkeletonBox*>(skeleton_handle)->user_kernel_count());
+    return static_cast<int>(static_cast<CarbonSkeletonBox*>(skeleton_handle)->user_kernel_count());
   } catch (...) {
     return -1;
   }

@@ -34,8 +34,8 @@
 #include <carbon/cuda_annotation.h>
 #include <carbon/dense.h>
 #include <carbon/dense_disg.h>
-#include <carbon/dense_distributed.h>
 #include <carbon/dense_disg_distributed.h>
+#include <carbon/dense_distributed.h>
 // CARBON_BACKEND_NAME is "cuda" or "sycl" depending on which backend the
 // library was configured with. Stamped into the JSON report's system block
 // so a sweep that drives both backends from the same scripts/ directory
@@ -75,22 +75,18 @@
 #include <type_traits>
 #include <vector>
 
-
-
 #if __has_include(<nvtx3/nvToolsExt.h>)
-#  include <nvtx3/nvToolsExt.h>
-#  define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
-#  define CARBON_HALO_NVTX_POP()      ::nvtxRangePop()
+#include <nvtx3/nvToolsExt.h>
+#define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
+#define CARBON_HALO_NVTX_POP() ::nvtxRangePop()
 #elif __has_include(<nvToolsExt.h>)
-#  include <nvToolsExt.h>
-#  define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
-#  define CARBON_HALO_NVTX_POP()      ::nvtxRangePop()
+#include <nvToolsExt.h>
+#define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
+#define CARBON_HALO_NVTX_POP() ::nvtxRangePop()
 #else
-#  define CARBON_HALO_NVTX_PUSH(name) ((void)0)
-#  define CARBON_HALO_NVTX_POP()      ((void)0)
+#define CARBON_HALO_NVTX_PUSH(name) ((void)0)
+#define CARBON_HALO_NVTX_POP() ((void)0)
 #endif
-
-
 
 namespace {
 
@@ -704,7 +700,8 @@ run_benchmark(const Options& opts,
           opts.export_dot_png_path);
       return EXIT_FAILURE;
     }
-    CARBON_LOG_INFO("lbm_lid_driven_cavity: wrote launch-matrix PNG to {}", opts.export_dot_png_path);
+    CARBON_LOG_INFO("lbm_lid_driven_cavity: wrote launch-matrix PNG to {}",
+                    opts.export_dot_png_path);
   }
   if (!opts.export_dot_streams_path.empty()) {
     if (!sk_ab.export_dot_file(opts.export_dot_streams_path, "lbm_sk_ab")) {
@@ -788,12 +785,12 @@ run_benchmark(const Options& opts,
       }
       const auto now = Clock::now();
       const double elapsed_overall = Seconds(now - overall_started).count();
-      if (world_rank == 0) { 
-        CARBON_LOG_INFO("lbm_lid_driven_cavity: iter {}/{} elapsed={:.3f}s", it + 1, opts.iters,elapsed_overall);
+      if (world_rank == 0) {
+        CARBON_LOG_INFO("lbm_lid_driven_cavity: iter {}/{} elapsed={:.3f}s", it + 1, opts.iters,
+                        elapsed_overall);
       }
     }
     CARBON_HALO_NVTX_POP();
-
   }
 
   try {
@@ -925,7 +922,8 @@ run_benchmark(const Options& opts,
     // Dense-only; those runs still report MLUPS, they just skip the optional
     // VTK export.
 
-    if constexpr (std::is_same_v<Grid, carbon::Dense> || std::is_same_v<Grid, carbon::DenseDistributed>) {
+    if constexpr (std::is_same_v<Grid, carbon::Dense> ||
+                  std::is_same_v<Grid, carbon::DenseDistributed>) {
       // The hot loop alternates sk_ab (reads pop_a, writes pop_b) on even iters
       // with sk_ba (reads pop_b, writes pop_a) on odd. After `iters` iterations
       // the freshest output buffer is therefore pop_b when iters is odd and

@@ -87,7 +87,7 @@ main() {
     }
   }
 
-  CARBON_LOG_INFO("test_reduce_scalar_multi_gpu: PASS ({} GPUs, scalar={})",
-                  sys.gpu_group().size(), want);
+  CARBON_LOG_INFO("test_reduce_scalar_multi_gpu: PASS ({} GPUs, scalar={})", sys.gpu_group().size(),
+                  want);
   return EXIT_SUCCESS;
 }

@@ -34,21 +34,18 @@ launch_block_container_on_carbon_stream(void* block_container_handle,
 
 auto
 launch_mgrid_container_on_carbon_stream(void* mgrid_container_handle,
-                                          size_t gpu,
-                                          void* native_stream,
-                                          carbon::DataView view) -> int;
+                                        size_t gpu,
+                                        void* native_stream,
+                                        carbon::DataView view) -> int;
 
 [[nodiscard]] auto
-dense_container_tokens(void* dense_container_handle)
-    -> const std::vector<carbon::AccessToken>&;
+dense_container_tokens(void* dense_container_handle) -> const std::vector<carbon::AccessToken>&;
 
 [[nodiscard]] auto
-block_container_tokens(void* block_container_handle)
-    -> const std::vector<carbon::AccessToken>&;
+block_container_tokens(void* block_container_handle) -> const std::vector<carbon::AccessToken>&;
 
 [[nodiscard]] auto
-mgrid_container_tokens(void* mgrid_container_handle)
-    -> const std::vector<carbon::AccessToken>&;
+mgrid_container_tokens(void* mgrid_container_handle) -> const std::vector<carbon::AccessToken>&;
 
 }  // namespace detail
 

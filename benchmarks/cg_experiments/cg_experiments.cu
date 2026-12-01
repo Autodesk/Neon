@@ -193,11 +193,12 @@ build_cli(Options& opts) -> clipp::group {
 }
 
 [[nodiscard]] auto
-parse_cli(int argc, char** argv, Options& opts) -> bool {
+parse_cli(int argc,
+          char** argv,
+          Options& opts) -> bool {
   auto cli = build_cli(opts);
   if (!clipp::parse(argc, argv, cli) || opts.show_help) {
-    std::cout << clipp::make_man_page(cli, argv[0], clipp::doc_formatting{}.doc_column(28))
-              << '\n';
+    std::cout << clipp::make_man_page(cli, argv[0], clipp::doc_formatting{}.doc_column(28)) << '\n';
     return false;
   }
   if (opts.nx <= 0 || opts.ny <= 0 || opts.nz < 2) {
@@ -229,8 +230,8 @@ parse_cli(int argc, char** argv, Options& opts) -> bool {
   }
   const auto timed = static_cast<int64_t>(opts.max_iter - opts.warmup);
   if (opts.reps < 1 || timed % opts.reps != 0) {
-    std::cerr << "cg_experiments: --reps must divide the " << timed
-              << " timed iterations (got " << opts.reps << ")\n";
+    std::cerr << "cg_experiments: --reps must divide the " << timed << " timed iterations (got "
+              << opts.reps << ")\n";
     return false;
   }
   opts.iters_per_rep = static_cast<size_t>(timed / opts.reps);
@@ -335,8 +336,8 @@ write_cg_report(const Options& opts,
                      opts.report_path);
     return false;
   }
-  const double cells = static_cast<double>(opts.nx) * static_cast<double>(opts.ny) *
-                       static_cast<double>(opts.nz);
+  const double cells =
+      static_cast<double>(opts.nx) * static_cast<double>(opts.ny) * static_cast<double>(opts.nz);
   const size_t local_gpus = sys.gpu_group().size();
   const size_t gpu_count = static_cast<size_t>(ctx.world_size) * local_gpus;
   const double timing_seconds =
@@ -351,9 +352,9 @@ write_cg_report(const Options& opts,
   std::vector<double> rep_median_ms;
   for (size_t begin = 0; iters_per_rep > 0U && begin + iters_per_rep <= res.iteration_ms.size();
        begin += iters_per_rep) {
-    const std::vector<double> rep(res.iteration_ms.begin() + static_cast<std::ptrdiff_t>(begin),
-                                  res.iteration_ms.begin() +
-                                      static_cast<std::ptrdiff_t>(begin + iters_per_rep));
+    const std::vector<double> rep(
+        res.iteration_ms.begin() + static_cast<std::ptrdiff_t>(begin),
+        res.iteration_ms.begin() + static_cast<std::ptrdiff_t>(begin + iters_per_rep));
     const double seconds = std::accumulate(rep.begin(), rep.end(), 0.0) / 1.0e3;
     rep_seconds.push_back(seconds);
     rep_mdofs.push_back(cells * static_cast<double>(iters_per_rep) / seconds / 1.0e6);
@@ -407,8 +408,8 @@ write_cg_report(const Options& opts,
   for (size_t i = 0; i < devices.size(); ++i) {
     const auto& props = devices[i].properties();
     out << "      {\"device_id\": " << devices[i].device_id() << ", \"name\": \""
-        << json_escape(props.name) << "\", \"compute_capability\": \"" << props.compute_major
-        << "." << props.compute_minor << "\"}" << (i + 1 == devices.size() ? "" : ",") << "\n";
+        << json_escape(props.name) << "\", \"compute_capability\": \"" << props.compute_major << "."
+        << props.compute_minor << "\"}" << (i + 1 == devices.size() ? "" : ",") << "\n";
   }
   out << "    ]\n";
   out << "  },\n";
@@ -425,8 +426,8 @@ write_cg_report(const Options& opts,
   out << "    \"mdofs\": " << mdofs << ",\n";
   out << "    \"mdofs_per_gpu\": " << mdofs / static_cast<double>(gpu_count) << ",\n";
   out << "    \"iteration_ms\": {\"median\": " << stats.median << ", \"mean\": " << stats.mean
-      << ", \"min\": " << stats.min << ", \"max\": " << stats.max << ", \"stddev\": "
-      << stats.stddev << "},\n";
+      << ", \"min\": " << stats.min << ", \"max\": " << stats.max
+      << ", \"stddev\": " << stats.stddev << "},\n";
   out << "    \"repetitions\": {\n";
   out << "      \"count\": " << rep_seconds.size() << ",\n";
   out << "      \"iters_per_rep\": " << iters_per_rep << ",\n";
@@ -450,10 +451,12 @@ write_cg_report(const Options& opts,
 
 // ---- Kernel builders --------------------------------------------------------
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_init_u(const Grid& grid,
-             typename Grid::template Field<T, 1>& u,
+             typename Grid::template Field<T,
+                                           1>& u,
              double bd_min,
              double bd_max,
              std::string name) -> carbon::Kernel {
@@ -482,10 +485,12 @@ build_init_u(const Grid& grid,
       std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_set_const(const Grid& grid,
-                typename Grid::template Field<T, 1>& field,
+                typename Grid::template Field<T,
+                                              1>& field,
                 T value,
                 std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -501,9 +506,15 @@ build_set_const(const Grid& grid,
       std::move(name));
 }
 
-template <typename Span, typename Idx, typename Part, typename T>
+template <typename Span,
+          typename Idx,
+          typename Part,
+          typename T>
 [[nodiscard]] CARBON_HOST_DEVICE auto
-laplacian_at(const Part& in_p, Span s, Idx idx, T invh2) -> T {
+laplacian_at(const Part& in_p,
+             Span s,
+             Idx idx,
+             T invh2) -> T {
   const T center = in_p.read(s, idx, 0);
   const auto zm = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
   const auto zp = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
@@ -539,11 +550,14 @@ laplacian_at(const Part& in_p, Span s, Idx idx, T invh2) -> T {
   return (static_cast<T>(n_valid) * center - sum) * invh2;
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_matvec(const Grid& grid,
-             typename Grid::template Field<T, 1>& in,
-             typename Grid::template Field<T, 1>& out,
+             typename Grid::template Field<T,
+                                           1>& in,
+             typename Grid::template Field<T,
+                                           1>& out,
              T invh2,
              std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -560,12 +574,16 @@ build_matvec(const Grid& grid,
       std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_init_r(const Grid& grid,
-             typename Grid::template Field<T, 1>& r,
-             typename Grid::template Field<T, 1>& u,
-             typename Grid::template Field<T, 1>& b,
+             typename Grid::template Field<T,
+                                           1>& r,
+             typename Grid::template Field<T,
+                                           1>& u,
+             typename Grid::template Field<T,
+                                           1>& b,
              std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -585,11 +603,14 @@ build_init_r(const Grid& grid,
       std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_axpy_minus(const Grid& grid,
-                 typename Grid::template Field<T, 1>& r,
-                 typename Grid::template Field<T, 1>& s_field,
+                 typename Grid::template Field<T,
+                                               1>& r,
+                 typename Grid::template Field<T,
+                                               1>& s_field,
                  std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -605,11 +626,14 @@ build_axpy_minus(const Grid& grid,
       std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_copy_p_from_r(const Grid& grid,
-                    typename Grid::template Field<T, 1>& p,
-                    typename Grid::template Field<T, 1>& r,
+                    typename Grid::template Field<T,
+                                                  1>& p,
+                    typename Grid::template Field<T,
+                                                  1>& r,
                     std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -625,10 +649,12 @@ build_copy_p_from_r(const Grid& grid,
       std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_reduce_rTr(const Grid& grid,
-                 typename Grid::template Field<T, 1>& r,
+                 typename Grid::template Field<T,
+                                               1>& r,
                  carbon::ReductionResult<T>& dst,
                  std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -645,11 +671,14 @@ build_reduce_rTr(const Grid& grid,
       dst, carbon::reduce::Sum<T>{}, std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_reduce_pAp(const Grid& grid,
-                 typename Grid::template Field<T, 1>& p,
-                 typename Grid::template Field<T, 1>& s_field,
+                 typename Grid::template Field<T,
+                                               1>& p,
+                 typename Grid::template Field<T,
+                                               1>& s_field,
                  carbon::ReductionResult<T>& dst,
                  std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -667,11 +696,14 @@ build_reduce_pAp(const Grid& grid,
 }
 
 // Fused: s := A p and return <p, s> contribution (stencil reduce, OCC-splittable).
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_fused_matvec_pAp(const Grid& grid,
-                       typename Grid::template Field<T, 1>& p,
-                       typename Grid::template Field<T, 1>& s_field,
+                       typename Grid::template Field<T,
+                                                     1>& p,
+                       typename Grid::template Field<T,
+                                                     1>& s_field,
                        T invh2,
                        carbon::ReductionResult<T>& pAp,
                        std::string name) -> carbon::Kernel {
@@ -693,11 +725,14 @@ build_fused_matvec_pAp(const Grid& grid,
 }
 
 // p := r + beta p with beta from device scalars (rr_cur / rr_old).
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_update_p_device(const Grid& grid,
-                      typename Grid::template Field<T, 1>& p,
-                      typename Grid::template Field<T, 1>& r,
+                      typename Grid::template Field<T,
+                                                    1>& p,
+                      typename Grid::template Field<T,
+                                                    1>& r,
                       carbon::ReductionResult<T>& rr_cur,
                       carbon::ReductionResult<T>& rr_old,
                       bool& first_pair,
@@ -721,13 +756,18 @@ build_update_p_device(const Grid& grid,
 }
 
 // x += alpha p, r -= alpha s with alpha = rr_cur / pAp.
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_update_x_r_device(const Grid& grid,
-                        typename Grid::template Field<T, 1>& u,
-                        typename Grid::template Field<T, 1>& r,
-                        typename Grid::template Field<T, 1>& p,
-                        typename Grid::template Field<T, 1>& s_field,
+                        typename Grid::template Field<T,
+                                                      1>& u,
+                        typename Grid::template Field<T,
+                                                      1>& r,
+                        typename Grid::template Field<T,
+                                                      1>& p,
+                        typename Grid::template Field<T,
+                                                      1>& s_field,
                         carbon::ReductionResult<T>& rr_cur,
                         carbon::ReductionResult<T>& pAp,
                         std::string name) -> carbon::Kernel {
@@ -752,13 +792,18 @@ build_update_x_r_device(const Grid& grid,
 }
 
 // Fused axpy + rTr with device alpha.
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_fused_update_x_r_rTr_device(const Grid& grid,
-                                  typename Grid::template Field<T, 1>& u,
-                                  typename Grid::template Field<T, 1>& r,
-                                  typename Grid::template Field<T, 1>& p,
-                                  typename Grid::template Field<T, 1>& s_field,
+                                  typename Grid::template Field<T,
+                                                                1>& u,
+                                  typename Grid::template Field<T,
+                                                                1>& r,
+                                  typename Grid::template Field<T,
+                                                                1>& p,
+                                  typename Grid::template Field<T,
+                                                                1>& s_field,
                                   carbon::ReductionResult<T>& rr_cur,
                                   carbon::ReductionResult<T>& pAp,
                                   carbon::ReductionResult<T>& rTr,
@@ -785,14 +830,19 @@ build_fused_update_x_r_rTr_device(const Grid& grid,
       rTr, carbon::reduce::Sum<T>{}, std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 auto
 append_iteration_device(carbon::Skeleton& sk,
                         Grid& grid,
-                        typename Grid::template Field<T, 1>& u,
-                        typename Grid::template Field<T, 1>& r,
-                        typename Grid::template Field<T, 1>& p,
-                        typename Grid::template Field<T, 1>& s_field,
+                        typename Grid::template Field<T,
+                                                      1>& u,
+                        typename Grid::template Field<T,
+                                                      1>& r,
+                        typename Grid::template Field<T,
+                                                      1>& p,
+                        typename Grid::template Field<T,
+                                                      1>& s_field,
                         T invh2,
                         carbon::ReductionResult<T>& rr_cur,
                         carbon::ReductionResult<T>& rr_old,
@@ -803,7 +853,7 @@ append_iteration_device(carbon::Skeleton& sk,
   if (fused) {
     sk.add(build_fused_matvec_pAp<Grid, T>(grid, p, s_field, invh2, pAp, "s:=Ap,<p,s>"));
     sk.add(build_fused_update_x_r_rTr_device<Grid, T>(grid, u, r, p, s_field, rr_cur, pAp, rr_old,
-                                             "x+=ap;r-=as,<r,r>"));
+                                                      "x+=ap;r-=as,<r,r>"));
   } else {
     sk.add(build_matvec<Grid, T>(grid, p, s_field, invh2, "s:=Ap"));
     sk.add(build_reduce_pAp<Grid, T>(grid, p, s_field, pAp, "pAp:=<p,s>"));
@@ -813,11 +863,14 @@ append_iteration_device(carbon::Skeleton& sk,
 }
 
 // y := x + beta * y (host beta) — used by Chronopoulos / pipelined.
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_axpy_beta_host(const Grid& grid,
-                     typename Grid::template Field<T, 1>& y,
-                     typename Grid::template Field<T, 1>& x,
+                     typename Grid::template Field<T,
+                                                   1>& y,
+                     typename Grid::template Field<T,
+                                                   1>& x,
                      T& beta_host,
                      std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -835,13 +888,18 @@ build_axpy_beta_host(const Grid& grid,
       std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_update_x_r_host(const Grid& grid,
-                      typename Grid::template Field<T, 1>& u,
-                      typename Grid::template Field<T, 1>& r,
-                      typename Grid::template Field<T, 1>& p,
-                      typename Grid::template Field<T, 1>& s_field,
+                      typename Grid::template Field<T,
+                                                    1>& u,
+                      typename Grid::template Field<T,
+                                                    1>& r,
+                      typename Grid::template Field<T,
+                                                    1>& p,
+                      typename Grid::template Field<T,
+                                                    1>& s_field,
                       T& alpha_host,
                       std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -862,11 +920,14 @@ build_update_x_r_host(const Grid& grid,
       std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_reduce_wr(const Grid& grid,
-                typename Grid::template Field<T, 1>& w,
-                typename Grid::template Field<T, 1>& r,
+                typename Grid::template Field<T,
+                                              1>& w,
+                typename Grid::template Field<T,
+                                              1>& r,
                 carbon::ReductionResult<T>& dst,
                 std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -885,16 +946,24 @@ build_reduce_wr(const Grid& grid,
 
 // Pipelined step (device α/β): z,s,p updates + x+=αp; r-=αs; w-=αz.
 // Returns α / n_global so the Sum reduction stashes α in alpha_out for the next step.
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_pipe_step_device(const Grid& grid,
-                       typename Grid::template Field<T, 1>& u,
-                       typename Grid::template Field<T, 1>& r,
-                       typename Grid::template Field<T, 1>& w,
-                       typename Grid::template Field<T, 1>& p,
-                       typename Grid::template Field<T, 1>& s_field,
-                       typename Grid::template Field<T, 1>& q,
-                       typename Grid::template Field<T, 1>& z,
+                       typename Grid::template Field<T,
+                                                     1>& u,
+                       typename Grid::template Field<T,
+                                                     1>& r,
+                       typename Grid::template Field<T,
+                                                     1>& w,
+                       typename Grid::template Field<T,
+                                                     1>& p,
+                       typename Grid::template Field<T,
+                                                     1>& s_field,
+                       typename Grid::template Field<T,
+                                                     1>& q,
+                       typename Grid::template Field<T,
+                                                     1>& z,
                        carbon::ReductionResult<T>& gamma_cur,
                        carbon::ReductionResult<T>& gamma_old,
                        carbon::ReductionResult<T>& delta,
@@ -907,8 +976,8 @@ build_pipe_step_device(const Grid& grid,
   using Idx = typename Grid::Idx;
   return carbon::Kernel::reduce<T>(
       grid,
-      [&u, &r, &w, &p, &s_field, &q, &z, &gamma_cur, &gamma_old, &delta, &alpha_old,
-       &first_iter, inv_n_global](carbon::KernelLoader& loader) {
+      [&u, &r, &w, &p, &s_field, &q, &z, &gamma_cur, &gamma_old, &delta, &alpha_old, &first_iter,
+       inv_n_global](carbon::KernelLoader& loader) {
         auto x_p = loader.read_write(u);
         auto r_p = loader.read_write(r);
         auto w_p = loader.read_write(w);
@@ -926,9 +995,7 @@ build_pipe_step_device(const Grid& grid,
           const T gamma = g_cur.value();
           const T del = dlt.value();
           const T beta = first ? T{0} : (gamma / g_old.value());
-          const T alpha =
-              first ? (gamma / del)
-                    : (gamma / (del - beta * gamma / a_old.value()));
+          const T alpha = first ? (gamma / del) : (gamma / (del - beta * gamma / a_old.value()));
           const T qv = q_p.read(s, idx, 0);
           const T wv = w_p.read(s, idx, 0);
           const T rv = r_p.read(s, idx, 0);
@@ -947,17 +1014,25 @@ build_pipe_step_device(const Grid& grid,
       alpha_out, carbon::reduce::Sum<T>{}, std::move(name));
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 auto
 append_pipe_iteration_device(carbon::Skeleton& sk,
                              Grid& grid,
-                             typename Grid::template Field<T, 1>& u,
-                             typename Grid::template Field<T, 1>& r,
-                             typename Grid::template Field<T, 1>& w,
-                             typename Grid::template Field<T, 1>& p,
-                             typename Grid::template Field<T, 1>& s_field,
-                             typename Grid::template Field<T, 1>& q,
-                             typename Grid::template Field<T, 1>& z,
+                             typename Grid::template Field<T,
+                                                           1>& u,
+                             typename Grid::template Field<T,
+                                                           1>& r,
+                             typename Grid::template Field<T,
+                                                           1>& w,
+                             typename Grid::template Field<T,
+                                                           1>& p,
+                             typename Grid::template Field<T,
+                                                           1>& s_field,
+                             typename Grid::template Field<T,
+                                                           1>& q,
+                             typename Grid::template Field<T,
+                                                           1>& z,
                              T invh2,
                              carbon::ReductionResult<T>& gamma_cur,
                              carbon::ReductionResult<T>& gamma_old,
@@ -970,9 +1045,9 @@ append_pipe_iteration_device(carbon::Skeleton& sk,
   sk.add(build_reduce_rTr<Grid, T>(grid, r, gamma_cur, "gamma:=<r,r>"));
   sk.add(build_reduce_wr<Grid, T>(grid, w, r, delta, "delta:=<w,r>"));
   sk.add(build_matvec<Grid, T>(grid, w, q, invh2, "q:=Aw"));
-  sk.add(build_pipe_step_device<Grid, T>(grid, u, r, w, p, s_field, q, z, gamma_cur, gamma_old, delta,
-                                alpha_old, alpha_out, first_iter, inv_n_global,
-                                "pipe_step(alpha)"));
+  sk.add(build_pipe_step_device<Grid, T>(grid, u, r, w, p, s_field, q, z, gamma_cur, gamma_old,
+                                         delta, alpha_old, alpha_out, first_iter, inv_n_global,
+                                         "pipe_step(alpha)"));
 }
 
 template <typename T>
@@ -1001,7 +1076,8 @@ update_chronopoulos_scalars(T gamma_new,
   return true;
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 auto
 run_cg_pair(Grid& grid,
             carbon::System& sys,
@@ -1048,10 +1124,10 @@ run_cg_pair(Grid& grid,
 
   carbon::Skeleton iter_pair(sys, iter_opts);
   const bool fused = is_fused_impl(opts.impl);
-  append_iteration_device<Grid, T>(iter_pair, grid, u, r, p, s_field, invh2, rr0, rr1, pAp, first_half,
-                         fused);
-  append_iteration_device<Grid, T>(iter_pair, grid, u, r, p, s_field, invh2, rr1, rr0, pAp, never_first,
-                         fused);
+  append_iteration_device<Grid, T>(iter_pair, grid, u, r, p, s_field, invh2, rr0, rr1, pAp,
+                                   first_half, fused);
+  append_iteration_device<Grid, T>(iter_pair, grid, u, r, p, s_field, invh2, rr1, rr0, pAp,
+                                   never_first, fused);
   iter_pair.compile();
 
   if (world_rank == 0) {
@@ -1164,7 +1240,8 @@ run_cg_pair(Grid& grid,
   return (final_r_norm <= abs_target) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 auto
 run_cg_chronopoulos(Grid& grid,
                     carbon::System& sys,
@@ -1243,7 +1320,8 @@ run_cg_chronopoulos(Grid& grid,
   const double gamma0 = static_cast<double>(gamma0_t);
   const double r0_norm = std::sqrt(std::max(0.0, gamma0));
   const double abs_target = std::max(opts.tol_abs, opts.tol_rel * r0_norm);
-  if (!update_chronopoulos_scalars(gamma0_t, delta0_t, gamma_old, alpha, beta, /*first_iter=*/true)) {
+  if (!update_chronopoulos_scalars(gamma0_t, delta0_t, gamma_old, alpha, beta,
+                                   /*first_iter=*/true)) {
     CARBON_LOG_ERROR("cg_experiments[dense]: chronopoulos init scalars failed");
     return EXIT_FAILURE;
   }
@@ -1281,7 +1359,7 @@ run_cg_chronopoulos(Grid& grid,
     return true;
   };
 
-  for (; iter_count < opts.warmup && !converged; ) {
+  for (; iter_count < opts.warmup && !converged;) {
     if (!one_iter()) {
       return EXIT_FAILURE;
     }
@@ -1339,7 +1417,8 @@ run_cg_chronopoulos(Grid& grid,
   return (final_r_norm <= abs_target) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 auto
 run_cg_pipelined(Grid& grid,
                  carbon::System& sys,
@@ -1401,10 +1480,10 @@ run_cg_pipelined(Grid& grid,
   // One Skeleton, two unrolled pipelined steps (γ/α ping-pong). Each step is
   // γ,δ,q:=Aw + a single fused pipe_step kernel (device α/β, no host sync).
   carbon::Skeleton iter_pair(sys, iter_opts);
-  append_pipe_iteration_device<Grid, T>(iter_pair, grid, u, r, w, p, s_field, q, z, invh2, gamma0, gamma1,
-                               delta, alpha1, alpha0, first_half, inv_n_global);
-  append_pipe_iteration_device<Grid, T>(iter_pair, grid, u, r, w, p, s_field, q, z, invh2, gamma1, gamma0,
-                               delta, alpha0, alpha1, never_first, inv_n_global);
+  append_pipe_iteration_device<Grid, T>(iter_pair, grid, u, r, w, p, s_field, q, z, invh2, gamma0,
+                                        gamma1, delta, alpha1, alpha0, first_half, inv_n_global);
+  append_pipe_iteration_device<Grid, T>(iter_pair, grid, u, r, w, p, s_field, q, z, invh2, gamma1,
+                                        gamma0, delta, alpha0, alpha1, never_first, inv_n_global);
   iter_pair.compile();
 
   if (world_rank == 0) {
@@ -1521,7 +1600,8 @@ run_cg_pipelined(Grid& grid,
   return (final_r_norm <= abs_target) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-template <typename Grid, typename T>
+template <typename Grid,
+          typename T>
 auto
 run_cg(Grid& grid,
        carbon::System& sys,
@@ -1549,7 +1629,8 @@ run_cg(Grid& grid,
 }  // namespace
 
 auto
-main(int argc, char** argv) -> int {
+main(int argc,
+     char** argv) -> int {
   carbon::init();
   Options opts;
   if (!parse_cli(argc, argv, opts)) {
@@ -1573,8 +1654,8 @@ main(int argc, char** argv) -> int {
   const int world_size = distributed->world_size();
   const int world_rank = distributed->world_rank();
   // Dense under MPI is a z-slab across ranks; each rank uses its local GPU group.
-  carbon::System sys = (world_size > 1) ? carbon::System(distributed)
-                                        : carbon::System(make_local_gpus());
+  carbon::System sys =
+      (world_size > 1) ? carbon::System(distributed) : carbon::System(make_local_gpus());
 #else
   carbon::System sys(make_local_gpus());
   const int world_size = 1;
@@ -1585,8 +1666,8 @@ main(int argc, char** argv) -> int {
     CARBON_LOG_ERROR("cg_experiments: no devices visible");
     return EXIT_FAILURE;
   }
-  if (needs_device_scalar(opts.impl) && world_rank == 0 &&
-      carbon::get_all_devices().size() > 1U && world_size == 1) {
+  if (needs_device_scalar(opts.impl) && world_rank == 0 && carbon::get_all_devices().size() > 1U &&
+      world_size == 1) {
     CARBON_LOG_INFO(
         "cg_experiments: --impl {} uses 1 GPU (device scalars are root-GPU only); "
         "set CUDA_VISIBLE_DEVICES to pick a different one",

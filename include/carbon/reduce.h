@@ -531,7 +531,8 @@ public:
         auto& host_reps = staging.emplace_back(Cpu::pinned_buffer<std::uintptr_t>(n_rep));
         for (size_t i = 0; i < n_rep; ++i) {
           const auto& rep = state_->device_replicas_[v][i];
-          host_reps.data()[i] = rep.data() == nullptr ? 0U : reinterpret_cast<std::uintptr_t>(rep.data());
+          host_reps.data()[i] =
+              rep.data() == nullptr ? 0U : reinterpret_cast<std::uintptr_t>(rep.data());
         }
         sys_mut.async_copy(host_reps, state_->replica_ptrs_[v], n_rep * sizeof(std::uintptr_t),
                            upload);
@@ -656,8 +657,7 @@ public:
     // Mark root scalar ready, then each non-root stream waits and peer-Gets its replica.
 #if CARBON_BACKEND_IS_CUDALIKE
     {
-      const detail::gpu_error_t err =
-          detail::gpu_event_record(bcast_evt.get(), stream[root].get());
+      const detail::gpu_error_t err = detail::gpu_event_record(bcast_evt.get(), stream[root].get());
       if (err != detail::gpu_success) {
         log::throw_with_log<std::runtime_error>(
             "ReductionResult::broadcast_to_local_gpus: record failed: {}",

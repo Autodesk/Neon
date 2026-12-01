@@ -79,7 +79,8 @@ public:
       }
 #elif CARBON_BACKEND_IS_SYCL
       try {
-        ptr = static_cast<unsigned char*>(sycl::malloc_host(size_bytes, detail::pinned_host_context()));
+        ptr = static_cast<unsigned char*>(
+            sycl::malloc_host(size_bytes, detail::pinned_host_context()));
       } catch (const sycl::exception& ex) {
         log::throw_with_log<std::bad_alloc>("Cpu::pinned_buffer: sycl::malloc_host failed: {}",
                                             ex.what());

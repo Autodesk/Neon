@@ -39,8 +39,8 @@ launch_dense_grid_reduce_window(int block_threads,
                                 T identity,
                                 T* partials,
                                 int64_t total_cells) -> gpu_error_t {
-#define CARBON_LAUNCH_DENSE_REDUCE(BT)                                                     \
-  return gpu.template typed_launch<&dense_grid_reduce_kernel_t<BT, F, T, Op>>(             \
+#define CARBON_LAUNCH_DENSE_REDUCE(BT)                                                      \
+  return gpu.template typed_launch<&dense_grid_reduce_kernel_t<BT, F, T, Op>>(              \
       dim3(static_cast<unsigned>(blocks), 1U, 1U), dim3(static_cast<unsigned>(BT), 1U, 1U), \
       shared_mem, stream, span, fn, op, identity, partials, total_cells)
 
@@ -228,8 +228,7 @@ launch_dense_grid_reduce_window_2d(int block_dim_x,
         "Kernel::reduce: 2D launch grid {}x{} over (x, y*z) != expected block count {}", grid_x,
         grid_y, blocks);
   }
-  return gpu.template typed_launch<
-      &dense_grid_reduce_kernel_2d_t<BlockDimX, BlockDimY, F, T, Op>>(
+  return gpu.template typed_launch<&dense_grid_reduce_kernel_2d_t<BlockDimX, BlockDimY, F, T, Op>>(
       dim3(grid_x, grid_y, 1U),
       dim3(static_cast<unsigned>(BlockDimX), static_cast<unsigned>(BlockDimY), 1U), shared_mem,
       stream, span, fn, op, identity, partials, total_cells);

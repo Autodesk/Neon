@@ -66,9 +66,8 @@ System::async_copy(const detail::Allocation<std::byte>& src,
   // Pick the per-GPU stream: destination for H2D / same-GPU D2D / peer-Get; source for D2H
   // and peer-Put (Neon TransferMode::put). The check is also the single place we validate
   // that the Stream group is large enough to cover the device side of the transfer.
-  const bool peer_device =
-      sl == detail::AllocationLocation::Cuda && dl == detail::AllocationLocation::Cuda &&
-      src.gpu_id() != dst.gpu_id();
+  const bool peer_device = sl == detail::AllocationLocation::Cuda &&
+                           dl == detail::AllocationLocation::Cuda && src.gpu_id() != dst.gpu_id();
   int rel = -1;
   if (peer_device && peer_mode == PeerCopyMode::Put) {
     rel = src.relative_gpu_id();

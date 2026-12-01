@@ -37,7 +37,8 @@ concept disg_kernel_fn = requires(F fn, Span span, Idx idx) {
  * @tparam Kind  Stamped onto a @ref TypedSpan so @c Partition hot paths can
  *               @c if constexpr -specialize (pass the span into user lambdas as @c auto ).
  */
-template <typename F, StorageKind Kind>
+template <typename F,
+          StorageKind Kind>
 requires disg_kernel_fn<F> __global__ void
 disg_grid_kernel(Span span,
                  ::carbon::DataView view,

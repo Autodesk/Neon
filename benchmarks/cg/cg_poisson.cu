@@ -117,12 +117,12 @@
 #include <carbon/cuda_annotation.h>
 #include <carbon/dense.h>
 #include <carbon/dense_disg.h>
-#include <carbon/dense_distributed.h>
 #include <carbon/dense_disg_distributed.h>
+#include <carbon/dense_distributed.h>
 #include <carbon/detail/backend/select.h>
 #include <carbon/devices.h>
 #include <carbon/integer3d.h>
-#include <carbon/io.h>              // NEW: write_vtk / write_vtk_multiblock_index
+#include <carbon/io.h>  // NEW: write_vtk / write_vtk_multiblock_index
 #include <carbon/kernel.h>
 #include <carbon/logging.h>
 #include <carbon/memory_side.h>
@@ -131,7 +131,6 @@
 #include <carbon/skeleton.h>
 #include <carbon/stencil.h>
 #include <carbon/system.h>
-
 
 #ifdef CARBON_HAVE_MPI_NCCL
 #include <carbon/distributed.h>
@@ -146,36 +145,33 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <numeric>
 #include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>  // NEW: std::is_same_v
 #include <utility>
 #include <vector>
-#include <type_traits>               // NEW: std::is_same_v
-
 
 #if __has_include(<nvtx3/nvToolsExt.h>)
-#  include <nvtx3/nvToolsExt.h>
-#  define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
-#  define CARBON_HALO_NVTX_POP()      ::nvtxRangePop()
+#include <nvtx3/nvToolsExt.h>
+#define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
+#define CARBON_HALO_NVTX_POP() ::nvtxRangePop()
 #elif __has_include(<nvToolsExt.h>)
-#  include <nvToolsExt.h>
-#  define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
-#  define CARBON_HALO_NVTX_POP()      ::nvtxRangePop()
+#include <nvToolsExt.h>
+#define CARBON_HALO_NVTX_PUSH(name) ::nvtxRangePushA(name)
+#define CARBON_HALO_NVTX_POP() ::nvtxRangePop()
 #else
-#  define CARBON_HALO_NVTX_PUSH(name) ((void)0)
-#  define CARBON_HALO_NVTX_POP()      ((void)0)
+#define CARBON_HALO_NVTX_PUSH(name) ((void)0)
+#define CARBON_HALO_NVTX_POP() ((void)0)
 #endif
-
-
 
 namespace {
 
@@ -201,8 +197,7 @@ compute_sample_stats(std::vector<double> values) -> SampleStats {
   std::sort(values.begin(), values.end());
   stats.min = values.front();
   stats.max = values.back();
-  stats.mean =
-      std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(stats.n);
+  stats.mean = std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(stats.n);
 
   if (stats.n > 1U) {
     double sum_sq = 0.0;
@@ -214,9 +209,7 @@ compute_sample_stats(std::vector<double> values) -> SampleStats {
   }
 
   const size_t mid = stats.n / 2U;
-  stats.median = (stats.n % 2U == 0U)
-                     ? 0.5 * (values[mid - 1U] + values[mid])
-                     : values[mid];
+  stats.median = (stats.n % 2U == 0U) ? 0.5 * (values[mid - 1U] + values[mid]) : values[mid];
   return stats;
 }
 
@@ -301,8 +294,8 @@ print_profile_summary(std::string_view grid_tag,
     CARBON_LOG_INFO(
         "cg_poisson_unified[{}]: profile {} phase {}: mean={:.4f} ms, std={:.4f}, median={:.4f} "
         "min={:.4f} max={:.4f} n={} steps=[{}]",
-        grid_tag, skeleton_tag, i, stats.mean, stats.stddev, stats.median, stats.min, stats.max, stats.n,
-        profile[i].label);
+        grid_tag, skeleton_tag, i, stats.mean, stats.stddev, stats.median, stats.min, stats.max,
+        stats.n, profile[i].label);
   }
   if (phases_with_samples != 0U) {
     CARBON_LOG_INFO("cg_poisson_unified[{}]: profile {} total phase mean={:.4f} ms", grid_tag,
@@ -328,7 +321,7 @@ struct Options {
   std::string dec;
   std::string dot_out_prefix;
   bool dot_matrix = false;
-  std::string vtk_path = "";      // NEW
+  std::string vtk_path = "";  // NEW
   bool profile_steps = false;
   std::string halo_exchange = "staged";
   bool hp_halo = false;
@@ -353,68 +346,70 @@ build_cli(Options& opts) -> clipp::group {
   using clipp::value;
 
   return clipp::group(
-      (option("-h", "--help").set(opts.show_help) % "Show this help message and exit"),
-      (option("--grid") & value("kind", opts.grid_kind)) %
-          "Grid family: dense | disg | block | dense_distributed | disg_distributed  (default: dense)",
-      (option("--nx") & integer("nx", opts.nx)) % "Grid x extent (default 16)",
-      (option("--ny") & integer("ny", opts.ny)) % "Grid y extent (default 16)",
-      (option("--nz") & integer("nz", opts.nz)) % "Grid z extent (default 32, must be >= 2)",
-      (option("--max_iter") & integer("max_iter", opts.max_iter)) %
-          "Maximum CG iterations (default 4 * nz)",
-      (option("--tol_rel") & number("tol_rel", opts.tol_rel)) %
-          "Relative tolerance ||r||/||r0|| (default 1e-10)",
-      (option("--tol_abs") & number("tol_abs", opts.tol_abs)) %
-          "Absolute tolerance ||r|| (default 1e-12)",
-      (option("--bd_min") & number("bd_min", opts.bd_min)) %
-          "Dirichlet value at z=0 face / lower cap (default +1.0)",
-      (option("--bd_max") & number("bd_max", opts.bd_max)) %
-          "Dirichlet value at z=Nz-1 face / upper cap (default -1.0)",
-      (option("--report_every") & integer("n", opts.report_every)) %
-          "Log every N iterations (default 25)",
-      (option("--warmup") & integer("n", opts.warmup)) %
-          "Iterations excluded from timing statistics (default 10)",
-      (option("--overlap") & value("mode", opts.overlap_raw)) %
-          "Skeleton overlap mode: none | standard | extended | two-way-extended (default: none)",
-      (option("--profile-steps").set(opts.profile_steps) %
-       "Report per-phase kernel timings. With --overlap none each phase is one scheduled "
-       "launch; with overlap, each overlapped region is one phase and its makespan is "
-       "reported. Inserts host drains at phase boundaries, so use without this flag for "
-       "headline performance numbers."),
-      (option("--dot").set(opts.dump_dot) %
-       "Dump inferred main-loop Skeleton DAGs as GraphViz DOT on stdout")),
-      (option("--dot-out") & value("prefix", opts.dot_out_prefix)) %
-          "Write launch-matrix DOT + launch-order files as prefix_<tag>.dot / .txt "
-          "(plus _streams.dot; tag = init | iter_pre | iter_post)",
-      (option("--dot-matrix").set(opts.dot_matrix)) %
-          "With --dot-out, also write kernel-list DOT files",
-      (option("--vtk-out") & value("path", opts.vtk_path)) %
-          "After the solve, dump the solution u and its gradient as a VTK "
-          "legacy STRUCTURED_POINTS file at PATH (appends .rankN under MPI; "
-          "Dense and DenseDistributed only). Off by default.",
-      (option("--decomposition") & value("mode", opts.dec)) %
-          "MPI decomposition: slab | pencil | brick (default: slab, only relevant for distributed runs)",
-      (option("--halo-exchange") & value("staged|direct", opts.halo_exchange)) %
-          "Halo exchange of --grid dense_distributed: staged (default) | direct (pencil and "
-          "brick: one packed pass with edge / corner peers; slab stays staged)",
-      (option("--hp-halo").set(opts.hp_halo) %
-       "Run halo steps on high-priority streams (useful with --overlap standard)"),
-      (option("--reps") & integer("reps", opts.reps)) %
-          "Split the timed iterations (max_iter - warmup) into N equal repetitions (default 1)",
-      (option("--report") & value("path", opts.report_path)) %
-          "Write a carbon-cg-report-v1 JSON report to PATH (rank 0)",
-      (option("--label") & value("text", opts.label)) % "Free-form label stored in the report",
-      (option("--scalars") & value("host|device", opts.scalars)) %
-          "CG scalar residency: host (default; mid-iter α sync) | device (single Skeleton, "
-          "unrolled iteration pair, device α/β; Dense multi-GPU supported via replicated "
-          "ReductionResult scalars)",
-      (option("--sync-check").set(opts.sync_check) %
-       "Drain every Skeleton before reading a host scalar (default: wait only on the reduce "
-       "readback event). With --scalars device this also checks the current residual instead of "
-       "the previous pair's (may run one extra pair after convergence)"),
-      (option("--executor") & value("node|graph", opts.executor)) %
-          "Skeleton host issue model: node (default; one OpenMP fork per multi-GPU launch) | "
-          "graph (one OpenMP team per run, thread g issues GPU g's whole schedule)";
-
+             (option("-h", "--help").set(opts.show_help) % "Show this help message and exit"),
+             (option("--grid") & value("kind", opts.grid_kind)) %
+                 "Grid family: dense | disg | block | dense_distributed | disg_distributed  "
+                 "(default: dense)",
+             (option("--nx") & integer("nx", opts.nx)) % "Grid x extent (default 16)",
+             (option("--ny") & integer("ny", opts.ny)) % "Grid y extent (default 16)",
+             (option("--nz") & integer("nz", opts.nz)) % "Grid z extent (default 32, must be >= 2)",
+             (option("--max_iter") & integer("max_iter", opts.max_iter)) %
+                 "Maximum CG iterations (default 4 * nz)",
+             (option("--tol_rel") & number("tol_rel", opts.tol_rel)) %
+                 "Relative tolerance ||r||/||r0|| (default 1e-10)",
+             (option("--tol_abs") & number("tol_abs", opts.tol_abs)) %
+                 "Absolute tolerance ||r|| (default 1e-12)",
+             (option("--bd_min") & number("bd_min", opts.bd_min)) %
+                 "Dirichlet value at z=0 face / lower cap (default +1.0)",
+             (option("--bd_max") & number("bd_max", opts.bd_max)) %
+                 "Dirichlet value at z=Nz-1 face / upper cap (default -1.0)",
+             (option("--report_every") & integer("n", opts.report_every)) %
+                 "Log every N iterations (default 25)",
+             (option("--warmup") & integer("n", opts.warmup)) %
+                 "Iterations excluded from timing statistics (default 10)",
+             (option("--overlap") & value("mode", opts.overlap_raw)) %
+                 "Skeleton overlap mode: none | standard | extended | two-way-extended (default: "
+                 "none)",
+             (option("--profile-steps").set(opts.profile_steps) %
+              "Report per-phase kernel timings. With --overlap none each phase is one scheduled "
+              "launch; with overlap, each overlapped region is one phase and its makespan is "
+              "reported. Inserts host drains at phase boundaries, so use without this flag for "
+              "headline performance numbers."),
+             (option("--dot").set(opts.dump_dot) %
+              "Dump inferred main-loop Skeleton DAGs as GraphViz DOT on stdout")),
+         (option("--dot-out") & value("prefix", opts.dot_out_prefix)) %
+             "Write launch-matrix DOT + launch-order files as prefix_<tag>.dot / .txt "
+             "(plus _streams.dot; tag = init | iter_pre | iter_post)",
+         (option("--dot-matrix").set(opts.dot_matrix)) %
+             "With --dot-out, also write kernel-list DOT files",
+         (option("--vtk-out") & value("path", opts.vtk_path)) %
+             "After the solve, dump the solution u and its gradient as a VTK "
+             "legacy STRUCTURED_POINTS file at PATH (appends .rankN under MPI; "
+             "Dense and DenseDistributed only). Off by default.",
+         (option("--decomposition") & value("mode", opts.dec)) %
+             "MPI decomposition: slab | pencil | brick (default: slab, only relevant for "
+             "distributed runs)",
+         (option("--halo-exchange") & value("staged|direct", opts.halo_exchange)) %
+             "Halo exchange of --grid dense_distributed: staged (default) | direct (pencil and "
+             "brick: one packed pass with edge / corner peers; slab stays staged)",
+         (option("--hp-halo").set(opts.hp_halo) %
+          "Run halo steps on high-priority streams (useful with --overlap standard)"),
+         (option("--reps") & integer("reps", opts.reps)) %
+             "Split the timed iterations (max_iter - warmup) into N equal repetitions (default 1)",
+         (option("--report") & value("path", opts.report_path)) %
+             "Write a carbon-cg-report-v1 JSON report to PATH (rank 0)",
+         (option("--label") & value("text", opts.label)) % "Free-form label stored in the report",
+         (option("--scalars") & value("host|device", opts.scalars)) %
+             "CG scalar residency: host (default; mid-iter α sync) | device (single Skeleton, "
+             "unrolled iteration pair, device α/β; Dense multi-GPU supported via replicated "
+             "ReductionResult scalars)",
+         (option("--sync-check").set(opts.sync_check) %
+          "Drain every Skeleton before reading a host scalar (default: wait only on the reduce "
+          "readback event). With --scalars device this also checks the current residual instead of "
+          "the previous pair's (may run one extra pair after convergence)"),
+         (option("--executor") & value("node|graph", opts.executor)) %
+             "Skeleton host issue model: node (default; one OpenMP fork per multi-GPU launch) | "
+             "graph (one OpenMP team per run, thread g issues GPU g's whole schedule)";
 }
 
 [[nodiscard]] auto
@@ -530,7 +525,6 @@ sphere_predicate(int64_t nmax,
   return (dx * dx + dy * dy + dz * dz) <= (r * r);
 }
 
-
 // ---- Kernel builders (grid-agnostic via Kernel::compute / Kernel::reduce) ----
 
 // Initialise @c u with the BC values:
@@ -606,7 +600,7 @@ build_matvec(const Grid& grid,
                                            1>& out,
              double invh2,
              std::string name) -> carbon::Kernel {
-  using Span = typename Grid::Span;   
+  using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
   return carbon::Kernel::compute(
       grid,
@@ -759,8 +753,10 @@ build_update_p(const Grid& grid,
 template <typename Grid>
 [[nodiscard]] auto
 build_update_p_device(const Grid& grid,
-                      typename Grid::template Field<double, 1>& p,
-                      typename Grid::template Field<double, 1>& r,
+                      typename Grid::template Field<double,
+                                                    1>& p,
+                      typename Grid::template Field<double,
+                                                    1>& r,
                       carbon::ReductionResult<double>& rr_cur,
                       carbon::ReductionResult<double>& rr_old,
                       bool& first_iter,
@@ -787,10 +783,14 @@ build_update_p_device(const Grid& grid,
 template <typename Grid>
 [[nodiscard]] auto
 build_update_x_r_device(const Grid& grid,
-                        typename Grid::template Field<double, 1>& u,
-                        typename Grid::template Field<double, 1>& r,
-                        typename Grid::template Field<double, 1>& p,
-                        typename Grid::template Field<double, 1>& s_field,
+                        typename Grid::template Field<double,
+                                                      1>& u,
+                        typename Grid::template Field<double,
+                                                      1>& r,
+                        typename Grid::template Field<double,
+                                                      1>& p,
+                        typename Grid::template Field<double,
+                                                      1>& s_field,
                         carbon::ReductionResult<double>& rr_cur,
                         carbon::ReductionResult<double>& pAp,
                         std::string name) -> carbon::Kernel {
@@ -896,10 +896,14 @@ template <typename Grid>
 auto
 append_device_iteration(carbon::Skeleton& sk,
                         Grid& grid,
-                        typename Grid::template Field<double, 1>& u,
-                        typename Grid::template Field<double, 1>& r,
-                        typename Grid::template Field<double, 1>& p,
-                        typename Grid::template Field<double, 1>& s_field,
+                        typename Grid::template Field<double,
+                                                      1>& u,
+                        typename Grid::template Field<double,
+                                                      1>& r,
+                        typename Grid::template Field<double,
+                                                      1>& p,
+                        typename Grid::template Field<double,
+                                                      1>& s_field,
                         double invh2,
                         carbon::ReductionResult<double>& rr_cur,
                         carbon::ReductionResult<double>& rr_old,
@@ -916,9 +920,11 @@ append_device_iteration(carbon::Skeleton& sk,
 template <typename Grid>
 [[nodiscard]] auto
 build_solution_to_float(const Grid& grid,
-                       typename Grid::template Field<double, 1>& u,
-                       typename Grid::template Field<float, 1>& u_out,
-                       std::string name) -> carbon::Kernel {
+                        typename Grid::template Field<double,
+                                                      1>& u,
+                        typename Grid::template Field<float,
+                                                      1>& u_out,
+                        std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
   return carbon::Kernel::compute(
@@ -939,8 +945,10 @@ build_solution_to_float(const Grid& grid,
 template <typename Grid>
 [[nodiscard]] auto
 build_gradient(const Grid& grid,
-               typename Grid::template Field<double, 1>& u,
-               typename Grid::template Field<float, 3>& grad,
+               typename Grid::template Field<double,
+                                             1>& u,
+               typename Grid::template Field<float,
+                                             3>& grad,
                double inv2h,
                std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -963,12 +971,10 @@ build_gradient(const Grid& grid,
           const auto xm = u_p.neighbour(s, idx, carbon::int8_3d{-1, 0, 0}, 0);
           const auto yp = u_p.neighbour(s, idx, carbon::int8_3d{0, 1, 0}, 0);
           const auto ym = u_p.neighbour(s, idx, carbon::int8_3d{0, -1, 0}, 0);
-          const float gx = (xp.valid && xm.valid)
-                               ? static_cast<float>((xp.value - xm.value) * inv2h)
-                               : 0.0F;
-          const float gy = (yp.valid && ym.valid)
-                               ? static_cast<float>((yp.value - ym.value) * inv2h)
-                               : 0.0F;
+          const float gx =
+              (xp.valid && xm.valid) ? static_cast<float>((xp.value - xm.value) * inv2h) : 0.0F;
+          const float gy =
+              (yp.valid && ym.valid) ? static_cast<float>((yp.value - ym.value) * inv2h) : 0.0F;
           const float gz = static_cast<float>((zp.value - zm.value) * inv2h);
           g_p.write(s, idx, 0, gx);
           g_p.write(s, idx, 1, gy);
@@ -1013,8 +1019,8 @@ write_cg_report(const Options& opts,
                      opts.report_path);
     return false;
   }
-  const double cells = static_cast<double>(opts.nx) * static_cast<double>(opts.ny) *
-                       static_cast<double>(opts.nz);
+  const double cells =
+      static_cast<double>(opts.nx) * static_cast<double>(opts.ny) * static_cast<double>(opts.nz);
   const size_t local_gpus = sys.gpu_group().size();
   const size_t gpu_count = static_cast<size_t>(ctx.world_size) * local_gpus;
   const double timing_seconds =
@@ -1029,9 +1035,9 @@ write_cg_report(const Options& opts,
   std::vector<double> rep_median_ms;
   for (size_t begin = 0; iters_per_rep > 0U && begin + iters_per_rep <= res.iteration_ms.size();
        begin += iters_per_rep) {
-    const std::vector<double> rep(res.iteration_ms.begin() + static_cast<std::ptrdiff_t>(begin),
-                                  res.iteration_ms.begin() +
-                                      static_cast<std::ptrdiff_t>(begin + iters_per_rep));
+    const std::vector<double> rep(
+        res.iteration_ms.begin() + static_cast<std::ptrdiff_t>(begin),
+        res.iteration_ms.begin() + static_cast<std::ptrdiff_t>(begin + iters_per_rep));
     const double seconds = std::accumulate(rep.begin(), rep.end(), 0.0) / 1.0e3;
     rep_seconds.push_back(seconds);
     rep_mdofs.push_back(cells * static_cast<double>(iters_per_rep) / seconds / 1.0e6);
@@ -1089,8 +1095,8 @@ write_cg_report(const Options& opts,
   for (size_t i = 0; i < devices.size(); ++i) {
     const auto& props = devices[i].properties();
     out << "      {\"device_id\": " << devices[i].device_id() << ", \"name\": \""
-        << json_escape(props.name) << "\", \"compute_capability\": \"" << props.compute_major
-        << "." << props.compute_minor << "\"}" << (i + 1 == devices.size() ? "" : ",") << "\n";
+        << json_escape(props.name) << "\", \"compute_capability\": \"" << props.compute_major << "."
+        << props.compute_minor << "\"}" << (i + 1 == devices.size() ? "" : ",") << "\n";
   }
   out << "    ]\n";
   out << "  },\n";
@@ -1107,8 +1113,8 @@ write_cg_report(const Options& opts,
   out << "    \"mdofs\": " << mdofs << ",\n";
   out << "    \"mdofs_per_gpu\": " << mdofs / static_cast<double>(gpu_count) << ",\n";
   out << "    \"iteration_ms\": {\"median\": " << stats.median << ", \"mean\": " << stats.mean
-      << ", \"min\": " << stats.min << ", \"max\": " << stats.max << ", \"stddev\": "
-      << stats.stddev << "},\n";
+      << ", \"min\": " << stats.min << ", \"max\": " << stats.max
+      << ", \"stddev\": " << stats.stddev << "},\n";
   if (!res.issue_ms.empty()) {
     const SampleStats issue = compute_sample_stats(res.issue_ms);
     out << "    \"issue_ms\": {\"median\": " << issue.median << ", \"mean\": " << issue.mean
@@ -1379,9 +1385,8 @@ run_cg(Grid& grid,
       const double r_norm = std::sqrt(std::max(0.0, delta_new_h));
       if (world_rank == 0 && checked_iter > 0U &&
           (checked_iter % static_cast<size_t>(opts.report_every) == 0U || r_norm <= abs_target)) {
-        CARBON_LOG_INFO(
-            "cg_poisson_unified[{}]: iter {:5d}  ||r||={:.6e}  (device scalars)", grid_tag,
-            checked_iter, r_norm);
+        CARBON_LOG_INFO("cg_poisson_unified[{}]: iter {:5d}  ||r||={:.6e}  (device scalars)",
+                        grid_tag, checked_iter, r_norm);
       }
       if (r_norm <= abs_target) {
         converged = true;
@@ -1405,7 +1410,6 @@ run_cg(Grid& grid,
   // (wait_value) so GPU work past the scalar can stay in flight; --sync-check and
   // --profile-steps drain every stream as before.
   for (; !device_scalars && iter < opts.max_iter && !converged; ++iter) {
-
     CARBON_HALO_NVTX_PUSH("cg_iter");
     const auto iter_t0 = std::chrono::steady_clock::now();
     const bool collect_timing = iter >= opts.warmup;
@@ -1484,7 +1488,6 @@ run_cg(Grid& grid,
     CARBON_HALO_NVTX_POP();
   }
 
-  
   const double final_r_norm = std::sqrt(std::max(0.0, delta_new_h));
   if (world_rank == 0) {
     if (converged) {
@@ -1497,9 +1500,8 @@ run_cg(Grid& grid,
     }
 
     if (iteration_ms.empty()) {
-      CARBON_LOG_INFO(
-          "cg_poisson_unified[{}]: no timed iterations (warmup={}, max_iter={})", grid_tag,
-          opts.warmup, opts.max_iter);
+      CARBON_LOG_INFO("cg_poisson_unified[{}]: no timed iterations (warmup={}, max_iter={})",
+                      grid_tag, opts.warmup, opts.max_iter);
     } else {
       const SampleStats stats = compute_sample_stats(iteration_ms);
       CARBON_LOG_INFO(
@@ -1511,10 +1513,9 @@ run_cg(Grid& grid,
       const double mdofs = static_cast<double>(opts.nx) * static_cast<double>(opts.ny) *
                            static_cast<double>(opts.nz) * static_cast<double>(stats.n) /
                            (total_ms * 1.0e3);
-      const double issue_median =
-          issue_ms.empty() ? 0.0 : compute_sample_stats(issue_ms).median;
-      std::cout << "MDOFS=" << mdofs << " ITER_MS=" << stats.median
-                << " ISSUE_MS=" << issue_median << std::endl;
+      const double issue_median = issue_ms.empty() ? 0.0 : compute_sample_stats(issue_ms).median;
+      std::cout << "MDOFS=" << mdofs << " ITER_MS=" << stats.median << " ISSUE_MS=" << issue_median
+                << std::endl;
     }
 
     if (!opts.report_path.empty()) {
@@ -1540,8 +1541,6 @@ run_cg(Grid& grid,
     }
   }
 
-
-
   // ---- Optional VTK dump ------------------------------------------------
   // Same pattern as benchmarks/lbm_ldc: build a small
   // Skeleton that materialises the solution (and a gradient) into
@@ -1551,15 +1550,12 @@ run_cg(Grid& grid,
   if (!opts.vtk_path.empty()) {
     if constexpr (std::is_same_v<Grid, carbon::Dense> ||
                   std::is_same_v<Grid, carbon::DenseDistributed>) {
-      auto u_scalar =
-          grid.template newField<float, 1>(carbon::MemorySide::HostDevice, "u");
-      auto grad_field =
-          grid.template newField<float, 3>(carbon::MemorySide::HostDevice, "grad_u");
+      auto u_scalar = grid.template newField<float, 1>(carbon::MemorySide::HostDevice, "u");
+      auto grad_field = grid.template newField<float, 3>(carbon::MemorySide::HostDevice, "grad_u");
 
       carbon::Skeleton vtk_sk(sys);
       vtk_sk.add(build_solution_to_float(grid, u, u_scalar, "vtk_u"));
-      vtk_sk.add(build_gradient(grid, u, grad_field, /*inv2h=*/invh2 * 0.5,
-                                "vtk_grad"));
+      vtk_sk.add(build_gradient(grid, u, grad_field, /*inv2h=*/invh2 * 0.5, "vtk_grad"));
       try {
         vtk_sk.compile();
         vtk_sk.run();
@@ -1571,10 +1567,8 @@ run_cg(Grid& grid,
 
       carbon::Stream dl_stream = sys.stream();
       try {
-        carbon::Transfer<float>(sys, u_scalar.gpu_buffers(),
-                                u_scalar.cpu_buffers())(dl_stream);
-        carbon::Transfer<float>(sys, grad_field.gpu_buffers(),
-                                grad_field.cpu_buffers())(dl_stream);
+        carbon::Transfer<float>(sys, u_scalar.gpu_buffers(), u_scalar.cpu_buffers())(dl_stream);
+        carbon::Transfer<float>(sys, grad_field.gpu_buffers(), grad_field.cpu_buffers())(dl_stream);
         dl_stream.wait();
       } catch (const std::exception& e) {
         CARBON_LOG_ERROR("cg_poisson_unified: VTK download failed: {}", e.what());
@@ -1586,13 +1580,12 @@ run_cg(Grid& grid,
         // Master .vtm alongside the per-rank shards (no-op on single rank).
         carbon::io::write_vtk_multiblock_index(opts.vtk_path, grid);
       } catch (const std::exception& e) {
-        CARBON_LOG_ERROR("cg_poisson_unified: write_vtk('{}') failed: {}",
-                          opts.vtk_path, e.what());
+        CARBON_LOG_ERROR("cg_poisson_unified: write_vtk('{}') failed: {}", opts.vtk_path, e.what());
         return EXIT_FAILURE;
       }
       if (world_rank == 0) {
-        CARBON_LOG_INFO("cg_poisson_unified[{}]: wrote VTK (u + grad_u) to {}",
-                        grid_tag, opts.vtk_path);
+        CARBON_LOG_INFO("cg_poisson_unified[{}]: wrote VTK (u + grad_u) to {}", grid_tag,
+                        opts.vtk_path);
       }
     } else {
       if (world_rank == 0) {
@@ -1614,13 +1607,13 @@ run_cg(Grid& grid,
   }
 
   return (final_r_norm <= abs_target) ? EXIT_SUCCESS : EXIT_FAILURE;
-
 }
 
 }  // namespace
 
 auto
-main(int argc, char** argv) -> int {
+main(int argc,
+     char** argv) -> int {
   carbon::init();
 
   Options opts;
@@ -1635,8 +1628,7 @@ main(int argc, char** argv) -> int {
   const auto dec_opt = parse_decomposition_mode(opts.dec);
   if (!dec_opt) {
     CARBON_LOG_ERROR(
-        "cg_poisson_unified: unknown --decomposition '{}' (expected slab|pencil|brick)",
-        opts.dec);
+        "cg_poisson_unified: unknown --decomposition '{}' (expected slab|pencil|brick)", opts.dec);
     return EXIT_FAILURE;
   }
   const carbon::DecompositionMode dec_mode = *dec_opt;
@@ -1688,7 +1680,8 @@ main(int argc, char** argv) -> int {
   // auto-inserted halo collapses to a no-op. The original Dense is Z-slab only
   // and splits z across ranks by itself, so it never takes a process grid.
   std::optional<carbon::ProcessGrid> pg;
-  if (is_distributed && ( opts.grid_kind == "dense_distributed" || opts.grid_kind == "disg_distributed" )) {
+  if (is_distributed &&
+      (opts.grid_kind == "dense_distributed" || opts.grid_kind == "disg_distributed")) {
     pg.emplace(carbon::ProcessGrid::make(world_size, dec_mode));
     const carbon::int32_3d dims = pg->dims();
     if (world_rank == 0) {
@@ -1781,7 +1774,8 @@ main(int argc, char** argv) -> int {
       return run_cg(*disg_distributed, sys, opts, "disg_distributed", ctx);
     }
     CARBON_LOG_ERROR(
-        "cg_poisson_unified: unknown --grid '{}' (expected dense|dense_distributed|disg|block|disg_distributed)",
+        "cg_poisson_unified: unknown --grid '{}' (expected "
+        "dense|dense_distributed|disg|block|disg_distributed)",
         opts.grid_kind);
     return EXIT_FAILURE;
   } catch (const std::exception& e) {

@@ -165,8 +165,7 @@ launch_combine_partials_peer(int device_id,
         "launch_combine_partials_peer: gpu_set_device({}) failed: {} (cudaError {})", device_id,
         gpu_error_string(set_err), static_cast<int>(set_err));
   }
-  combine_partials_peer_kernel<T, Op>
-      <<<1, 1, 0, stream>>>(srcs_on_root, dst, n, op, op.identity());
+  combine_partials_peer_kernel<T, Op><<<1, 1, 0, stream>>>(srcs_on_root, dst, n, op, op.identity());
   const gpu_error_t err = gpu_get_last_error();
   if (err != gpu_success) {
     ::carbon::log::throw_with_log<std::runtime_error>(
@@ -530,8 +529,8 @@ record_per_gpu(const ::carbon::Stream& streams,
   }
   if (first_err != gpu_success) {
     ::carbon::log::throw_with_log<std::runtime_error>(
-        "record_per_gpu: gpu_event_record failed: {} (cudaError {})",
-        gpu_error_string(first_err), static_cast<int>(first_err));
+        "record_per_gpu: gpu_event_record failed: {} (cudaError {})", gpu_error_string(first_err),
+        static_cast<int>(first_err));
   }
 }
 

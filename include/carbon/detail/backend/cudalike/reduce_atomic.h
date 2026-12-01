@@ -29,8 +29,7 @@ reduce_atomic_accumulate(T* dst,
                 std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t>) {
     (void)atomic_add(dst, value);
   } else {
-    static_assert(dependent_false_v<T>,
-                  "reduce_atomic_accumulate: unsupported element type");
+    static_assert(dependent_false_v<T>, "reduce_atomic_accumulate: unsupported element type");
   }
 }
 

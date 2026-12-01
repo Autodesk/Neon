@@ -486,13 +486,13 @@ public:
 
   /** One scheduled launch observed by @ref run_profile . */
   struct ProfileStep {
-    size_t kernel_index{kNoKernel};       /**< Index into @ref effective_kernels . */
-    size_t user_kernel_index{kNoKernel};  /**< Index into @ref kernels , or @ref kNoKernel
+    size_t kernel_index{kNoKernel};      /**< Index into @ref effective_kernels . */
+    size_t user_kernel_index{kNoKernel}; /**< Index into @ref kernels , or @ref kNoKernel
                                                for an auto-inserted halo. */
-    size_t stream_index{0U};              /**< Stream the step was issued on. */
-    DataView view{DataView::Standard};    /**< Effective DataView of this launch. */
+    size_t stream_index{0U};             /**< Stream the step was issued on. */
+    DataView view{DataView::Standard};   /**< Effective DataView of this launch. */
     reduce::ReduceLaunchMode reduce_mode{reduce::ReduceLaunchMode::Full};
-    std::string name{};                   /**< Kernel display name at profile time. */
+    std::string name{}; /**< Kernel display name at profile time. */
   };
 
   /**
