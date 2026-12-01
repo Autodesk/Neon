@@ -263,6 +263,36 @@ public:
   }
 
   /**
+   * GPU @p gpu 's share of @ref operator() , for the graph-level executor (one host thread
+   * per GPU). @p rendezvous orders this thread's cross-GPU waits after the peer thread's
+   * records: @c Put uses phase 0 (drain), @c Get uses phase 0 (fence) and 1 (drain).
+   * Intra-process only: callers must check @ref dist_entry_count is zero.
+   */
+  template <typename Rendezvous>
+  auto
+  issue_gpu(const Stream& stream,
+            size_t gpu,
+            const Rendezvous& rendezvous) const -> void {
+    const bool fenced = !fence_event_.empty();
+    if (fenced) {
+      stream.record_one(fence_event_, gpu);
+      if (peer_mode_ == PeerCopyMode::Get) {
+        rendezvous.arrive(0U, gpu);
+        wait_edges_gpu_(stream, fence_event_, producer_wait_edges_, gpu, 0U, rendezvous);
+      }
+    }
+    intra_.issue_gpu(stream, gpu);
+    if (!drain_event_.empty()) {
+      stream.record_one(drain_event_, gpu);
+      const size_t phase = peer_mode_ == PeerCopyMode::Get ? 1U : 0U;
+      rendezvous.arrive(phase, gpu);
+      wait_edges_gpu_(stream, drain_event_,
+                      peer_mode_ == PeerCopyMode::Get ? drain_wait_edges_ : producer_wait_edges_,
+                      gpu, phase, rendezvous);
+    }
+  }
+
+  /**
    * @brief Issue the halo updates on the field's @b host (CPU) mirror.
    *
    * Twin of @ref operator() for fully-host pipelines:
@@ -335,6 +365,23 @@ public:
   }
 
 private:
+  /** Edges of @p edges whose waiter is @p gpu , each after the producer reached @p phase . */
+  template <typename Rendezvous>
+  static auto
+  wait_edges_gpu_(const Stream& stream,
+                  const Event& events,
+                  const std::vector<std::pair<size_t, size_t>>& edges,
+                  size_t gpu,
+                  size_t phase,
+                  const Rendezvous& rendezvous) -> void {
+    for (const auto& [waiter, ev] : edges) {
+      if (waiter == gpu) {
+        rendezvous.wait(phase, ev);
+        stream.wait_one(waiter, events, ev);
+      }
+    }
+  }
+
   /**
    * Per-direction intra-process host halo entry: a single @c std::memcpy of @c count
    * elements of @p T from @c src_slab 's buffer at @c src_offset (in elements) into

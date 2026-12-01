@@ -345,10 +345,25 @@ public:
 private:
   struct SharedState {
     size_t slot_count{1U};
-    /** Number of reduce launches completed (monotonic); mod @c slot_count for ring indices. */
+    /** Number of reduce launches over every view (monotonic). */
     size_t launch_cursor{0U};
-    /** Last host slot index consumed by @ref wait_value (debug WAR check). */
-    size_t last_host_consumed_launch{0U};
+    /**
+     * Per-view launch count; launch @c n of view @c v uses ring slot @c n % slot_count of
+     * that view, so views launched alternately (TwoWay Partial Internal / Boundary, then
+     * Merge into Standard) never share a slot index.
+     */
+    std::array<size_t, kViewCount> view_cursor{};
+    /**
+     * Per-view, per-GPU launch counts. Equal to @c view_cursor after every node-level
+     * launch; the graph-level executor advances entry @c g from GPU @c g 's thread only,
+     * so device consumers on that GPU pick the replica slot of the launch their thread
+     * issued.
+     */
+    std::array<std::vector<size_t>, kViewCount> gpu_view_cursor{};
+    /** View of the most recent launch (see @ref active_slot ). */
+    size_t current_view{0U};
+    /** Per-view count of launches consumed by @ref wait_value (debug WAR check). */
+    std::array<size_t, kViewCount> last_host_consumed{};
     std::uint64_t device_uid{0U};
     std::uint64_t host_uid{0U};
     /** Per-view, per-GPU stage-1 outputs — concurrent Partial Internal/Boundary safe. */
@@ -389,6 +404,17 @@ private:
      * the stage-2 consumer(s); reused across launches.
      */
     std::array<std::vector<detail::Event>, kViewCount> stage1_done_{};
+    /**
+     * Per-view, per-destination-GPU inbox of the replicated combine (empty when
+     * @c gpu_count == 1): @c 2 × @c gpu_count values and epochs on GPU @c d . Source GPU
+     * @c s publishes launch @c e 's partial into entry @c (e & 1) * gpu_count + s of
+     * every inbox, then stores @c e into the matching epoch; each GPU folds its own inbox
+     * once every epoch has reached @c e (no cross-GPU events).
+     */
+    std::array<std::vector<detail::Allocation<T>>, kViewCount> inbox_values_{};
+    std::array<std::vector<detail::Allocation<std::uint64_t>>, kViewCount> inbox_epochs_{};
+    /** Per-view, per-GPU count of replicated-combine launches (advanced by GPU g's thread). */
+    std::array<std::vector<std::uint64_t>, kViewCount> inbox_launches_{};
     std::array<bool, kViewCount> fresh_{};
     int root_local_gpu{0};
     const System* sys{nullptr};
@@ -424,6 +450,9 @@ public:
     state->host_uid = reinterpret_cast<std::uint64_t>(&state->host_uid);
 
     state->gpu_count_ = gpu_count;
+    for (auto& cursors : state->gpu_view_cursor) {
+      cursors.assign(gpu_count, 0U);
+    }
     const detail::Gpu& root = gpu_group.devices()[state->root_local_gpu];
     for (size_t v = 0; v < kViewCount; ++v) {
       state->gpu_partials_[v].reserve(gpu_count);
@@ -467,6 +496,16 @@ public:
             gpu_count, /*relative_gpu_id=*/state->root_local_gpu);
         state->replica_ptrs_[v] = root.template buffer<std::uintptr_t>(
             state->slot_count * gpu_count, /*relative_gpu_id=*/state->root_local_gpu);
+        state->inbox_values_[v].reserve(gpu_count);
+        state->inbox_epochs_[v].reserve(gpu_count);
+        for (size_t g = 0; g < gpu_count; ++g) {
+          const detail::Gpu& gpu = gpu_group.devices()[g];
+          state->inbox_values_[v].push_back(
+              gpu.template buffer<T>(2U * gpu_count, /*relative_gpu_id=*/static_cast<int>(g)));
+          state->inbox_epochs_[v].push_back(gpu.template buffer<std::uint64_t>(
+              2U * gpu_count, /*relative_gpu_id=*/static_cast<int>(g)));
+        }
+        state->inbox_launches_[v].assign(gpu_count, 0U);
       }
     }
     state->sys = &sys;
@@ -496,6 +535,9 @@ public:
         }
         sys_mut.async_copy(host_reps, state_->replica_ptrs_[v], n_rep * sizeof(std::uintptr_t),
                            upload);
+        for (const auto& epochs : state_->inbox_epochs_[v]) {
+          sys_mut.async_memset(epochs, 0, epochs.size() * sizeof(std::uint64_t), upload);
+        }
       }
       upload.wait();
     }
@@ -505,6 +547,12 @@ public:
   [[nodiscard]] auto
   launch_cursor() const noexcept -> size_t {
     return state_->launch_cursor;
+  }
+
+  /** Number of reduce launches of @p view (the unit of @ref wait_value 's @c lag ). */
+  [[nodiscard]] auto
+  launch_count(DataView view) const noexcept -> size_t {
+    return state_->view_cursor[index_(view)];
   }
 
   [[nodiscard]] auto
@@ -536,21 +584,25 @@ public:
   }
 
   /**
-   * Ring slot index for the @em current reduce launch (set by @ref begin_launch_slot ).
-   * With @c slots == 1 this is always @c 0 .
+   * Ring slot of the @em current (most recent) reduce launch, in that launch's view (set
+   * by @ref begin_launch_slot ). With @c slots == 1 this is always @c 0 .
    */
   [[nodiscard]] auto
   active_slot() const noexcept -> size_t {
-    if (state_->launch_cursor == 0U) {
-      return 0U;
-    }
-    return (state_->launch_cursor - 1U) % state_->slot_count;
+    return active_slot(static_cast<DataView>(state_->current_view));
   }
 
-  /** Pointer to the device scalar for @p view in the active slot (stage 2/3 target on root). */
+  /** Ring slot of the most recent launch of @p view . */
+  [[nodiscard]] auto
+  active_slot(DataView view) const noexcept -> size_t {
+    const size_t c = state_->view_cursor[index_(view)];
+    return c == 0U ? 0U : (c - 1U) % state_->slot_count;
+  }
+
+  /** Pointer to the device scalar for @p view in its active slot (stage 2/3 target on root). */
   [[nodiscard]] auto
   device_data(DataView view = DataView::Standard) const noexcept -> T* {
-    return state_->device_slots_[index_(view)][active_slot()].data();
+    return state_->device_slots_[index_(view)][active_slot(view)].data();
   }
 
   /**
@@ -568,9 +620,19 @@ public:
     if (state_->gpu_count_ == 1U || static_cast<int>(local_gpu) == state_->root_local_gpu) {
       return device_data(view);
     }
-    const size_t slot = active_slot();
-    const size_t idx = slot * state_->gpu_count_ + local_gpu;
+    const size_t idx = active_slot_local(view, local_gpu) * state_->gpu_count_ + local_gpu;
     return state_->device_replicas_[index_(view)][idx].data();
+  }
+
+  /** Ring slot of @p view 's latest launch as seen by GPU @p local_gpu (see @c gpu_view_cursor ). */
+  [[nodiscard]] auto
+  active_slot_local(DataView view,
+                    size_t local_gpu) const noexcept -> size_t {
+    if (state_->gpu_count_ == 1U || static_cast<int>(local_gpu) == state_->root_local_gpu) {
+      return active_slot(view);
+    }
+    const size_t c = state_->gpu_view_cursor[index_(view)][local_gpu];
+    return c == 0U ? 0U : (c - 1U) % state_->slot_count;
   }
 
   /**
@@ -584,7 +646,7 @@ public:
     if (state_->gpu_count_ <= 1U) {
       return;
     }
-    const size_t slot = active_slot();
+    const size_t slot = active_slot(view);
     const size_t root = static_cast<size_t>(state_->root_local_gpu);
     const size_t v = index_(view);
     const auto& src = state_->device_slots_[v][slot];
@@ -647,7 +709,7 @@ public:
       return;
     }
     const size_t root = static_cast<size_t>(state_->root_local_gpu);
-    const detail::Event& bcast_evt = state_->broadcast_done_[index_(view)][active_slot()];
+    const detail::Event& bcast_evt = state_->broadcast_done_[index_(view)][active_slot(view)];
     detail::gpu_error_t err = detail::gpu_event_record(bcast_evt.get(), stream[root].get());
     for (size_t g = 0; g < state_->gpu_count_ && err == detail::gpu_success; ++g) {
       if (g != root) {
@@ -671,14 +733,14 @@ public:
     if (table.data() == nullptr) {
       return nullptr;
     }
-    return table.data() + active_slot() * state_->gpu_count_;
+    return table.data() + active_slot(view) * state_->gpu_count_;
   }
 
-  /** Host mirror for @p view in @p slot (default: active slot). */
+  /** Host mirror for @p view in @p slot (default: active slot of @p view ). */
   [[nodiscard]] auto
   host_data(DataView view = DataView::Standard,
             size_t slot = static_cast<size_t>(-1)) const noexcept -> T* {
-    const size_t s = (slot == static_cast<size_t>(-1)) ? active_slot() : slot;
+    const size_t s = (slot == static_cast<size_t>(-1)) ? active_slot(view) : slot;
     return state_->host_slots_[index_(view)][s].data();
   }
 
@@ -686,7 +748,7 @@ public:
   [[nodiscard]] auto
   device_allocation(DataView view = DataView::Standard) const noexcept
       -> const detail::Allocation<T>& {
-    return state_->device_slots_[index_(view)][active_slot()];
+    return state_->device_slots_[index_(view)][active_slot(view)];
   }
 
   [[nodiscard]] auto
@@ -700,7 +762,7 @@ public:
   host_allocation(DataView view = DataView::Standard,
                   size_t slot = static_cast<size_t>(-1)) const noexcept
       -> const detail::Allocation<T>& {
-    const size_t s = (slot == static_cast<size_t>(-1)) ? active_slot() : slot;
+    const size_t s = (slot == static_cast<size_t>(-1)) ? active_slot(view) : slot;
     return state_->host_slots_[index_(view)][s];
   }
 
@@ -728,19 +790,20 @@ public:
   [[nodiscard]] auto
   wait_value(DataView view = DataView::Standard,
              size_t lag = 0U) const -> T {
-    if (state_->launch_cursor == 0U) {
+    const size_t v = index_(view);
+    const size_t launches = state_->view_cursor[v];
+    if (launches == 0U) {
       log::throw_with_log<std::runtime_error>(
-          "ReductionResult::wait_value: no reduction launch has started yet");
+          "ReductionResult::wait_value: no reduction launch of this view has started yet");
     }
-    if (lag >= state_->launch_cursor) {
+    if (lag >= launches) {
       log::throw_with_log<std::out_of_range>(
-          "ReductionResult::wait_value: lag {} >= completed launches {}", lag,
-          state_->launch_cursor);
+          "ReductionResult::wait_value: lag {} >= completed launches {}", lag, launches);
     }
-    const size_t launch_idx = state_->launch_cursor - 1U - lag;
+    const size_t launch_idx = launches - 1U - lag;
     const size_t slot = launch_idx % state_->slot_count;
-    state_->slot_done_[index_(view)][slot].synchronize();  // host wait on readback
-    state_->last_host_consumed_launch = launch_idx + 1U;
+    state_->slot_done_[v][slot].synchronize();  // host wait on readback
+    state_->last_host_consumed[v] = launch_idx + 1U;
     return *state_->host_slots_[index_(view)][slot].data();
   }
 
@@ -748,10 +811,11 @@ public:
   [[nodiscard]] auto
   ready(DataView view = DataView::Standard,
         size_t lag = 0U) const -> bool {
-    if (state_->launch_cursor == 0U || lag >= state_->launch_cursor) {
+    const size_t launches = state_->view_cursor[index_(view)];
+    if (launches == 0U || lag >= launches) {
       return false;
     }
-    const size_t launch_idx = state_->launch_cursor - 1U - lag;
+    const size_t launch_idx = launches - 1U - lag;
     const size_t slot = launch_idx % state_->slot_count;
     return state_->slot_done_[index_(view)][slot].query();
   }
@@ -823,11 +887,40 @@ public:
   auto
   begin_launch_slot(DataView view,
                     const Stream& stream) -> size_t {
-    const size_t slot = state_->launch_cursor % state_->slot_count;
-    if (state_->launch_cursor >= state_->slot_count) {
+    const size_t v = index_(view);
+    const size_t slot = state_->view_cursor[v] % state_->slot_count;
+    if (state_->view_cursor[v] >= state_->slot_count) {
       wait_slot_done_on_stream_(view, slot, stream);
     }
+    state_->view_cursor[v] += 1U;
     state_->launch_cursor += 1U;
+    state_->current_view = v;
+    state_->gpu_view_cursor[v].assign(state_->gpu_count_, state_->view_cursor[v]);
+    return slot;
+  }
+
+  /**
+   * @brief Per-GPU share of @ref begin_launch_slot for the graph-level executor: the root
+   *        GPU's thread advances the shared cursor (and waits the root stream on the slot's
+   *        prior readback); every other GPU's thread advances only its own cursor.
+   */
+  auto
+  begin_launch_slot_gpu(DataView view,
+                        const Stream& stream,
+                        size_t local_gpu) -> size_t {
+    const size_t v = index_(view);
+    if (static_cast<int>(local_gpu) != state_->root_local_gpu) {
+      state_->gpu_view_cursor[v][local_gpu] += 1U;
+      return active_slot_local(view, local_gpu);
+    }
+    const size_t slot = state_->view_cursor[v] % state_->slot_count;
+    if (state_->view_cursor[v] >= state_->slot_count) {
+      wait_slot_done_on_stream_(view, slot, stream);
+    }
+    state_->view_cursor[v] += 1U;
+    state_->launch_cursor += 1U;
+    state_->current_view = v;
+    state_->gpu_view_cursor[v][local_gpu] = state_->view_cursor[v];
     return slot;
   }
 
@@ -836,16 +929,17 @@ public:
                        size_t slot,
                        const Stream& stream) -> void {
 #ifndef NDEBUG
-    if (state_->launch_cursor > 0U && state_->slot_count > 1U) {
-      const size_t launch_idx = state_->launch_cursor - 1U;
+    const size_t v = index_(view);
+    if (state_->view_cursor[v] > 0U && state_->slot_count > 1U) {
+      const size_t launch_idx = state_->view_cursor[v] - 1U;
       const size_t min_consumed =
           launch_idx + 1U >= state_->slot_count ? launch_idx + 1U - state_->slot_count : 0U;
-      if (min_consumed > 0U && state_->last_host_consumed_launch < min_consumed) {
+      if (min_consumed > 0U && state_->last_host_consumed[v] < min_consumed) {
         log::throw_with_log<std::logic_error>(
             "ReductionResult: readback would overwrite pinned host slot {} before the host "
             "consumed launch {} (last consumed launch index {}); use wait_value with lag or "
             "increase ReductionResultOptions::slots",
-            slot, launch_idx, state_->last_host_consumed_launch);
+            slot, launch_idx, state_->last_host_consumed[v]);
       }
     }
 #else
@@ -910,6 +1004,31 @@ public:
   stage1_done_events(DataView view = DataView::Standard) const noexcept
       -> const std::vector<detail::Event>& {
     return state_->stage1_done_[index_(view)];
+  }
+
+  /** Replicated-combine inbox values on GPU @p local_gpu (see @c inbox_values_ ). */
+  [[nodiscard]] auto
+  inbox_values(DataView view,
+               size_t local_gpu) const noexcept -> T* {
+    return state_->inbox_values_[index_(view)][local_gpu].data();
+  }
+
+  /** Replicated-combine inbox epochs on GPU @p local_gpu (see @c inbox_values_ ). */
+  [[nodiscard]] auto
+  inbox_epochs(DataView view,
+               size_t local_gpu) const noexcept -> std::uint64_t* {
+    return state_->inbox_epochs_[index_(view)][local_gpu].data();
+  }
+
+  /**
+   * Advance and return GPU @p local_gpu 's replicated-combine launch count for @p view
+   * (the epoch it publishes). Every GPU takes part in every launch, so all GPUs return
+   * the same value for the same launch; only GPU @p local_gpu 's thread may call this.
+   */
+  auto
+  advance_inbox_epoch(DataView view,
+                      size_t local_gpu) noexcept -> std::uint64_t {
+    return ++state_->inbox_launches_[index_(view)][local_gpu];
   }
 
   /** Number of local GPUs this destination spans (== @c sys.gpu_group().size() ). */

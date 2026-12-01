@@ -339,6 +339,8 @@ struct Options {
   std::string scalars = "host";
   /** Device scalars only: drain and read the residual after every pair (no async readback). */
   bool sync_check = false;
+  /** Skeleton host issue model: node (default) | graph. */
+  std::string executor = "node";
 };
 
 // Build a clipp parser bound directly to @p opts. Mirrors the structure of the
@@ -407,7 +409,10 @@ build_cli(Options& opts) -> clipp::group {
           "ReductionResult scalars)",
       (option("--sync-check").set(opts.sync_check) %
        "With --scalars device: drain every pair and check the current residual (default: async "
-       "readback of the previous pair's residual; may run one extra pair after convergence)");
+       "readback of the previous pair's residual; may run one extra pair after convergence)"),
+      (option("--executor") & value("node|graph", opts.executor)) %
+          "Skeleton host issue model: node (default; one OpenMP fork per multi-GPU launch) | "
+          "graph (one OpenMP team per run, thread g issues GPU g's whole schedule)";
 
 }
 
@@ -1069,6 +1074,7 @@ write_cg_report(const Options& opts,
   }
   out << "    \"overlap\": \"" << json_escape(std::string(overlap)) << "\",\n";
   out << "    \"hp_halo\": " << (opts.hp_halo ? "true" : "false") << ",\n";
+  out << "    \"executor\": \"" << json_escape(opts.executor) << "\",\n";
   out << "    \"label\": \"" << json_escape(opts.label) << "\"\n";
   out << "  },\n";
   out << "  \"system\": {\n";
@@ -1206,8 +1212,15 @@ run_cg(Grid& grid,
   }
   const carbon::OverlapMode overlap_mode = *overlap_opt;
 
-  const carbon::Skeleton::Options iter_opts(
+  if (opts.executor != "node" && opts.executor != "graph") {
+    CARBON_LOG_ERROR("cg_poisson_unified: unknown --executor '{}' (expected node|graph)",
+                     opts.executor);
+    return EXIT_FAILURE;
+  }
+  carbon::Skeleton::Options iter_opts(
       overlap_mode, opts.hp_halo ? carbon::StreamPriority::High : carbon::StreamPriority::Normal);
+  iter_opts.executor = opts.executor == "graph" ? carbon::SkeletonExecutor::GraphLevel
+                                                : carbon::SkeletonExecutor::NodeLevel;
 
   if (device_scalars) {
     if ((opts.warmup % 2U) != 0U || ((opts.max_iter - opts.warmup) % 2U) != 0U) {

@@ -185,6 +185,7 @@ carbon_add_cuda_unit_test(reduce_sum)
 carbon_add_cuda_unit_test(reduce_scalar_ring)
 carbon_add_cuda_unit_test(skeleton_scalar_pattern)
 carbon_add_cuda_unit_test(skeleton_scalar_pattern_multi_gpu)
+carbon_add_cuda_unit_test(skeleton_graph_executor)
 carbon_add_cuda_unit_test(reduce_atomic)
 carbon_add_cuda_unit_test(reduce_fused_stencil)
 carbon_add_cuda_unit_test(reduce_scalar_read)
@@ -425,6 +426,7 @@ set(_carbon_multi_gpu_tests
   skeleton_initial_halo
   skeleton_cuda_graph_multi
   skeleton_scalar_pattern_multi_gpu
+  skeleton_graph_executor
   mgrid_halo
   render_density
   render_surfel

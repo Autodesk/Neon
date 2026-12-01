@@ -162,7 +162,23 @@ public:
   auto
   operator()(const Stream& stream) const -> void;
 
+  /**
+   * Issue only the entries that @c System::async_copy enqueues on @c stream[gpu] (source
+   * for peer @c Put and D2H, destination otherwise; host-to-host entries belong to GPU 0).
+   * The union over every @p gpu equals @ref operator() .
+   */
+  auto
+  issue_gpu(const Stream& stream,
+            size_t gpu) const -> void;
+
 private:
+  auto
+  issue_entry_(const Stream& stream,
+               size_t i) const -> void;
+
+  [[nodiscard]] auto
+  enqueue_gpu_(size_t i) const noexcept -> size_t;
+
   /**
    * Validate the six-way invariant (same cardinality across all vectors; sub-ranges fit; per-pair
    * byte sizes agree). Throws @c std::invalid_argument or @c std::out_of_range on failure with a
@@ -298,23 +314,66 @@ Transfer<Src,
          Dst>::operator()(const Stream& stream) const -> void {
   const size_t n = src_.size();
   for (size_t i = 0; i < n; ++i) {
-    const size_t bytes = src_counts_[i] * sizeof(Src);
-    if (bytes == 0U) {
-      continue;
-    }
-    const auto& sb = src_[i];
-    const auto& db = dst_[i];
-    // Build typed sub-range views starting at the per-pair element offset; the System wrapper
-    // converts both ends to byte views before dispatching to the byte primitive, which also
-    // picks the per-pair stream out of @p stream using the relative_gpu_id rule.
-    const auto src_view =
-        detail::Allocation<Src>::unmanaged(sb.location(), sb.data() + src_first_element_[i],
-                                           src_counts_[i], sb.gpu_id(), sb.relative_gpu_id());
-    const auto dst_view =
-        detail::Allocation<Dst>::unmanaged(db.location(), db.data() + dst_first_element_[i],
-                                           dst_counts_[i], db.gpu_id(), db.relative_gpu_id());
-    system_.async_copy(src_view, dst_view, bytes, stream, peer_mode_);
+    issue_entry_(stream, i);
   }
+}
+
+template <typename Src,
+          typename Dst>
+inline auto
+Transfer<Src,
+         Dst>::issue_gpu(const Stream& stream,
+                         size_t gpu) const -> void {
+  const size_t n = src_.size();
+  for (size_t i = 0; i < n; ++i) {
+    if (enqueue_gpu_(i) == gpu) {
+      issue_entry_(stream, i);
+    }
+  }
+}
+
+template <typename Src,
+          typename Dst>
+inline auto
+Transfer<Src,
+         Dst>::enqueue_gpu_(size_t i) const noexcept -> size_t {
+  const auto& sb = src_[i];
+  const auto& db = dst_[i];
+  const bool src_dev = sb.location() == detail::AllocationLocation::Cuda;
+  const bool dst_dev = db.location() == detail::AllocationLocation::Cuda;
+  int rel = 0;
+  if (src_dev && dst_dev && sb.gpu_id() != db.gpu_id() && peer_mode_ == PeerCopyMode::Put) {
+    rel = sb.relative_gpu_id();
+  } else if (dst_dev) {
+    rel = db.relative_gpu_id();
+  } else if (src_dev) {
+    rel = sb.relative_gpu_id();
+  }
+  return rel < 0 ? 0U : static_cast<size_t>(rel);
+}
+
+template <typename Src,
+          typename Dst>
+inline auto
+Transfer<Src,
+         Dst>::issue_entry_(const Stream& stream,
+                            size_t i) const -> void {
+  const size_t bytes = src_counts_[i] * sizeof(Src);
+  if (bytes == 0U) {
+    return;
+  }
+  const auto& sb = src_[i];
+  const auto& db = dst_[i];
+  // Build typed sub-range views starting at the per-pair element offset; the System wrapper
+  // converts both ends to byte views before dispatching to the byte primitive, which also
+  // picks the per-pair stream out of @p stream using the relative_gpu_id rule.
+  const auto src_view =
+      detail::Allocation<Src>::unmanaged(sb.location(), sb.data() + src_first_element_[i],
+                                         src_counts_[i], sb.gpu_id(), sb.relative_gpu_id());
+  const auto dst_view =
+      detail::Allocation<Dst>::unmanaged(db.location(), db.data() + dst_first_element_[i],
+                                         dst_counts_[i], db.gpu_id(), db.relative_gpu_id());
+  system_.async_copy(src_view, dst_view, bytes, stream, peer_mode_);
 }
 
 }  // namespace carbon

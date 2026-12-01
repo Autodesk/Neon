@@ -188,6 +188,24 @@ enum class SchedulerKind : unsigned char {
 };
 
 /**
+ * @brief How the eager path issues the compiled schedule on multi-GPU layouts.
+ *
+ * - @c NodeLevel: one host thread walks the schedule; each multi-GPU launch forks its own
+ *   short-lived OpenMP team (one fork/join per node).
+ * - @c GraphLevel: one OpenMP team per @ref Skeleton::run , thread @c g pinned to GPU
+ *   @c g , each thread walking the whole schedule for its own GPU (Neon's graph-level
+ *   OpenMP executor). Cross-GPU orderings inside a kernel (halo fences, reduce fan-in /
+ *   broadcast) synchronise through host-side per-step flags; kernels without a per-GPU
+ *   launch run on thread 0 between team barriers. Falls back to @c NodeLevel for
+ *   single-GPU, distributed, CUDA-graph or non-CUDA-like runs. Also selected by
+ *   @c CARBON_SKELETON_EXECUTOR=graph ( @c node forces @c NodeLevel ).
+ */
+enum class SkeletonExecutor : unsigned char {
+  NodeLevel = 0,
+  GraphLevel = 1,
+};
+
+/**
  * @brief Dependency-aware sequencer for a heterogeneous pipeline of @c Kernel s.
  *
  * Holds the kernels by value (each is a cheap @c shared_ptr handle), runs them
@@ -276,6 +294,8 @@ public:
     bool expand_kernel_graphs{true};
     /** Stream / issue-order algorithm; see @ref SchedulerKind . */
     SchedulerKind scheduler{SchedulerKind::Greedy};
+    /** Host issue model for multi-GPU eager runs; see @ref SkeletonExecutor . */
+    SkeletonExecutor executor{SkeletonExecutor::NodeLevel};
 
     constexpr Options() noexcept
         : overlap_mode(OverlapMode::None),
@@ -569,6 +589,8 @@ public:
     graph_disabled_ = false;
     captured_view_ = DataView::Standard;
     rank_consistency_checked_ = false;
+    graph_level_enabled_ = false;
+    step_per_gpu_.clear();
     compiled_ = false;
   }
 
@@ -658,6 +680,15 @@ public:
   [[nodiscard]] auto
   num_streams() const noexcept -> size_t {
     return streams_.size();
+  }
+
+  /**
+   * @brief Whether @ref run issues through the @ref SkeletonExecutor::GraphLevel executor
+   *        (requested and eligible after @ref compile ; CUDA-graph replay still wins).
+   */
+  [[nodiscard]] auto
+  graph_level_executor_active() const noexcept -> bool {
+    return graph_level_enabled_;
   }
 
   /**
@@ -1423,6 +1454,34 @@ private:
   /** Whether the compiled schedule is eligible for graph capture right now. */
   [[nodiscard]] auto
   graph_eligible_() const noexcept -> bool;
+
+  /**
+   * @brief Plan the @ref SkeletonExecutor::GraphLevel run after @ref compile : sets
+   *        @c graph_level_enabled_ and, per step, whether it issues per GPU or as a
+   *        team-barrier collective on thread 0.
+   */
+  auto
+  compile_graph_level_plan_() -> void;
+
+  /** Graph-level run (see @ref SkeletonExecutor::GraphLevel ). */
+  auto
+  run_graph_level_(DataView view) -> void;
+
+  /** GPU @p gpu 's share of one per-GPU step: its waits, @c launch_gpu , its record. */
+  auto
+  issue_step_gpu_(size_t step_idx,
+                  DataView view,
+                  size_t gpu,
+                  const detail::GpuRendezvous& rendezvous) -> void;
+
+  // Graph-level executor state (see compile_graph_level_plan_). step_per_gpu_[i] is 0 when
+  // schedule_[i] issues as a collective on thread 0, 1 when it issues per GPU and 2 when it
+  // issues per GPU with a host fan-in. graph_level_flags_ holds one cache-line slot per
+  // (step, phase, gpu), storing the run epoch at which that GPU reached that phase.
+  bool graph_level_enabled_{false};
+  std::vector<unsigned char> step_per_gpu_{};
+  std::vector<std::uint64_t> graph_level_flags_{};
+  std::uint64_t graph_level_epoch_{0U};
 };
 
 }  // namespace carbon

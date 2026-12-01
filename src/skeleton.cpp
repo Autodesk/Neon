@@ -23,6 +23,7 @@
 
 #include <carbon/access_token.h>
 #include <carbon/data_view.h>
+#include <carbon/detail/per_gpu_buffer.h>
 #include <carbon/detail/scalar_readback_factory.h>
 #include <carbon/distributed.h>
 #include <carbon/kernel.h>
@@ -30,13 +31,17 @@
 #include <carbon/skeleton.h>
 #include <carbon/system.h>
 
+#include <omp.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -46,6 +51,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -261,6 +267,95 @@ scheduler_kind_from_env() -> std::optional<carbon::SchedulerKind> {
 effective_scheduler(const carbon::Skeleton::Options& opts) -> carbon::SchedulerKind {
   return scheduler_kind_from_env().value_or(opts.scheduler);
 }
+
+// Optional override: CARBON_SKELETON_EXECUTOR=node|graph
+[[nodiscard]] auto
+executor_from_env() -> std::optional<carbon::SkeletonExecutor> {
+  const char* raw = std::getenv("CARBON_SKELETON_EXECUTOR");
+  if (raw == nullptr) {
+    return std::nullopt;
+  }
+  std::string value(raw);
+  for (char& c : value) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (value == "node" || value == "node-level" || value == "0") {
+    return carbon::SkeletonExecutor::NodeLevel;
+  }
+  if (value == "graph" || value == "graph-level" || value == "1") {
+    return carbon::SkeletonExecutor::GraphLevel;
+  }
+  if (!value.empty()) {
+    CARBON_LOG_WARN("Skeleton: unrecognised CARBON_SKELETON_EXECUTOR value \"{}\"; ignoring it",
+                    raw);
+  }
+  return std::nullopt;
+}
+
+// One flag per cache line so GPU threads spinning on different flags do not false-share.
+constexpr size_t kGraphLevelFlagStride = 64U / sizeof(std::uint64_t);
+
+// Skeleton::step_per_gpu_ values.
+constexpr unsigned char kStepCollective = 0U;
+constexpr unsigned char kStepPerGpu = 1U;
+constexpr unsigned char kStepPerGpuFanIn = 2U;
+
+/**
+ * Per-step rendezvous of the graph-level executor. Flag (phase, gpu) holds the run epoch
+ * at which that GPU's thread last reached that phase of this step, so flags never need
+ * resetting between runs.
+ */
+class StepRendezvous final : public carbon::detail::GpuRendezvous {
+public:
+  StepRendezvous(std::uint64_t* flags,
+                 size_t gpus,
+                 std::uint64_t epoch,
+                 const std::atomic<bool>& abort,
+                 bool host_fan_in) noexcept
+      : flags_(flags),
+        gpus_(gpus),
+        epoch_(epoch),
+        abort_(&abort),
+        host_fan_in_(host_fan_in) {}
+
+  [[nodiscard]] auto
+  host_fan_in() const noexcept -> bool override {
+    return host_fan_in_;
+  }
+
+  auto
+  arrive(size_t phase,
+         size_t gpu) const noexcept -> void override {
+    std::atomic_ref<std::uint64_t>(slot_(phase, gpu)).store(epoch_, std::memory_order_release);
+  }
+
+  auto
+  wait(size_t phase,
+       size_t gpu) const -> void override {
+    const std::atomic_ref<std::uint64_t> flag(slot_(phase, gpu));
+    for (size_t spin = 0U; flag.load(std::memory_order_acquire) < epoch_; ++spin) {
+      if (abort_->load(std::memory_order_acquire)) {
+        throw std::runtime_error("Skeleton graph-level executor: aborted by another GPU thread");
+      }
+      if (spin > 1024U) {
+        std::this_thread::yield();
+      }
+    }
+  }
+
+private:
+  [[nodiscard]] auto
+  slot_(size_t phase,
+        size_t gpu) const noexcept -> std::uint64_t& {
+    return flags_[(phase * gpus_ + gpu) * kGraphLevelFlagStride];
+  }
+
+  std::uint64_t* flags_;
+  size_t gpus_;
+  std::uint64_t epoch_;
+  const std::atomic<bool>* abort_;
+  bool host_fan_in_;
+};
 
 [[nodiscard]] auto
 scheduler_kind_label(carbon::SchedulerKind kind) -> std::string_view {
@@ -609,6 +704,7 @@ Skeleton::compile() -> void {
     }
   }
 
+  compile_graph_level_plan_();
   compiled_ = true;
 
   // A recompile rebuilds the schedule (and its streams / events / captured
@@ -1477,8 +1573,205 @@ Skeleton::run(DataView view) -> void {
     run_graph_(view);
     return;
   }
+  if (graph_level_enabled_) {
+    run_graph_level_(view);
+    return;
+  }
 
   run_eager_(view);
+}
+
+auto
+Skeleton::compile_graph_level_plan_() -> void {
+  graph_level_enabled_ = false;
+  step_per_gpu_.assign(schedule_.size(), 0U);
+  if (executor_from_env().value_or(options_.executor) != SkeletonExecutor::GraphLevel) {
+    return;
+  }
+#if CARBON_BACKEND_IS_CUDALIKE
+  const size_t gpus = sys_.gpu_group().size();
+  if (gpus <= 1U || sys_.distributed() != nullptr || schedule_.empty() || streams_.empty()) {
+    return;
+  }
+  for (const Stream& s : streams_) {
+    if (s.size() != gpus) {
+      return;
+    }
+  }
+  // A halo's fence / drain events are reused by every exchange of the same field. Thread h
+  // may record them for the next exchange before thread g has waited on the previous one
+  // (the wait then binds to the newer record), unless a step that synchronises every GPU
+  // thread sits in between: a collective, or a Full / Partial reduce issued with a host
+  // fan-in (kStepPerGpuFanIn). Otherwise the later exchange runs as a collective. Reduces
+  // fan in only when such a later exchange relies on them; runs are separated by the
+  // OpenMP join, so exchanges in different runs never do.
+  constexpr size_t kNone = static_cast<size_t>(-1);
+  std::unordered_map<std::uint64_t, size_t> last_halo_step;
+  size_t last_sync_step = kNone;
+  size_t per_gpu = 0U;
+  for (size_t i = 0; i < schedule_.size(); ++i) {
+    const Step& step = schedule_[i];
+    const auto& impl = effective_kernels_[step.kernel_idx].impl();
+    bool capable = impl->per_gpu_capable(step.reduce_launch_mode);
+    const KernelKind kind = impl->kind();
+    if (capable && kind == KernelKind::Halo) {
+      const auto& toks = impl->tokens();
+      const std::uint64_t key = toks.empty() ? 0U : toks.front().field_uid;
+      const auto it = last_halo_step.find(key);
+      if (it != last_halo_step.end()) {
+        if (last_sync_step == kNone || last_sync_step < it->second) {
+          capable = false;
+        } else if (step_per_gpu_[last_sync_step] == kStepPerGpu) {
+          step_per_gpu_[last_sync_step] = kStepPerGpuFanIn;
+        }
+      }
+      last_halo_step[key] = i;
+    }
+    step_per_gpu_[i] = capable ? kStepPerGpu : kStepCollective;
+    per_gpu += capable ? 1U : 0U;
+    if (!capable || (kind == KernelKind::Reduction &&
+                     step.reduce_launch_mode != reduce::ReduceLaunchMode::Merge)) {
+      last_sync_step = i;
+    }
+  }
+  graph_level_flags_.assign(
+      schedule_.size() * detail::GpuRendezvous::kPhases * gpus * kGraphLevelFlagStride, 0U);
+  graph_level_enabled_ = true;
+  const auto fan_in =
+      static_cast<size_t>(std::count(step_per_gpu_.begin(), step_per_gpu_.end(), kStepPerGpuFanIn));
+  CARBON_LOG_INFO(
+      "Skeleton::compile: graph-level executor over {} GPUs: {} per-GPU steps ({} "
+      "with host fan-in), {} collective steps",
+      gpus, per_gpu, fan_in, schedule_.size() - per_gpu);
+#endif
+}
+
+auto
+Skeleton::issue_step_gpu_(size_t step_idx,
+                          DataView view,
+                          size_t gpu,
+                          const detail::GpuRendezvous& rendezvous) -> void {
+  const Step& step = schedule_[step_idx];
+  const Stream& s = streams_[step.stream_idx];
+  for (size_t evt_idx : step.wait_events) {
+    s.wait_one(gpu, events_[evt_idx], gpu);
+  }
+  const DataView effective_view = (step.view == DataView::Standard) ? view : step.view;
+  effective_kernels_[step.kernel_idx].impl()->launch_gpu(s, effective_view, step.reduce_launch_mode,
+                                                         gpu, rendezvous);
+  if (step.record_event_idx != kNoEvent_) {
+    s.record_one(events_[step.record_event_idx], gpu);
+  }
+}
+
+auto
+Skeleton::run_graph_level_(DataView view) -> void {
+#if CARBON_BACKEND_IS_CUDALIKE
+  const size_t gpus = streams_[0].size();
+  const std::uint64_t epoch = ++graph_level_epoch_;
+  const auto& devices = sys_.gpu_group().devices();
+  std::atomic<bool> abort{false};
+  // The first failing thread's exception is the root cause; the others typically fail
+  // with "aborted" while waiting on it.
+  std::atomic<int> first_failure{-1};
+  detail::PerGpuBuffer<std::exception_ptr> errors(gpus);
+  bool team_ok = true;
+  const size_t step_flags = detail::GpuRendezvous::kPhases * gpus * kGraphLevelFlagStride;
+
+#pragma omp parallel num_threads(static_cast<int>(gpus))
+  {
+    const auto g = static_cast<size_t>(omp_get_thread_num());
+    if (static_cast<size_t>(omp_get_num_threads()) != gpus) {
+      // Nested or capped team: nothing was issued yet, so thread 0 reports and the
+      // caller falls back to the node-level path.
+      if (g == 0U) {
+        team_ok = false;
+      }
+    } else {
+      const auto fail = [&]() {
+        errors[g] = std::current_exception();
+        int expected = -1;
+        (void)first_failure.compare_exchange_strong(expected, static_cast<int>(g));
+        abort.store(true, std::memory_order_release);
+      };
+      const auto pin = [&]() {
+        const detail::gpu_error_t err = detail::gpu_set_device(devices[g].device_id());
+        if (err != detail::gpu_success) {
+          log::throw_with_log<std::runtime_error>(
+              "Skeleton graph-level executor: gpu_set_device({}) failed: {}",
+              devices[g].device_id(), detail::gpu_error_string(err));
+        }
+      };
+      try {
+        pin();
+        // Per-GPU share of run_eager_'s anchor fork.
+        if (streams_.size() > 1U && anchor_start_event_ != kNoEvent_) {
+          streams_[0].record_one(events_[anchor_start_event_], g);
+          for (size_t s = 1U; s < streams_.size(); ++s) {
+            if (s != copy_stream_idx_) {
+              streams_[s].wait_one(g, events_[anchor_start_event_], g);
+            }
+          }
+        }
+      } catch (...) {
+        fail();
+      }
+      for (size_t i = 0; i < schedule_.size(); ++i) {
+        if (step_per_gpu_[i] != kStepCollective) {
+          if (!abort.load(std::memory_order_acquire)) {
+            try {
+              const StepRendezvous rendezvous(graph_level_flags_.data() + i * step_flags, gpus,
+                                              epoch, abort, step_per_gpu_[i] == kStepPerGpuFanIn);
+              issue_step_gpu_(i, view, g, rendezvous);
+            } catch (...) {
+              fail();
+            }
+          }
+          continue;
+        }
+        // Collective: every GPU's prior records are on the host before thread 0 issues the
+        // whole step, and no thread issues past it before thread 0 is done. Back-to-back
+        // collectives share the barrier in between.
+        if (i == 0U || step_per_gpu_[i - 1U] != kStepCollective) {
+#pragma omp barrier
+        }
+        if (g == 0U && !abort.load(std::memory_order_acquire)) {
+          try {
+            issue_step_(schedule_[i], view);
+            pin();
+          } catch (...) {
+            fail();
+          }
+        }
+#pragma omp barrier
+      }
+      if (!abort.load(std::memory_order_acquire)) {
+        try {
+          // Per-GPU share of run_eager_'s anchor join.
+          for (size_t s = 1U; s < streams_.size(); ++s) {
+            if (s != copy_stream_idx_ && anchor_join_events_[s] != kNoEvent_) {
+              streams_[s].record_one(events_[anchor_join_events_[s]], g);
+              streams_[0].wait_one(g, events_[anchor_join_events_[s]], g);
+            }
+          }
+        } catch (...) {
+          fail();
+        }
+      }
+    }
+  }
+
+  if (!team_ok) {
+    run_eager_(view);
+    return;
+  }
+  const int failed = first_failure.load();
+  if (failed >= 0) {
+    std::rethrow_exception(errors[static_cast<size_t>(failed)]);
+  }
+#else
+  run_eager_(view);
+#endif
 }
 
 auto

@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -274,6 +275,141 @@ launch_broadcast_scalar(int device_id,
         "launch_broadcast_scalar: launch failed on device {}: {} (cudaError {})", device_id,
         gpu_error_string(err), static_cast<int>(err));
   }
+}
+
+/** Largest local GPU count the replicated combine supports (inbox pointers go by value). */
+inline constexpr int kMaxInboxGpus = 16;
+
+/** Every GPU's inbox (values + epochs), passed to @ref publish_combine_kernel by value. */
+template <typename T>
+struct InboxSet {
+  T* values[kMaxInboxGpus];
+  unsigned long long* epochs[kMaxInboxGpus];
+};
+
+/**
+ * @brief Replicated combine of one reduce launch on GPU @p self , one thread.
+ *
+ * Publishes @c *partial into entry @c (epoch & 1) * n + self of every GPU's inbox (peer
+ * stores), fences, then stores @p epoch into the matching epoch entries. It then spins
+ * until its own inbox holds @p epoch for every source and folds the values left to right
+ * through @p op from @p init — the same order as the root combine, so every replica is
+ * bit-identical to it. A non-null @p host_out (pinned, device-accessible via UVA) also
+ * receives the result, replacing a separate D2H copy on the stream.
+ *
+ * The epoch-parity double buffer is reuse-safe without host or event ordering: GPU @c h
+ * overwrites parity @c p at launch @c e+2 only after its own combine of @c e+1 , which
+ * waited for every GPU's publish of @c e+1 , each issued after that GPU's combine of
+ * @c e on the same stream.
+ */
+template <typename T,
+          typename Op>
+__global__ void
+publish_combine_kernel(const T* partial,
+                       InboxSet<T> inboxes,
+                       int n,
+                       int self,
+                       unsigned long long epoch,
+                       T* out,
+                       T* host_out,
+                       Op op,
+                       T init) {
+  if (blockIdx.x != 0U || threadIdx.x != 0U) {
+    return;
+  }
+  const int base = static_cast<int>(epoch & 1ULL) * n;
+  const T v = *partial;
+  for (int d = 0; d < n; ++d) {
+    inboxes.values[d][base + self] = v;
+  }
+  __threadfence_system();
+  for (int d = 0; d < n; ++d) {
+    *reinterpret_cast<volatile unsigned long long*>(&inboxes.epochs[d][base + self]) = epoch;
+  }
+  const volatile unsigned long long* own_epochs = inboxes.epochs[self] + base;
+  const T* own_values = inboxes.values[self] + base;
+  for (int s = 0; s < n; ++s) {
+    while (own_epochs[s] < epoch) {
+    }
+  }
+  __threadfence();
+  T acc = init;
+  for (int s = 0; s < n; ++s) {
+    if constexpr (std::is_arithmetic_v<T>) {
+      acc = op(acc, *reinterpret_cast<const volatile T*>(own_values + s));
+    } else {
+      acc = op(acc, own_values[s]);
+    }
+  }
+  *out = acc;
+  if (host_out != nullptr) {
+    *host_out = acc;
+  }
+}
+
+/** @brief Host launcher for @ref publish_combine_kernel ; returns the launch status. */
+template <typename T,
+          typename Op>
+inline auto
+launch_publish_combine(int device_id,
+                       gpu_stream_t stream,
+                       const T* partial,
+                       const InboxSet<T>& inboxes,
+                       int n,
+                       int self,
+                       std::uint64_t epoch,
+                       T* out,
+                       T* host_out,
+                       Op op) -> gpu_error_t {
+  gpu_error_t err = gpu_set_device(device_id);
+  if (err == gpu_success) {
+    publish_combine_kernel<T, Op><<<1, 1, 0, stream>>>(partial, inboxes, n, self,
+                                                       static_cast<unsigned long long>(epoch), out,
+                                                       host_out, op, op.identity());
+    err = gpu_get_last_error();
+  }
+  return err;
+}
+
+/**
+ * @brief @c *out = op(op(init, *a), *b) , one thread (TwoWay merge on one GPU); also into
+ *        a non-null pinned @p host_out .
+ */
+template <typename T,
+          typename Op>
+__global__ void
+merge_pair_kernel(const T* a,
+                  const T* b,
+                  T* out,
+                  T* host_out,
+                  Op op,
+                  T init) {
+  if (blockIdx.x == 0U && threadIdx.x == 0U) {
+    const T v = op(op(init, *a), *b);
+    *out = v;
+    if (host_out != nullptr) {
+      *host_out = v;
+    }
+  }
+}
+
+/** @brief Host launcher for @ref merge_pair_kernel ; returns the launch status. */
+template <typename T,
+          typename Op>
+inline auto
+launch_merge_pair(int device_id,
+                  gpu_stream_t stream,
+                  const T* a,
+                  const T* b,
+                  T* out,
+                  T* host_out,
+                  Op op) -> gpu_error_t {
+  gpu_error_t err = gpu_set_device(device_id);
+  if (err == gpu_success) {
+    merge_pair_kernel<T, Op><<<1, 1, 0, stream>>>(a, b, out, host_out, op, op.identity());
+    err = gpu_get_last_error();
+  }
+  return err;
 }
 
 #endif  // CARBON_CUDALIKE_DEVICE_TU
