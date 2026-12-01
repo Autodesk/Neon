@@ -1,0 +1,16 @@
+  1  stream 0  record  E3 (anchor start)
+  2  stream 1  wait  E3 (anchor start)
+  3  stream 1  launch  p:=r+beta*p [compute/boundary]
+  4  stream 1  record  E0 (p:=r+beta*p [compute/boundary])
+  5  stream 0  launch  p:=r+beta*p [compute/internal]
+  6  stream 0  record  E1 (p:=r+beta*p [compute/internal])
+  7  stream 0  wait  E0 (p:=r+beta*p [compute/boundary])
+  8  stream 0  launch  s:=Ap [compute/internal]
+  9  stream 0  launch  pAp:=<p,s> [reduction/internal]
+ 10  stream 1  launch  auto_halo_p [halo/standard]
+ 11  stream 1  wait  E1 (p:=r+beta*p [compute/internal])
+ 12  stream 1  launch  s:=Ap [compute/boundary]
+ 13  stream 1  launch  pAp:=<p,s> [reduction/boundary]
+ 14  stream 1  record  E2 (pAp:=<p,s> [reduction/boundary])
+ 15  stream 0  wait  E2 (pAp:=<p,s> [reduction/boundary])
+ 16  stream 0  launch  pAp:=<p,s> [reduction/standard]

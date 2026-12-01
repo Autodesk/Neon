@@ -31,6 +31,7 @@ device_count() noexcept -> int;
 #include <carbon/devices.h>
 #include <carbon/floating3d.h>
 #include <carbon/halo.h>
+#include <carbon/peer_copy_mode.h>
 #include <carbon/halo_distributed.h>
 #include <carbon/integer3d.h>
 #include <carbon/kernel.h>

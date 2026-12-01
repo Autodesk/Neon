@@ -523,6 +523,9 @@ public:
     }
     if (!defer_host_copy) {
       reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, view);
+      if (gpu_count > 1U) {
+        dst.broadcast_to_local_gpus(view, stream);
+      }
       if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
         const size_t slot = dst.active_slot();
         grid_.system().async_copy(dst.device_allocation(view, slot),
@@ -530,6 +533,10 @@ public:
         dst.record_readback_done(view, slot, stream);
         dst.mark_fresh(view);
       }
+    } else if (gpu_count > 1U) {
+      // Deferred host copy: still broadcast so device-scalar consumers on every GPU see
+      // the merged value before the next kernel in the Skeleton.
+      dst.broadcast_to_local_gpus(view, stream);
     }
 #elif CARBON_BACKEND_IS_SYCL
     const bool block_atomic = reduce_options_.finalize == reduce::ReduceFinalize::BlockAtomic;
@@ -564,6 +571,9 @@ public:
     }
     if (!defer_host_copy) {
       reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, view);
+      if (gpu_count > 1U) {
+        dst.broadcast_to_local_gpus(view, stream);
+      }
       if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
         const size_t slot = dst.active_slot();
         grid_.system().async_copy(dst.device_allocation(view, slot),
@@ -571,6 +581,8 @@ public:
         dst.record_readback_done(view, slot, stream);
         dst.mark_fresh(view);
       }
+    } else if (gpu_count > 1U) {
+      dst.broadcast_to_local_gpus(view, stream);
     }
 #else
     static_assert(reduce_kernel_launch_requires_cudacc_<LoadingFn>,
@@ -616,6 +628,11 @@ public:
     }
     dense::launch_combine_partials<T, Op>(root_gpu.device_id(), cuda_stream, staging, out, 2, op_);
     reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, DataView::Standard);
+    // Same as Full reduce: non-root GPUs need the merged Standard scalar before any
+    // device-side read_scalar consumer (UpdateP / UpdateXandR under TwoWay OCC).
+    if (dst.gpu_count() > 1U) {
+      dst.broadcast_to_local_gpus(DataView::Standard, stream);
+    }
     if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
       const size_t slot = dst.active_slot();
       grid_.system().async_copy(dst.device_allocation(DataView::Standard, slot),
@@ -653,6 +670,9 @@ public:
     }
 
     reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, DataView::Standard);
+    if (dst.gpu_count() > 1U) {
+      dst.broadcast_to_local_gpus(DataView::Standard, stream);
+    }
     if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
       const size_t slot = dst.active_slot();
       grid_.system().async_copy(dst.device_allocation(DataView::Standard, slot),

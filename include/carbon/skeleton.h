@@ -74,11 +74,11 @@
  * - Cross-rank coordination — @c Halo and @c DistTransfer already handle
  *   that inside the kernel; the skeleton just sequences halo nodes alongside
  *   compute.
- * - Critical-path-aware list scheduling (today the algorithm is greedy, so
- *   a deeper pipeline with branchier dependencies might pick a sub-optimal
- *   stream assignment; the anchor fork-join is also coarser than strictly
- *   necessary — it serialises whole iterations rather than only the stream
- *   pairs that actually conflict across the run boundary).
+ * - Critical-path-aware list scheduling beyond @ref SchedulerKind::NeonBfs (the
+ *   default remains greedy; NeonBfs is the paper's two-pass level schedule). The
+ *   anchor fork-join is also coarser than strictly necessary — it serialises
+ *   whole iterations rather than only the stream pairs that actually conflict
+ *   across the run boundary.
  *
  * Example (parallel-sibling pipeline):
  * @code
@@ -173,6 +173,21 @@ enum class OverlapMode : unsigned char {
 };
 
 /**
+ * @brief How @ref Skeleton::compile maps the step graph onto streams and host launch order.
+ *
+ * - @c Greedy (default): one Kahn pass over data + hint edges; that order drives both the
+ *   greedy stream picker and the host issue sequence.
+ * - @c NeonBfs: Neon's two-BFS plan — stream mapping from levels over **data** edges only
+ *   (widest level sets the stream budget), then host issue order from a second BFS over
+ *   **data + hint** edges. Opt in via @ref Skeleton::Options::scheduler or
+ *   @c CARBON_SKELETON_SCHEDULER=bfs .
+ */
+enum class SchedulerKind : unsigned char {
+  Greedy = 0,
+  NeonBfs = 1,
+};
+
+/**
  * @brief Dependency-aware sequencer for a heterogeneous pipeline of @c Kernel s.
  *
  * Holds the kernels by value (each is a cheap @c shared_ptr handle), runs them
@@ -201,14 +216,17 @@ public:
    *   insert" (default) to "throw at @c compile time". Useful for users who
    *   want to enforce that every halo is explicit at the call site (Neon's
    *   default before Containers gained automatic halo derivation).
-   * - @ref max_streams caps the greedy stream-assignment pass at the given
-   *   stream count (0 = no cap, the default). Useful on resource-
-   *   constrained boxes where allocating one CUDA stream per parallel-
-   *   sibling pair is wasteful; the OCC rewrite will still allocate halo
-   *   streams beyond the cap because they're load-bearing (the rewrite
-   *   needs a dedicated halo stream to overlap with), and any cap below
-   *   the rewrite's needs simply does nothing for those streams. Stream
-   *   reuse across @ref reset cycles is independent of this knob.
+   * - @ref max_streams caps the stream-assignment pass at the given stream
+   *   count (0 = no cap, the default). Useful on resource-constrained boxes
+   *   where allocating one CUDA stream per parallel-sibling pair is wasteful;
+   *   the OCC rewrite will still allocate halo streams beyond the cap because
+   *   they're load-bearing (the rewrite needs a dedicated halo stream to
+   *   overlap with), and any cap below the rewrite's needs simply does nothing
+   *   for those streams. Stream reuse across @ref reset cycles is independent
+   *   of this knob.
+   * - @ref scheduler selects @ref SchedulerKind::Greedy (default) or
+   *   @ref SchedulerKind::NeonBfs . Also forced to NeonBfs by
+   *   @c CARBON_SKELETON_SCHEDULER=bfs .
    * - @ref log_dot_on_compile dumps @ref export_dot through
    *   @c CARBON_LOG_INFO right after every successful @ref compile . Cheap
    *   debug aid for "did the schedule come out as I expected" checks
@@ -256,6 +274,8 @@ public:
      * off by the environment variable @c CARBON_EXPAND_KERNEL_GRAPHS=0 .
      */
     bool expand_kernel_graphs{true};
+    /** Stream / issue-order algorithm; see @ref SchedulerKind . */
+    SchedulerKind scheduler{SchedulerKind::Greedy};
 
     constexpr Options() noexcept
         : overlap_mode(OverlapMode::None),
@@ -263,7 +283,10 @@ public:
           max_streams(0U),
           log_dot_on_compile(false),
           use_cuda_graph(false),
-          halo_stream_priority(StreamPriority::Normal) {}
+          halo_stream_priority(StreamPriority::Normal),
+          ignore_region_masks(false),
+          expand_kernel_graphs(true),
+          scheduler(SchedulerKind::Greedy) {}
     constexpr Options(OverlapMode mode,
                       bool strict = false,
                       size_t max_streams_cap = 0U,
@@ -275,7 +298,10 @@ public:
           max_streams(max_streams_cap),
           log_dot_on_compile(dot_on_compile),
           use_cuda_graph(cuda_graph),
-          halo_stream_priority(halo_priority) {}
+          halo_stream_priority(halo_priority),
+          ignore_region_masks(false),
+          expand_kernel_graphs(true),
+          scheduler(SchedulerKind::Greedy) {}
     constexpr Options(OverlapMode mode,
                       StreamPriority halo_priority) noexcept
         : overlap_mode(mode),
@@ -283,7 +309,10 @@ public:
           max_streams(0U),
           log_dot_on_compile(false),
           use_cuda_graph(false),
-          halo_stream_priority(halo_priority) {}
+          halo_stream_priority(halo_priority),
+          ignore_region_masks(false),
+          expand_kernel_graphs(true),
+          scheduler(SchedulerKind::Greedy) {}
   };
 
   /**

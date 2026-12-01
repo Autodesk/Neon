@@ -32,11 +32,12 @@
 namespace carbon::detail::reduce_stages {
 
 /**
- * Stage 2 (intra-process combine, multi-GPU only): peer-copy each
- * @c dst.gpu_partial(view, g) into @c dst.stage2_staging(view)[g] on the
- * rank-local root GPU, fence the root stream behind every non-root stream,
- * then fold the staging buffer into @c dst.device_data(view) via @p op on the
- * root GPU.
+ * Stage 2 (intra-process combine, multi-GPU only): fence the root stream behind
+ * every non-root stream, then fold each @c dst.gpu_partial(view, g) into
+ * @c dst.device_data(view) via @p op on the root GPU.
+ *
+ * CUDA: one-kernel peer-pointer fold (UVA loads of each partial; no N serial
+ * 8-byte peer copies). SYCL: legacy peer-copy into @c stage2_staging then fold.
  *
  * Caller must have already written every @c dst.gpu_partial(view, g) (stage 1 +
  * the per-GPU final cub::DeviceReduce::Reduce / sycl::reduction).
@@ -60,9 +61,17 @@ run_stage2_combine(const ::carbon::System& sys,
   // @c dst.gpu_partial(view, g) .
   ::carbon::detail::dense::sync_root_after_nonroot(sys, stream, static_cast<size_t>(root));
 
-  // Peer-copy each per-GPU partial into stage2_staging(view)[g] on the root GPU.
-  // System::async_copy picks the destination's stream slot — i.e. the root
-  // GPU's stream — exactly where the combine kernel runs next.
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+  // Peer-pointer combine: root kernel reads *ptrs[g] via UVA (GpuGroup enables peer
+  // access). Pointer table was uploaded once in ReductionResult's ctor.
+  const ::carbon::detail::Gpu& root_gpu = sys.gpu_group().devices()[static_cast<size_t>(root)];
+  const auto& ptr_table = dst.stage2_partial_ptrs(view);
+  ::carbon::detail::dense::launch_combine_partials_peer<T, Op>(
+      root_gpu.device_id(), stream[static_cast<size_t>(root)].get(),
+      reinterpret_cast<const T* const*>(ptr_table.data()), dst.device_data(view),
+      static_cast<int>(gpu_count), op);
+#elif CARBON_BACKEND_IS_SYCL
+  // SYCL: peer-copy into staging then fold (no peer-load kernel yet).
   const ::carbon::detail::Allocation<T>& staging = dst.stage2_staging(view);
   for (size_t g = 0; g < gpu_count; ++g) {
     ::carbon::detail::Allocation<T> staging_slot = ::carbon::detail::Allocation<T>::unmanaged(
@@ -70,16 +79,6 @@ run_stage2_combine(const ::carbon::System& sys,
         staging.gpu_id(), staging.relative_gpu_id());
     sys.async_copy(dst.gpu_partial(view, g), staging_slot, sizeof(T), stream);
   }
-
-  // Combine on the root GPU. CUDA's <<<>>> launch dispatches to the current
-  // device, so the launcher needs the root GPU's device id and sets it
-  // before the launch.
-#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
-  const ::carbon::detail::Gpu& root_gpu = sys.gpu_group().devices()[static_cast<size_t>(root)];
-  ::carbon::detail::dense::launch_combine_partials<T, Op>(
-      root_gpu.device_id(), stream[static_cast<size_t>(root)].get(), staging.data(),
-      dst.device_data(view), static_cast<int>(gpu_count), op);
-#elif CARBON_BACKEND_IS_SYCL
   ::carbon::detail::dense::launch_combine_partials<T, Op>(stream[static_cast<size_t>(root)].queue(),
                                                           staging.data(), dst.device_data(view),
                                                           static_cast<int>(gpu_count), op);

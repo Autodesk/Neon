@@ -6858,3 +6858,29 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
   failed fixed-iteration runs). `benchmarks/cg/scripts/` holds the CG sweep with the same
   experiment (`cg-sweep.yml`, `cg_sweep_config.py` on top of the LBM parser, `cg-sweep-run.sh`,
   `plot_cg_scaling.py` with `vs_gpus` in MDOF/s per GPU and `direct_speedup`).
+- **2026-11 — Device-scalar reads and CG implementation experiments.**
+  `KernelLoader::read_scalar(ReductionResult)` records a `ScalarDevice` Read
+  token and returns a `ScalarView` pointing at the active root-GPU slot, so a
+  compute or reduce kernel can consume a reduction result without a host sync
+  (one GPU per process / rank; throws otherwise). Tested by
+  `test_reduce_scalar_read` (map and OCC-split stencil reduce → scale-by-scalar,
+  edge check, multi-GPU throw). New benchmark `benchmarks/cg_experiments/` with
+  `--impl single|single_fused|chronopoulos|pipelined`. `single` /
+  `single_fused`: one Skeleton, device alpha/beta, rr ping-pong and two
+  unrolled iterations (`single_fused` merges matvec/`<p,Ap>` and axpy/`<r,r>`).
+  `chronopoulos`: Chronopoulos–Gear CG (one combined `(γ,δ)` sync per iter).
+  `pipelined`: Ghysels–Vanroose pipelined CG as one device-scalar Skeleton
+  (unrolled pair): `γ`, `δ`, `q:=Aw`, then a single fused `pipe_step` kernel;
+  dots are independent of `q:=Aw` so OCC can overlap them. `--precision
+  double|single` selects FP64/FP32 (default double). Dense-only for now.
+  At N=512 Dense / 8 A100 FP64, `single_fused` is ~+13 % MDOF/s vs `single`.
+- **2026-11 — Neon two-BFS scheduler and Two-way OCC launch hints.**
+  TwoWayExtended OCC now adds Internal→halo **scheduling hints** for map-forward
+  and reduce-forward halves (Neon paper Fig. 4d), so those Internal launches
+  precede the halo on the host and can overlap the exchange. New
+  `SchedulerKind::{Greedy,NeonBfs}` on `Skeleton::Options` (env override
+  `CARBON_SKELETON_SCHEDULER=bfs`): NeonBfs maps streams from BFS levels over
+  **data** edges only (widest level sets the Normal-stream budget) and issues
+  tasks from a second BFS over **data + hint** edges. Default remains Greedy.
+  Covered by `test_skeleton` (Internal-before-halo issue order; NeonBfs parity
+  vs `OverlapMode::None` for Standard / Extended / TwoWayExtended).

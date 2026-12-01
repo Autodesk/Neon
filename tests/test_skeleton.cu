@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1133,6 +1134,140 @@ run_auto_halo_subtest(carbon::System& sys,
     }
     if (!compare_fields(dense, out_a, out_b)) {
       CARBON_LOG_ERROR("test_skeleton: TwoWayExtended OCC parity vs None failed");
+      return false;
+    }
+
+    // Neon Two-way scheduling hint: the Internal map-forward half (twe_post) must
+    // be issued before auto_halo so it can overlap the exchange.
+    {
+      carbon::Skeleton::Options twe_opts{carbon::OverlapMode::TwoWayExtended};
+      carbon::Skeleton sk_order(sys, sys.stream(), twe_opts);
+      sk_order.add(build_copy_kernel(dense, seed_b, work_b, "twe_pre_order"));
+      sk_order.add(build_stencil_avg(work_b, mid_b, "twe_stencil_order"));
+      sk_order.add(build_copy_kernel(dense, mid_b, out_b, "twe_post_order"));
+      sk_order.compile();
+      const std::string order = sk_order.export_launch_order();
+      const auto pos_post_i = order.find("twe_post_order [compute/internal]");
+      const auto pos_halo = order.find("auto_halo_");
+      if (pos_post_i == std::string::npos || pos_halo == std::string::npos ||
+          pos_post_i > pos_halo) {
+        CARBON_LOG_ERROR(
+            "test_skeleton: TwoWayExtended Internal map-forward must launch before halo\n{}",
+            order);
+        return false;
+      }
+    }
+  }
+
+  // ----- H. NeonBfs parity vs OverlapMode::None for Standard / Extended / TwoWay -----
+  {
+    auto run_bfs_parity = [&](carbon::OverlapMode mode, const char* tag) -> bool {
+      auto seed_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_seed_a_") + tag);
+      auto seed_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_seed_b_") + tag);
+      auto work_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_work_a_") + tag);
+      auto work_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_work_b_") + tag);
+      auto mid_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                            std::string("bfs_mid_a_") + tag);
+      auto mid_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                            std::string("bfs_mid_b_") + tag);
+      auto out_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                            std::string("bfs_out_a_") + tag);
+      auto out_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                            std::string("bfs_out_b_") + tag);
+      init_with_sentinel_halo(dense, seed_a);
+      init_with_sentinel_halo(dense, seed_b);
+      for (auto* f : {&work_a, &work_b, &mid_a, &mid_b, &out_a, &out_b}) {
+        fill_storage_host(dense, *f, [](int64_t, int64_t, int64_t) { return kSentinel; });
+      }
+      carbon::Stream s_a = sys.stream();
+      carbon::Stream s_b = sys.stream();
+      if (!upload_field(sys, seed_a, s_a) || !upload_field(sys, seed_b, s_b) ||
+          !upload_field(sys, work_a, s_a) || !upload_field(sys, work_b, s_b) ||
+          !upload_field(sys, mid_a, s_a) || !upload_field(sys, mid_b, s_b) ||
+          !upload_field(sys, out_a, s_a) || !upload_field(sys, out_b, s_b) ||
+          !sync_stream(s_a, "BFS parity upload a") || !sync_stream(s_b, "BFS parity upload b")) {
+        return false;
+      }
+      auto build_stencil_avg = [&](carbon::Dense::Field<float, 1>& fin,
+                                   carbon::Dense::Field<float, 1>& fout, std::string name) {
+        return carbon::Kernel::compute(
+            dense,
+            [&fin, &fout](carbon::KernelLoader& loader) {
+              const auto in = loader.read_stencil(fin);
+              const auto out = loader.write(fout);
+              return [in, out] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
+                const carbon::NeighbourValue<float> xp = in.neighbour(s, idx, {1, 0, 0}, 0);
+                const carbon::NeighbourValue<float> xm = in.neighbour(s, idx, {-1, 0, 0}, 0);
+                const carbon::NeighbourValue<float> yp = in.neighbour(s, idx, {0, 1, 0}, 0);
+                const carbon::NeighbourValue<float> ym = in.neighbour(s, idx, {0, -1, 0}, 0);
+                const carbon::NeighbourValue<float> zp = in.neighbour(s, idx, {0, 0, 1}, 0);
+                const carbon::NeighbourValue<float> zm = in.neighbour(s, idx, {0, 0, -1}, 0);
+                const float self = in.read(s, idx, 0);
+                const bool all_valid =
+                    xp.valid && xm.valid && yp.valid && ym.valid && zp.valid && zm.valid;
+                if (!all_valid) {
+                  out.write(s, idx, 0, self);
+                  return;
+                }
+                const float sum =
+                    xp.value + xm.value + yp.value + ym.value + zp.value + zm.value;
+                out.write(s, idx, 0, sum * (1.0F / 6.0F));
+              };
+            },
+            std::move(name),
+            /*shared_mem=*/0U);
+      };
+
+      carbon::Skeleton sk_a(sys, s_a, carbon::Skeleton::Options{carbon::OverlapMode::None});
+      sk_a.add(build_copy_kernel(dense, seed_a, work_a, std::string("bfs_pre_none_") + tag));
+      sk_a.add(build_stencil_avg(work_a, mid_a, std::string("bfs_stencil_none_") + tag));
+      sk_a.add(build_copy_kernel(dense, mid_a, out_a, std::string("bfs_post_none_") + tag));
+
+      carbon::Skeleton::Options bfs_opts{mode};
+      bfs_opts.scheduler = carbon::SchedulerKind::NeonBfs;
+      carbon::Skeleton sk_b(sys, s_b, bfs_opts);
+      sk_b.add(build_copy_kernel(dense, seed_b, work_b, std::string("bfs_pre_") + tag));
+      sk_b.add(build_stencil_avg(work_b, mid_b, std::string("bfs_stencil_") + tag));
+      sk_b.add(build_copy_kernel(dense, mid_b, out_b, std::string("bfs_post_") + tag));
+
+      try {
+        for (int it = 0; it < 4; ++it) {
+          sk_a.run();
+          sk_b.run();
+        }
+        sk_a.wait();
+        sk_b.wait();
+      } catch (const std::exception& e) {
+        CARBON_LOG_ERROR("test_skeleton: NeonBfs {} parity run threw: {}", tag, e.what());
+        return false;
+      }
+      if (!download_field(sys, out_a, s_a) || !download_field(sys, out_b, s_b) ||
+          !sync_stream(s_a, "BFS parity download a") ||
+          !sync_stream(s_b, "BFS parity download b")) {
+        return false;
+      }
+      if (!compare_fields(dense, out_a, out_b)) {
+        CARBON_LOG_ERROR("test_skeleton: NeonBfs {} parity vs None failed", tag);
+        return false;
+      }
+      // Widest data-level for this OCC graph is small (Internal || halo/Boundary).
+      // Allow +1 for a dedicated High-priority halo stream beyond the Normal budget.
+      if (sk_b.num_streams() > 4U) {
+        CARBON_LOG_ERROR(
+            "test_skeleton: NeonBfs {} unexpected stream count {} (expected <= 4)", tag,
+            sk_b.num_streams());
+        return false;
+      }
+      return true;
+    };
+
+    if (!run_bfs_parity(carbon::OverlapMode::Standard, "std") ||
+        !run_bfs_parity(carbon::OverlapMode::Extended, "ext") ||
+        !run_bfs_parity(carbon::OverlapMode::TwoWayExtended, "twe")) {
       return false;
     }
   }

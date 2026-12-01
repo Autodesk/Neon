@@ -119,6 +119,62 @@ launch_combine_partials(int device_id,
   }
 }
 
+/**
+ * @brief Fold @p n per-GPU partials by reading each @c srcs[i] through UVA/peer access.
+ *
+ * Replaces N serial 8-byte peer @c cudaMemcpyAsync copies into a staging buffer: the root
+ * GPU kernel loads @c *srcs[i] directly (peer access must already be enabled on the
+ * @c GpuGroup). @p srcs itself lives on the root GPU (array of device pointers).
+ */
+template <typename T,
+          typename Op>
+__global__ void
+combine_partials_peer_kernel(const T* const* srcs,
+                             T* dst,
+                             int n,
+                             Op op,
+                             T init) {
+  if (blockIdx.x == 0U && threadIdx.x == 0U) {
+    T acc = init;
+    for (int i = 0; i < n; ++i) {
+      acc = op(acc, *srcs[i]);
+    }
+    *dst = acc;
+  }
+}
+
+/**
+ * @brief Host-side launcher for @ref combine_partials_peer_kernel .
+ */
+template <typename T,
+          typename Op>
+inline auto
+launch_combine_partials_peer(int device_id,
+                             gpu_stream_t stream,
+                             const T* const* srcs_on_root,
+                             T* dst,
+                             int n,
+                             Op op) -> void {
+  if (n <= 0) {
+    return;
+  }
+  const gpu_error_t set_err = gpu_set_device(device_id);
+  if (set_err != gpu_success) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "launch_combine_partials_peer: gpu_set_device({}) failed: {} (cudaError {})", device_id,
+        gpu_error_string(set_err), static_cast<int>(set_err));
+  }
+  combine_partials_peer_kernel<T, Op>
+      <<<1, 1, 0, stream>>>(srcs_on_root, dst, n, op, op.identity());
+  const gpu_error_t err = gpu_get_last_error();
+  if (err != gpu_success) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "launch_combine_partials_peer: combine_partials_peer_kernel launch failed on device "
+        "{}: {} (cudaError {})",
+        device_id, gpu_error_string(err), static_cast<int>(err));
+  }
+}
+
 #endif  // CARBON_CUDALIKE_DEVICE_TU
 
 #if CARBON_BACKEND_IS_CUDALIKE

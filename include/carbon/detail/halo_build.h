@@ -297,7 +297,8 @@ struct IntraTransferBuilder {
    * member without a guard).
    */
   [[nodiscard]] auto
-  finalise(const System& sys) -> Transfer<T> {
+  finalise(const System& sys,
+           PeerCopyMode peer_mode = PeerCopyMode::Get) -> Transfer<T> {
     if (empty()) {
       return Transfer<T>{};
     }
@@ -306,7 +307,8 @@ struct IntraTransferBuilder {
     auto src_group = BufferGroup<T>::from_vector(std::move(src_allocs));
     auto dst_group = BufferGroup<T>::from_vector(std::move(dst_allocs));
     return Transfer<T>(sys, std::move(src_group), std::move(src_first), std::move(src_counts),
-                       std::move(dst_group), std::move(dst_first), std::move(dst_counts));
+                       std::move(dst_group), std::move(dst_first), std::move(dst_counts),
+                       peer_mode);
   }
 };
 

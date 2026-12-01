@@ -5,6 +5,7 @@
 #include <carbon/detail/stream_group.h>
 #include <carbon/export.h>
 #include <carbon/logging.h>
+#include <carbon/peer_copy_mode.h>
 
 #include <cstddef>
 #include <memory>
@@ -168,7 +169,9 @@ public:
    * - Cpu  → Device : async H→D copy on @c stream[dst.relative_gpu_id()].
    * - Device → Cpu  : async D→H copy on @c stream[src.relative_gpu_id()].
    * - Device → Device (same @c gpu_id)     : async D→D copy on the destination's stream.
-   * - Device → Device (different @c gpu_id): async peer copy on the destination's stream.
+   * - Device → Device (different @c gpu_id): async peer copy. Enqueue side follows
+   *   @p peer_mode — @c PeerCopyMode::Get on the destination stream (historical default),
+   *   @c PeerCopyMode::Put on the source stream (Neon Fig.8 PUT).
    *
    * Zero-byte transfers return immediately. Either buffer's @c size_bytes() must be at
    * least @p size_bytes; otherwise a @c std::out_of_range is thrown via
@@ -184,12 +187,14 @@ public:
    * @param stream  Per-System @ref Stream. Must have at least @c relative_gpu_id+1 entries
    *                for every device-side allocation it touches. The CPU↔CPU case has no
    *                stream constraint (size 0 is fine).
+   * @param peer_mode  Only affects Device→Device peer copies (different @c gpu_id).
    */
   auto
   async_copy(const detail::Allocation<std::byte>& src,
              const detail::Allocation<std::byte>& dst,
              size_t size_bytes,
-             const Stream& stream) const -> void;
+             const Stream& stream,
+             PeerCopyMode peer_mode = PeerCopyMode::Get) const -> void;
 
   /**
    * Templated wrapper around the byte-typed @ref async_copy primitive. Both ends must be
@@ -209,7 +214,8 @@ public:
   async_copy(const detail::Allocation<T>& src,
              const detail::Allocation<U>& dst,
              size_t size_bytes,
-             const Stream& stream) const -> void {
+             const Stream& stream,
+             PeerCopyMode peer_mode = PeerCopyMode::Get) const -> void {
     static_assert(std::is_trivially_copyable_v<T>,
                   "System::async_copy: source element type must be TriviallyCopyable");
     static_assert(std::is_trivially_copyable_v<U>,
@@ -220,7 +226,7 @@ public:
     const auto dst_view = detail::Allocation<std::byte>::unmanaged(
         dst.location(), reinterpret_cast<std::byte*>(dst.data()), dst.size_bytes(), dst.gpu_id(),
         dst.relative_gpu_id());
-    async_copy(src_view, dst_view, size_bytes, stream);
+    async_copy(src_view, dst_view, size_bytes, stream, peer_mode);
   }
 
   /**

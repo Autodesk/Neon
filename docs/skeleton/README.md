@@ -64,31 +64,43 @@ the subtest's `sk` instance and pipe through `dot` the same way.
 
 ## Standard overlap scheduling (Neon-style)
 
-For `OverlapMode::None` and `OverlapMode::Standard`, `compile()` lowers a **step
-graph** (data dependencies plus **hint** edges for launch order). Standard OCC
-splits each `(halo, stencil-read compute|reduction)` pair into Internal and
-Boundary steps; reductions add a merge step (`ReduceLaunchMode::Partial` then
-`Merge`). Internal is ordered before the halo; Boundary runs on the halo stream
-right after the halo. A final `compile_prune_syncs_()` pass removes redundant
-waits (already covered by a prior wait, or dominated by a later stronger wait on
-the same stream before the next launch — e.g. an anchor-start wait before a
-stream-0 data-event wait), unused event records, and anchor joins already covered
-by an earlier cross-stream wait.
+For every `OverlapMode`, `compile()` lowers a **step graph** with two edge kinds:
+
+- **Data edges** — finish-before (device events when the endpoints sit on
+  different streams).
+- **Hint edges** — launch-before on the host only (Neon's *scheduling*
+  dependency). They fix issue order without adding events.
+
+Standard OCC splits each `(halo, stencil-read compute|reduction)` pair into
+Internal and Boundary steps; reductions add a merge step
+(`ReduceLaunchMode::Partial` then `Merge`). A hint orders Internal before the
+halo; Boundary runs on the halo stream right after the halo. A final
+`compile_prune_syncs_()` pass removes redundant waits, unused event records, and
+anchor joins already covered by an earlier cross-stream wait.
 
 Extended and TwoWayExtended are further rewrites of the same step graph
 (`compile_step_graph_occ_`). Extended splits each Compute producer of a
 stencil-read field into Boundary then Internal, and the halo waits on the
 Boundary half only, so it overlaps the producer's Internal half. The halves
-write disjoint cells, so Boundary-before-Internal is a hint edge (Neon's
-`scheduling` dependency): it fixes issue order but adds no event. The Boundary
-half runs on the halo stream, so the halo follows it in FIFO order without a
-wait, while the Internal half runs concurrently on stream 0. TwoWayExtended
-also splits Map-only Compute consumers of the stencil's output into Internal +
-Boundary, and Map-pattern Reduction consumers into Partial Internal + Partial
-Boundary + Merge (Neon Two-way Extended OCC), so an Internal reduce can overlap
-the halo. When a consumer only reads what a split producer wrote, each half
-waits on the matching half alone. A stencil reduction gets the same partial +
-merge launches in every mode.
+write disjoint cells, so Boundary-before-Internal is a hint. The Boundary half
+runs on the halo stream (FIFO, no wait), while Internal runs on stream 0.
+TwoWayExtended also splits Map-only Compute consumers of the stencil's output
+into Internal + Boundary, and Map-pattern Reduction consumers into Partial
+Internal + Partial Boundary + Merge. Both the Internal stencil and each Internal
+forward half get a hint to the halo (paper Fig. 4d), so those Internal launches
+precede the exchange on the host. When a consumer only reads what a split
+producer wrote, each half waits on the matching half alone.
+
+### Schedulers (`Options::scheduler` / `CARBON_SKELETON_SCHEDULER`)
+
+- **`Greedy` (default):** one Kahn pass over data + hint edges; that order drives
+  both the greedy stream picker and the host issue sequence.
+- **`NeonBfs`:** Neon's two-BFS plan. Pass 1 levels the graph over **data** edges
+  only — the widest level sets the Normal-stream budget (capped by
+  `max_streams`); nodes in a level prefer a free parent's stream. Pass 2 levels
+  over **data + hint** edges and flattens that into host issue order. Opt in with
+  `Options::scheduler = SchedulerKind::NeonBfs` or
+  `CARBON_SKELETON_SCHEDULER=bfs`.
 
 ## Launch order listing
 

@@ -199,29 +199,6 @@ overlap_mode_label(carbon::OverlapMode mode) -> std::string_view {
   return "?";
 }
 
-// Compact Options line for DOT titles (launch matrix / kernel list).
-[[nodiscard]] auto
-skeleton_options_summary(const carbon::Skeleton::Options& opts,
-                         bool region_masks_honoured) -> std::string {
-  std::string out = "overlap=" + std::string{overlap_mode_label(opts.overlap_mode)};
-  if (!region_masks_honoured) {
-    out += " &#183; region_masks=ignored";
-  }
-  if (opts.halo_stream_priority == carbon::StreamPriority::High) {
-    out += " &#183; halo_priority=high";
-  }
-  if (opts.max_streams != 0U) {
-    out += " &#183; max_streams=" + std::to_string(opts.max_streams);
-  }
-  if (opts.use_cuda_graph) {
-    out += " &#183; cuda_graph=on";
-  }
-  if (opts.strict_halo) {
-    out += " &#183; strict_halo";
-  }
-  return out;
-}
-
 // On/off value of a boolean environment switch, or std::nullopt when unset or unrecognised.
 [[nodiscard]] auto
 env_switch(const char* name) -> std::optional<bool> {
@@ -253,6 +230,74 @@ ignore_region_masks_from_env() -> bool {
 [[nodiscard]] auto
 expand_kernel_graphs_from_env() -> bool {
   return env_switch("CARBON_EXPAND_KERNEL_GRAPHS").value_or(true);
+}
+
+// Optional override: CARBON_SKELETON_SCHEDULER=greedy|bfs|neon|neon-bfs
+[[nodiscard]] auto
+scheduler_kind_from_env() -> std::optional<carbon::SchedulerKind> {
+  const char* raw = std::getenv("CARBON_SKELETON_SCHEDULER");
+  if (raw == nullptr) {
+    return std::nullopt;
+  }
+  std::string value(raw);
+  for (char& c : value) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (value == "greedy" || value == "0") {
+    return carbon::SchedulerKind::Greedy;
+  }
+  if (value == "bfs" || value == "neon" || value == "neon-bfs" || value == "neonbfs" ||
+      value == "1") {
+    return carbon::SchedulerKind::NeonBfs;
+  }
+  if (!value.empty()) {
+    CARBON_LOG_WARN("Skeleton: unrecognised CARBON_SKELETON_SCHEDULER value \"{}\"; ignoring it",
+                    raw);
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] auto
+effective_scheduler(const carbon::Skeleton::Options& opts) -> carbon::SchedulerKind {
+  return scheduler_kind_from_env().value_or(opts.scheduler);
+}
+
+[[nodiscard]] auto
+scheduler_kind_label(carbon::SchedulerKind kind) -> std::string_view {
+  switch (kind) {
+    case carbon::SchedulerKind::Greedy:
+      return "greedy";
+    case carbon::SchedulerKind::NeonBfs:
+      return "neon-bfs";
+  }
+  return "?";
+}
+
+// Compact Options line for DOT titles (launch matrix / kernel list).
+[[nodiscard]] auto
+skeleton_options_summary(const carbon::Skeleton::Options& opts,
+                         bool region_masks_honoured) -> std::string {
+  std::string out = "overlap=" + std::string{overlap_mode_label(opts.overlap_mode)};
+  const carbon::SchedulerKind sched = effective_scheduler(opts);
+  if (sched != carbon::SchedulerKind::Greedy) {
+    out += " &#183; scheduler=" + std::string{scheduler_kind_label(sched)};
+  }
+  if (!region_masks_honoured) {
+    out += " &#183; region_masks=ignored";
+  }
+  if (opts.halo_stream_priority == carbon::StreamPriority::High) {
+    out += " &#183; halo_priority=high";
+  }
+  if (opts.max_streams != 0U) {
+    out += " &#183; max_streams=" + std::to_string(opts.max_streams);
+  }
+  if (opts.use_cuda_graph) {
+    out += " &#183; cuda_graph=on";
+  }
+  if (opts.strict_halo) {
+    out += " &#183; strict_halo";
+  }
+  return out;
 }
 
 }  // namespace
@@ -384,6 +429,75 @@ step_graph_topo(const std::vector<StepGraphNode>& nodes) -> std::vector<size_t> 
     return {};
   }
   return topo;
+}
+
+// Level-synchronous Kahn: each level is the set of nodes whose remaining indegree
+// (data edges, plus hint edges when @p use_hints) is zero after previous levels.
+// Empty when the graph has a cycle. Nodes within a level are sorted by id.
+auto
+step_graph_levels(const std::vector<StepGraphNode>& nodes,
+                  bool use_hints) -> std::vector<std::vector<size_t>> {
+  std::vector<size_t> active_ids;
+  active_ids.reserve(nodes.size());
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    if (nodes[i].active) {
+      active_ids.push_back(i);
+    }
+  }
+
+  std::vector<size_t> indeg(nodes.size(), 0U);
+  for (size_t id : active_ids) {
+    for (size_t s : nodes[id].data_succs) {
+      if (nodes[s].active) {
+        ++indeg[s];
+      }
+    }
+    if (use_hints) {
+      for (size_t s : nodes[id].hint_succs) {
+        if (nodes[s].active) {
+          ++indeg[s];
+        }
+      }
+    }
+  }
+
+  std::vector<std::vector<size_t>> levels;
+  std::vector<size_t> ready;
+  for (size_t id : active_ids) {
+    if (indeg[id] == 0U) {
+      ready.push_back(id);
+    }
+  }
+  std::sort(ready.begin(), ready.end());
+  size_t placed = 0U;
+  while (!ready.empty()) {
+    levels.push_back(ready);
+    placed += ready.size();
+    std::vector<size_t> next;
+    for (size_t id : ready) {
+      auto relax = [&](const std::vector<size_t>& succs) {
+        for (size_t s : succs) {
+          if (!nodes[s].active) {
+            continue;
+          }
+          if (--indeg[s] == 0U) {
+            next.push_back(s);
+          }
+        }
+      };
+      relax(nodes[id].data_succs);
+      if (use_hints) {
+        relax(nodes[id].hint_succs);
+      }
+    }
+    std::sort(next.begin(), next.end());
+    next.erase(std::unique(next.begin(), next.end()), next.end());
+    ready = std::move(next);
+  }
+  if (placed != active_ids.size()) {
+    return {};
+  }
+  return levels;
 }
 
 auto
@@ -584,6 +698,7 @@ Skeleton::check_rank_consistency_() const -> void {
     }
   };
   mix(static_cast<std::uint64_t>(options_.overlap_mode));
+  mix(static_cast<std::uint64_t>(effective_scheduler(options_)));
   mix(options_.max_streams);
   mix(region_masks_honoured_ ? 1U : 0U);
   mix(kernel_graphs_expanded_ ? 1U : 0U);
@@ -810,12 +925,36 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
   // Expansion appends the children to effective_kernels_.
   const size_t n_kernels = effective_kernels_.size();
 
-  const std::vector<size_t> topo = step_graph_topo(nodes);
-  if (topo.empty() && std::any_of(nodes.begin(), nodes.end(), [](const StepGraphNode& node) {
-        return node.active;
-      })) {
-    log::throw_with_log<std::logic_error>(
-        "Skeleton::compile_step_graph_and_lower_: step graph cycle detected");
+  const bool has_active =
+      std::any_of(nodes.begin(), nodes.end(), [](const StepGraphNode& node) { return node.active; });
+  const SchedulerKind sched = effective_scheduler(options_);
+  const bool neon_bfs = sched == SchedulerKind::NeonBfs;
+
+  // NeonBfs: stream mapping from data-only levels; issue order from data+hint levels.
+  // Greedy: one Kahn topo over data+hint drives both.
+  std::vector<std::vector<size_t>> data_levels;
+  std::vector<size_t> issue_order;
+  if (neon_bfs) {
+    data_levels = step_graph_levels(nodes, /*use_hints=*/false);
+    if (data_levels.empty() && has_active) {
+      log::throw_with_log<std::logic_error>(
+          "Skeleton::compile_step_graph_and_lower_: step graph cycle detected (data levels)");
+    }
+    const std::vector<std::vector<size_t>> hint_levels =
+        step_graph_levels(nodes, /*use_hints=*/true);
+    if (hint_levels.empty() && has_active) {
+      log::throw_with_log<std::logic_error>(
+          "Skeleton::compile_step_graph_and_lower_: step graph cycle detected (hint levels)");
+    }
+    for (const auto& level : hint_levels) {
+      issue_order.insert(issue_order.end(), level.begin(), level.end());
+    }
+  } else {
+    issue_order = step_graph_topo(nodes);
+    if (issue_order.empty() && has_active) {
+      log::throw_with_log<std::logic_error>(
+          "Skeleton::compile_step_graph_and_lower_: step graph cycle detected");
+    }
   }
 
   std::vector<size_t> node_stream(nodes.size(), kNoStream_);
@@ -868,7 +1007,8 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
            !step_graph_hint_preds(nodes, nid).empty();
   };
 
-  auto pick_stream = [&](size_t nid, const std::vector<size_t>& data_preds) -> size_t {
+  auto pick_stream = [&](size_t nid, const std::vector<size_t>& data_preds,
+                         const std::vector<bool>* level_used) -> size_t {
     const KernelKind k_kind = effective_kernels_[nodes[nid].kernel_idx].kind();
     if (k_kind == KernelKind::ScalarReadback) {
       if (copy_stream_idx_ == kNoStream_) {
@@ -898,6 +1038,25 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
         }
       }
     }
+    // NeonBfs: prefer a parent's stream that is still free in this level (saves events).
+    // Greedy skips this — independent siblings of the same parent must not collapse onto
+    // the parent's stream (that would serialise them and break parallel-sibling profiles).
+    if (chosen == kNoStream_ && level_used != nullptr) {
+      for (size_t p : data_preds) {
+        const size_t ps = node_stream[p];
+        if (ps == kNoStream_) {
+          continue;
+        }
+        if (stream_priority_[ps] != StreamPriority::Normal) {
+          continue;
+        }
+        if (ps < level_used->size() && (*level_used)[ps]) {
+          continue;
+        }
+        chosen = ps;
+        break;
+      }
+    }
     if (chosen == kNoStream_) {
       for (size_t s = 0; s < stream_tail.size(); ++s) {
         const size_t tail = stream_tail[s];
@@ -906,6 +1065,9 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
         }
         for (size_t p : data_preds) {
           if (p == tail) {
+            if (level_used != nullptr && s < level_used->size() && (*level_used)[s]) {
+              continue;
+            }
             chosen = s;
             break;
           }
@@ -917,7 +1079,13 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
     }
     if (chosen == kNoStream_) {
       for (size_t s = 0; s < stream_tail.size(); ++s) {
-        if (stream_tail[s] == kNoKernel_ && stream_priority_[s] == StreamPriority::Normal) {
+        if (stream_priority_[s] != StreamPriority::Normal) {
+          continue;
+        }
+        if (level_used != nullptr && s < level_used->size() && (*level_used)[s]) {
+          continue;
+        }
+        if (stream_tail[s] == kNoKernel_ || level_used != nullptr) {
           chosen = s;
           break;
         }
@@ -937,12 +1105,11 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
     return chosen;
   };
 
-  for (size_t nid : topo) {
+  auto assign_and_wire = [&](size_t nid, const std::vector<bool>* level_used) {
     const std::vector<size_t> data_preds = step_graph_data_preds(nodes, nid);
-    const size_t chosen = pick_stream(nid, data_preds);
+    const size_t chosen = pick_stream(nid, data_preds, level_used);
     node_stream[nid] = chosen;
     stream_tail[chosen] = nid;
-
     for (size_t p : data_preds) {
       if (node_stream[p] != chosen) {
         if (node_record_event[p] == kNoEvent_) {
@@ -952,9 +1119,38 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
         node_waits[nid].push_back(node_record_event[p]);
       }
     }
+  };
+
+  if (neon_bfs) {
+    // Stream budget = widest data level (Neon Fig. 5), capped by max_streams when set.
+    size_t width = 0U;
+    for (const auto& level : data_levels) {
+      width = std::max(width, level.size());
+    }
+    size_t budget = std::max<size_t>(1U, width);
+    if (options_.max_streams != 0U) {
+      budget = std::min(budget, options_.max_streams);
+    }
+    while (streams_.size() < budget) {
+      alloc_stream(false);
+    }
+    for (const auto& level : data_levels) {
+      std::vector<bool> level_used(streams_.size(), false);
+      for (size_t nid : level) {
+        assign_and_wire(nid, &level_used);
+        const size_t s = node_stream[nid];
+        if (s < level_used.size()) {
+          level_used[s] = true;
+        }
+      }
+    }
+  } else {
+    for (size_t nid : issue_order) {
+      assign_and_wire(nid, nullptr);
+    }
   }
 
-  for (size_t nid : topo) {
+  for (size_t nid : issue_order) {
     bool needs_record = false;
     for (size_t s : nodes[nid].data_succs) {
       if (!nodes[s].active) {
@@ -972,14 +1168,14 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
   }
 
   schedule_.clear();
-  schedule_.reserve(topo.size());
+  schedule_.reserve(issue_order.size());
   kernel_stream_.assign(n_kernels, 0U);
   record_event_per_kernel_.assign(n_kernels, kNoEvent_);
   // A split kernel reports the stream of its first-issued half, an expanded composite the stream
   // of its first-issued child.
   std::vector<bool> kernel_stream_set(n_kernels, false);
 
-  for (size_t nid : topo) {
+  for (size_t nid : issue_order) {
     Step step{};
     step.kernel_idx = nodes[nid].kernel_idx;
     step.view = nodes[nid].view;
@@ -1237,6 +1433,8 @@ Skeleton::compile_step_graph_occ_(const std::vector<std::vector<size_t>>& direct
         }
         split(c, reduce::ReduceLaunchMode::Full);
         half_pair(c);
+        // Neon Two-way: launch the Internal half before the halo so it can overlap.
+        step_graph_add_succ(nodes[internal_node[c]].hint_succs, h);
       }
 
       for (size_t c : reduce_forward) {
@@ -1256,6 +1454,8 @@ Skeleton::compile_step_graph_occ_(const std::vector<std::vector<size_t>>& direct
         nodes[ci].data_succs = {cm};
         nodes[cb].data_succs = {cm};
         half_pair(c);
+        // Neon Two-way: Internal reduce before the halo (paper Fig. 4d orange hint).
+        step_graph_add_succ(nodes[ci].hint_succs, h);
       }
     }
   }

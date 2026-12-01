@@ -187,6 +187,7 @@ carbon_add_cuda_unit_test(skeleton_scalar_pattern)
 carbon_add_cuda_unit_test(skeleton_scalar_pattern_multi_gpu)
 carbon_add_cuda_unit_test(reduce_atomic)
 carbon_add_cuda_unit_test(reduce_fused_stencil)
+carbon_add_cuda_unit_test(reduce_scalar_read)
 carbon_add_cuda_unit_test(render_density)
 carbon_add_cuda_unit_test(render_surfel)
 carbon_add_cuda_unit_test(render_ray_march)
@@ -197,6 +198,7 @@ carbon_add_cuda_unit_test(render_sample)
 carbon_add_cuda_unit_test(reduce_ops)
 carbon_add_cuda_unit_test(reduce_sum_multi_gpu)
 carbon_add_cuda_unit_test(reduce_partials_multi_gpu)
+carbon_add_cuda_unit_test(reduce_scalar_multi_gpu)
 carbon_add_cuda_unit_test(reduce_sum_host_multi_gpu)
 carbon_add_cuda_unit_test(kernel_polymorphic)
 carbon_add_cuda_unit_test(field_fill_host)
@@ -407,6 +409,7 @@ set(_carbon_multi_gpu_tests
   halo_block_host
   reduce_sum_multi_gpu
   reduce_partials_multi_gpu
+  reduce_scalar_multi_gpu
   reduce_sum_host_multi_gpu
   jacobi_integer
   dense_disg_multi_gpu

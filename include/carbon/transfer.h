@@ -5,6 +5,7 @@
 #include <carbon/detail/stream_group.h>
 #include <carbon/export.h>
 #include <carbon/logging.h>
+#include <carbon/peer_copy_mode.h>
 #include <carbon/system.h>
 
 #include <cstddef>
@@ -83,7 +84,8 @@ public:
    */
   Transfer(System system,
            SrcBuffer src,
-           DstBuffer dst);
+           DstBuffer dst,
+           PeerCopyMode peer_mode = PeerCopyMode::Get);
 
   /**
    * Construct from explicit per-GPU sub-ranges. Each pair @c (src_first_element[i],
@@ -92,6 +94,8 @@ public:
    * disagreements and @c std::out_of_range on bounds violations. @p src_counts[i] /
    * @p dst_counts[i] may be zero on a per-GPU basis to skip that pair. @p system is captured
    * (shallow copy) for use by @ref operator().
+   * @p peer_mode selects Put (enqueue on src) vs Get (enqueue on dst) for peer Device→Device
+   * copies — ignored for same-GPU and host transfers.
    */
   Transfer(System system,
            SrcBuffer src,
@@ -99,7 +103,8 @@ public:
            std::vector<size_t> src_counts,
            DstBuffer dst,
            std::vector<size_t> dst_first_element,
-           std::vector<size_t> dst_counts);
+           std::vector<size_t> dst_counts,
+           PeerCopyMode peer_mode = PeerCopyMode::Get);
 
   /** The @c System this transfer was built against; copies share the same underlying state. */
   [[nodiscard]] auto
@@ -137,6 +142,16 @@ public:
     return dst_counts_;
   }
 
+  [[nodiscard]] auto
+  peer_copy_mode() const noexcept -> PeerCopyMode {
+    return peer_mode_;
+  }
+
+  auto
+  set_peer_copy_mode(PeerCopyMode mode) noexcept -> void {
+    peer_mode_ = mode;
+  }
+
   /**
    * Issue the per-GPU transfers. For each entry @c i with @c src_counts[i] > 0, builds typed
    * @ref detail::Allocation::unmanaged sub-range views of both sides (location / gpu_id /
@@ -168,6 +183,7 @@ private:
   std::vector<size_t> dst_first_element_{};
   std::vector<size_t> src_counts_{};
   std::vector<size_t> dst_counts_{};
+  PeerCopyMode peer_mode_{PeerCopyMode::Get};
 };
 
 template <typename Src,
@@ -175,7 +191,8 @@ template <typename Src,
 inline Transfer<Src,
                 Dst>::Transfer(System system,
                                SrcBuffer src,
-                               DstBuffer dst) {
+                               DstBuffer dst,
+                               PeerCopyMode peer_mode) {
   if (src.size() != dst.size()) {
     log::throw_with_log<std::invalid_argument>(
         "Transfer: src/dst Buffer sizes disagree (src={}, dst={})", src.size(), dst.size());
@@ -197,6 +214,7 @@ inline Transfer<Src,
   dst_first_element_ = std::move(df);
   src_counts_ = std::move(sc);
   dst_counts_ = std::move(dc);
+  peer_mode_ = peer_mode;
 }
 
 template <typename Src,
@@ -208,7 +226,8 @@ inline Transfer<Src,
                                std::vector<size_t> src_counts,
                                DstBuffer dst,
                                std::vector<size_t> dst_first_element,
-                               std::vector<size_t> dst_counts) {
+                               std::vector<size_t> dst_counts,
+                               PeerCopyMode peer_mode) {
   validate_(src, src_first_element, src_counts, dst, dst_first_element, dst_counts);
   system_ = std::move(system);
   src_ = std::move(src);
@@ -217,6 +236,7 @@ inline Transfer<Src,
   dst_first_element_ = std::move(dst_first_element);
   src_counts_ = std::move(src_counts);
   dst_counts_ = std::move(dst_counts);
+  peer_mode_ = peer_mode;
 }
 
 template <typename Src,
@@ -293,7 +313,7 @@ Transfer<Src,
     const auto dst_view =
         detail::Allocation<Dst>::unmanaged(db.location(), db.data() + dst_first_element_[i],
                                            dst_counts_[i], db.gpu_id(), db.relative_gpu_id());
-    system_.async_copy(src_view, dst_view, bytes, stream);
+    system_.async_copy(src_view, dst_view, bytes, stream, peer_mode_);
   }
 }
 
