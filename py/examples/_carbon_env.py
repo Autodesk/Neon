@@ -26,12 +26,14 @@ def require_warp():
             "Warp is not installed. Run ./scripts/setup_warp.sh from the repo root."
         ) from exc
 
+    import importlib.util
+
     import warp as wp
 
-    repo = getattr(wp, "__file__", "") or ""
-    if "nvlukasz" not in repo and "carbon/warp" not in repo.replace("\\", "/"):
+    if importlib.util.find_spec("warp.experimental.build") is None:
         raise SystemExit(
-            "Carbon requires the external-type Warp fork. Run ./scripts/setup_warp.sh"
+            "Carbon requires Warp >= 1.20 with warp.experimental.build "
+            "(external-source-preview). Run ./scripts/setup_warp.sh"
         )
     return wp
 

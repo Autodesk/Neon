@@ -5,7 +5,7 @@ Each Carbon field is specialized on a scalar type at creation. A Warp dtype
 
 * a C-ABI code (``carbonpy::detail::CarbonDtype``) stored in the field box, and
 * a Warp partition class name suffix (``f32`` / ``f64`` / ``i32`` / ``i64``) returned
-  by ``field.get_partition()`` for ``wp.carbon.read`` / ``write`` overload resolution.
+  by ``field.get_partition()`` for ``carbon.ops.read`` / ``write`` overload resolution.
 """
 
 from __future__ import annotations

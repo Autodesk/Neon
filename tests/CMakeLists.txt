@@ -603,14 +603,13 @@ if(CARBON_ENABLE_PYTHON)
   # the rest of this layer (the tests hardcode `linux_${machine}` library paths).
   set(CARBON_WARP_PYTHONPATH "${CMAKE_SOURCE_DIR}/warp:${CMAKE_SOURCE_DIR}/py")
 
-  # labels: `warp` selects this layer as a group (`ctest -L warp`); `gpu` / `cpu` follow the
-  # semantics documented above. Every one of these self-skips without a device, so only the
-  # pure-ctypes layout check earns the cpu label.
-  function(carbon_add_warp_test name)
+  # One registration helper for the Python layer. Labels: `warp` selects the group
+  # (`ctest -L warp`); `gpu` / `cpu` follow the semantics above. CPU tests need no device.
+  function(carbon_add_py_test name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "CPU" "" "")
-    set(test_name "carbon_warp_${name}")
+    set(test_name "carbon_py_${name}")
     add_test(NAME ${test_name}
-      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_warp_${name}.py)
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_${name}.py)
     if(arg_CPU)
       set(lane "cpu")
     else()
@@ -621,48 +620,20 @@ if(CARBON_ENABLE_PYTHON)
       LABELS "warp;${lane}")
   endfunction()
 
-  # Environment gate for the whole warp layer — see tests/test_warp_gate.py. Speaks for the
-  # coverage of every `warp`-labelled test the way carbon_multi_gpu_gate speaks for
-  # needs_multi_device. cpu lane: it only inspects importability and the device count.
-  carbon_add_warp_test(gate CPU)
-  carbon_add_warp_test(pod_layout CPU)
+  # Environment gate — see tests/test_gate.py.
+  carbon_add_py_test(gate CPU)
+  carbon_add_py_test(pod_layout CPU)
+  carbon_add_py_test(mgrid_activation CPU)
 
-  carbon_add_warp_test(smoke)
-  carbon_add_warp_test(external_types)
-  carbon_add_warp_test(block_external_types)
-  carbon_add_warp_test(axpy)
-  carbon_add_warp_test(container_run)
-  carbon_add_warp_test(block_container_run)
-  carbon_add_warp_test(skeleton_sequence)
-  carbon_add_warp_test(mgrid_container_run)
-  carbon_add_warp_test(jacobi)
-  carbon_add_warp_test(skeleton_token_graph)
-  carbon_add_warp_test(mgrid_cross_level)
-  carbon_add_warp_test(multi_component)
-  carbon_add_warp_test(dtypes)
-  carbon_add_warp_test(kernel_decorator)
-  carbon_add_warp_test(kernel_factory)
-  carbon_add_warp_test(skeleton_factory)
-  carbon_add_warp_test(neighbour)
-  carbon_add_warp_test(skeleton_halo)
-  carbon_add_warp_test(skeleton_occ)
-  carbon_add_warp_test(field_halo_update)
-  # Registered 2026-08: these nine existed but were never added to ctest, so they ran only
-  # under scripts/py-test-cuda12.sh (which globs tests/test_warp_*.py through pytest) and
-  # never in a `ctest` run. mgrid_field_ops is the layer's only multi-component mgrid
-  # coverage, so the omission mattered.
-  carbon_add_warp_test(dense_readback)
-  carbon_add_warp_test(dense_spanless)
-  carbon_add_warp_test(dense_u8)
-  carbon_add_warp_test(field_fill)
-  carbon_add_warp_test(mgrid_field_ops)
-  carbon_add_warp_test(mgrid_multires)
-  carbon_add_warp_test(mgrid_spanless)
-  carbon_add_warp_test(mgrid_sparse)
-  carbon_add_warp_test(neon_aliases)
-
-  # Spike scaffolding for the two-layer binding plan: locks the nested-registered-type-return
-  # capability that both layers depend on, so a Warp fork bump cannot regress it silently.
-  # Retires with warp_probe.h once the real ValidatedIdx / fat-index types land.
-  carbon_add_warp_test(probe_nested_return)
+  carbon_add_py_test(fields)
+  carbon_add_py_test(kernel_array)
+  carbon_add_py_test(kernel_axpy)
+  carbon_add_py_test(kernel_block)
+  carbon_add_py_test(kernel_dense)
+  carbon_add_py_test(kernel_lbm_fields)
+  carbon_add_py_test(kernel_mgrid)
+  carbon_add_py_test(kernel_skeleton)
+  carbon_add_py_test(kernel_sub_grid)
+  carbon_add_py_test(kernel_values)
+  carbon_add_py_test(system_devices)
 endif()

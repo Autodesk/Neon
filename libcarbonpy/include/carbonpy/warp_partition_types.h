@@ -9,15 +9,14 @@
 #define CARBON_PART_WARP_HD inline
 #endif
 
-namespace wp {
+namespace carbon_warp {
 
-#define CARBON_DEFINE_POD_BINARY_CTOR(TypeName)                                        \
-  CARBON_PART_WARP_HD TypeName() = default;                                            \
-  CARBON_PART_WARP_HD TypeName(const char* bytes,                                      \
-                               size_t n) {                                             \
-    if (n == sizeof(*this)) {                                                          \
-      memcpy(this, bytes, n);                                                          \
-    }                                                                                  \
+#define CARBON_DEFINE_POD_BINARY_CTOR(TypeName)               \
+  CARBON_PART_WARP_HD TypeName() = default;                   \
+  CARBON_PART_WARP_HD TypeName(const char* bytes, size_t n) { \
+    if (n == sizeof(*this)) {                                 \
+      memcpy(this, bytes, n);                                 \
+    }                                                         \
   }
 
 // Defined here (ahead of the partitions) so the dense partitions can embed it; the
@@ -74,32 +73,59 @@ struct CarbonDensePartitionU8 {
 
 using CarbonDensePartition = CarbonDensePartitionF32;
 
+struct CarbonBlockSpan {
+  uint64_t bitmask_ptr;
+  uint64_t connectivity_ptr;
+  uint64_t origins_ptr;
+  uint32_t block_count;
+  uint32_t n_internal;
+  uint32_t iter_block_count;
+  uint32_t iter_block_offset;
+  int32_t mem_x;
+  int32_t mem_y;
+  int32_t mem_z;
+  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockSpan)
+};
+
+// The embedded span is the GPU's Standard-view span: the spanless read / write / neighbour
+// helpers in warp_carbon.h address memory and topology from part.span alone.
 struct CarbonBlockPartitionF32 {
   uint64_t data_ptr;
   int32_t components;
+  CarbonBlockSpan span;
   CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionF32)
 };
 
 struct CarbonBlockPartitionF64 {
   uint64_t data_ptr;
   int32_t components;
+  CarbonBlockSpan span;
   CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionF64)
 };
 
 struct CarbonBlockPartitionI32 {
   uint64_t data_ptr;
   int32_t components;
+  CarbonBlockSpan span;
   CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionI32)
 };
 
 struct CarbonBlockPartitionI64 {
   uint64_t data_ptr;
   int32_t components;
+  CarbonBlockSpan span;
   CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionI64)
+};
+
+struct CarbonBlockPartitionU8 {
+  uint64_t data_ptr;
+  int32_t components;
+  CarbonBlockSpan span;
+  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionU8)
 };
 
 using CarbonBlockPartition = CarbonBlockPartitionF32;
 
 #undef CARBON_DEFINE_POD_BINARY_CTOR
 
-}  // namespace wp
+}  // namespace carbon_warp

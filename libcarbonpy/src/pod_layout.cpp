@@ -114,6 +114,10 @@ carbonpy_offsetof_block_span_iter_block_count() -> int {
   return static_cast<int>(offsetof(CarbonBlockSpan, iter_block_count));
 }
 CARBONPY_API auto
+carbonpy_offsetof_block_span_iter_block_offset() -> int {
+  return static_cast<int>(offsetof(CarbonBlockSpan, iter_block_offset));
+}
+CARBONPY_API auto
 carbonpy_offsetof_block_span_mem_x() -> int {
   return static_cast<int>(offsetof(CarbonBlockSpan, mem_x));
 }
@@ -169,6 +173,14 @@ carbonpy_offsetof_mgrid_partition_child_block_id_ptr() -> int {
 CARBONPY_API auto
 carbonpy_offsetof_mgrid_partition_child_span() -> int {
   return static_cast<int>(offsetof(CarbonMgridPartition, child_span));
+}
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level() -> int {
+  return static_cast<int>(offsetof(CarbonMgridPartition, level));
+}
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level_scale() -> int {
+  return static_cast<int>(offsetof(CarbonMgridPartition, level_scale));
 }
 
 }  // extern "C"

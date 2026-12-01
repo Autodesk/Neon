@@ -60,6 +60,7 @@ class CarbonBlockSpan(ctypes.Structure):
         ("block_count", ctypes.c_uint32),
         ("n_internal", ctypes.c_uint32),
         ("iter_block_count", ctypes.c_uint32),
+        ("iter_block_offset", ctypes.c_uint32),
         ("mem_x", ctypes.c_int32),
         ("mem_y", ctypes.c_int32),
         ("mem_z", ctypes.c_int32),
@@ -70,6 +71,7 @@ class _CarbonBlockPartitionLayout(ctypes.Structure):
     _fields_ = [
         ("data_ptr", ctypes.c_uint64),
         ("components", ctypes.c_int32),
+        ("span", CarbonBlockSpan),
     ]
 
 
@@ -89,6 +91,10 @@ class CarbonBlockPartitionI64(_CarbonBlockPartitionLayout):
     pass
 
 
+class CarbonBlockPartitionU8(_CarbonBlockPartitionLayout):
+    pass
+
+
 CarbonBlockPartition = CarbonBlockPartitionF32
 
 
@@ -104,6 +110,8 @@ class _CarbonMgridPartitionLayout(ctypes.Structure):
         ("child_data_ptr", ctypes.c_uint64),
         ("child_block_id_ptr", ctypes.c_uint64),
         ("child_span", CarbonBlockSpan),
+        ("level", ctypes.c_int32),
+        ("level_scale", ctypes.c_int32),
     ]
 
 
@@ -120,6 +128,10 @@ class CarbonMgridPartitionI32(_CarbonMgridPartitionLayout):
 
 
 class CarbonMgridPartitionI64(_CarbonMgridPartitionLayout):
+    pass
+
+
+class CarbonMgridPartitionU8(_CarbonMgridPartitionLayout):
     pass
 
 
@@ -149,6 +161,49 @@ class CarbonBlockIdx(ctypes.Structure):
         ("y", ctypes.c_int32),
         ("z", ctypes.c_int32),
     ]
+
+
+class CarbonSubDenseSpan(ctypes.Structure):
+    _fields_ = [
+        ("table_ptr", ctypes.c_uint64),
+        ("lane_offset", ctypes.c_int64),
+        ("lane_count", ctypes.c_int64),
+        ("halo_z", ctypes.c_int64),
+    ]
+
+
+class CarbonSubDenseIdx(ctypes.Structure):
+    _fields_ = [
+        ("parent", CarbonDenseIdx),
+        ("lane", ctypes.c_int64),
+    ]
+
+
+class _CarbonSubPartitionLayout(ctypes.Structure):
+    _fields_ = [
+        ("data_ptr", ctypes.c_uint64),
+        ("count", ctypes.c_int64),
+    ]
+
+
+class CarbonSubPartitionF32(_CarbonSubPartitionLayout):
+    pass
+
+
+class CarbonSubPartitionF64(_CarbonSubPartitionLayout):
+    pass
+
+
+class CarbonSubPartitionI32(_CarbonSubPartitionLayout):
+    pass
+
+
+class CarbonSubPartitionI64(_CarbonSubPartitionLayout):
+    pass
+
+
+class CarbonSubPartitionU8(_CarbonSubPartitionLayout):
+    pass
 
 
 class CarbonNeighbourValueF32(ctypes.Structure):
@@ -189,23 +244,6 @@ class CarbonNeighbourValueU8(ctypes.Structure):
 CarbonNeighbourValue = CarbonNeighbourValueF32
 
 
-# Spike scaffolding for the two-layer binding plan (phase 3): probes whether a builtin can
-# return a registered type that nests another registered type. Mirrors warp_probe.h. Delete
-# together with that header once the question is settled and the real types land.
-class CarbonProbeFatIdx(ctypes.Structure):
-    _fields_ = [
-        ("idx", CarbonDenseIdx),
-        ("span", CarbonDenseSpan),
-    ]
-
-
-class CarbonProbeValidatedIdx(ctypes.Structure):
-    _fields_ = [
-        ("idx", CarbonDenseIdx),
-        ("valid", ctypes.c_int32),
-    ]
-
-
 DENSE_PARTITION_BY_SUFFIX = {
     "f32": CarbonDensePartitionF32,
     "f64": CarbonDensePartitionF64,
@@ -219,6 +257,7 @@ BLOCK_PARTITION_BY_SUFFIX = {
     "f64": CarbonBlockPartitionF64,
     "i32": CarbonBlockPartitionI32,
     "i64": CarbonBlockPartitionI64,
+    "u8": CarbonBlockPartitionU8,
 }
 
 MGRID_PARTITION_BY_SUFFIX = {
@@ -226,6 +265,15 @@ MGRID_PARTITION_BY_SUFFIX = {
     "f64": CarbonMgridPartitionF64,
     "i32": CarbonMgridPartitionI32,
     "i64": CarbonMgridPartitionI64,
+    "u8": CarbonMgridPartitionU8,
+}
+
+SUB_PARTITION_BY_SUFFIX = {
+    "f32": CarbonSubPartitionF32,
+    "f64": CarbonSubPartitionF64,
+    "i32": CarbonSubPartitionI32,
+    "i64": CarbonSubPartitionI64,
+    "u8": CarbonSubPartitionU8,
 }
 
 DENSE_PARTITION_TYPES = tuple(DENSE_PARTITION_BY_SUFFIX.values())
@@ -260,8 +308,10 @@ WARP_PARTITION_NATIVE_NAMES = {
     CarbonBlockPartitionF64: "CarbonBlockPartitionF64",
     CarbonBlockPartitionI32: "CarbonBlockPartitionI32",
     CarbonBlockPartitionI64: "CarbonBlockPartitionI64",
+    CarbonBlockPartitionU8: "CarbonBlockPartitionU8",
     CarbonMgridPartitionF32: "CarbonMgridPartitionF32",
     CarbonMgridPartitionF64: "CarbonMgridPartitionF64",
     CarbonMgridPartitionI32: "CarbonMgridPartitionI32",
     CarbonMgridPartitionI64: "CarbonMgridPartitionI64",
+    CarbonMgridPartitionU8: "CarbonMgridPartitionU8",
 }

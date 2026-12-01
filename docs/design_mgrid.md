@@ -159,9 +159,14 @@ simpler and leans on the existing `Block` builder:
    the voxel down to level `l-1` (`R * global_voxel` -> containing brick) and looking up that
    level's block.
 
-Neon's overlap-cull and strong-balance passes are deferred follow-ups (they refine *which*
-cells are active; the cross-level wiring above is independent of them). carbon's `is_active` is
-supplied per level as `is_active(level, voxel)`.
+The C++ constructor takes `is_active(level, voxel)` as the final active set. Neon's activation
+passes (they decide *which* cells are active; the cross-level wiring above is independent of
+them) run on the Python side, in `carbon.Mgrid(sparsity_pattern_list=...)`
+(`py/carbon/multires/_activation.py`), before the dense per-level masks reach the C ABI:
+`R^3` block filling, parent activation of every active block, then optional overlap culling
+and strong balancing (`cull_overlaps=` / `strong_balance=`, both on as in Neon). Masks written
+for Neon, such as XLB's mesher output, which leaves coarse levels empty under finer ones,
+depend on these passes.
 
 ---
 

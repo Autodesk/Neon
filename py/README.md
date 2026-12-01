@@ -2,7 +2,7 @@
 
 CUDA-only Python bindings over `libcarbonpy`. Kernel launches use NVIDIA Warp with
 **external native types** (`CarbonDenseSpan`, `CarbonDensePartition`, …) registered through
-`wp.types.add_type()`.
+`warp.experimental.build.add_native_type()`.
 
 ## Warp dependency (required fork)
 
@@ -32,181 +32,120 @@ This produces `py/carbon/lib/linux_<arch>/libcarbonpy.so`.
 ## Usage sketch
 
 ```python
+from typing import Any
+
 import carbon
 import warp as wp
 
 gate = carbon.init(enable_warp=True)
-
 system = carbon.System(gate)
 dense = carbon.Dense(system, 8, 8, 8)
-field = dense.new_field(components=1, dtype=wp.float32)  # f32/f64/i32/i64
-span = dense.get_span()
-part = field.get_partition()
+field = dense.new_field(components=1, dtype=wp.float32)  # f32/f64/i32/i64/u8
+
+
+@carbon.kernel
+def seed(loader, u):
+    uh = loader.write(u)
+
+    @loader.compute
+    def body(idx: Any):
+        g = uh.global_idx(idx)
+        uh.write(idx, 0, wp.float32(carbon.ops.get_x(g)))
+
+
+with seed(field) as k:
+    k.run()
 ```
 
 The object-oriented API mirrors Neon's Warp bindings: `System` owns the multi-GPU
 state, grids (`Dense`, `Block`, `Mgrid`) are created from it, and `new_field(dtype=)`
-mints scalar-typed field handles (`wp.float32` / `wp.float64` / `wp.int32` / `wp.int64`).
-`get_span` / `get_partition` return the blittable POD structs passed straight into Warp
-kernels; every object exposes `delete()` and is usable as a context manager.
+mints scalar-typed field handles. Prefer `@carbon.kernel` over hand-written
+`@wp.kernel` launches; every object exposes `delete()` and is usable as a context manager.
 
-Registration must happen **before** defining or launching kernels that use Carbon POD types.
-External structs are passed by value today; field access inside `@wp.kernel` bodies is not
-supported yet — use the `wp.carbon` namespace (`read`, `write`, `is_active`, …).
-Same-cell field access is **Idx-only**: ``cell = wp.carbon.set(span, …)`` then
-``wp.carbon.read(part, span, cell, component)`` / ``wp.carbon.write(part, span, cell,
-component, value)``. Explicit-coordinate ``read`` / ``write`` overloads are not part of
-the programming model. Mgrid cross-level child reads use ``wp.carbon.read_child(part, idx,
-ox, oy, oz, component)`` (mirrors Neon's ``neon_read_child``).
-Each field's ``get_partition()`` returns a dtype-specific partition type so
-``wp.carbon.read(part, …)`` resolves the scalar type from the partition argument.
-See
-`tests/test_warp_external_types.py` and `tests/test_warp_dtypes.py`.
+`carbon.System(gate, devices=[1, 0])` runs on the listed CUDA devices (default: all
+visible). GPU index `g` everywhere else (partitions, spans, per-GPU `loader.array` lists)
+is device `system.devices[g]`; `system.get_device_name(g)` gives its Warp device string.
 
-## Dense container (CUDA Driver path)
+`carbon.Mgrid(system, nx, ny, nz, sparsity_pattern_list=masks, sparsity_pattern_origins=origins)`
+builds a sparse multi-resolution grid from per-level masks (level 0 finest, level-local
+coordinates). As in Neon, the active set is derived from the masks: any 2³ block a mask touches
+is activated whole, every active block activates its parent voxel one level coarser, and then
+`cull_overlaps=True` drops refined voxels whose 26 neighbours are all refined and
+`strong_balance=True` keeps neighbours within one level of each other.
 
-For Neon-style container execution without `wp.launch`, compile Warp kernels once per
-(GPU × DataView), capture `module_exec.get_kernel_hooks(kernel).forward`, and drive them through
-Carbon's CUDA Driver API:
+Registration happens in `carbon.init(enable_warp=True)`, before any kernel that uses
+Carbon types is defined.
 
-```python
-from carbon.container import CudaDriver, DenseContainer
+## Kernels (`@carbon.kernel`)
 
-driver = CudaDriver(system)
-
-@wp.func
-def fill_cell(part: gate.CarbonDensePartition, span: gate.CarbonDenseSpan, ix: int, iy: int, iz: int):
-    cell = wp.carbon.set(span, ix, iy, iz)
-    wp.carbon.write(part, span, cell, 0, wp.float32(ix + iy + iz))
-
-def fill_loader(loader, bind_field):
-    bind_field(field)
-    loader.declare_kernel(fill_cell)
-
-container = DenseContainer(driver, dense, fill_loader)
-container.bind_field(field, device=0)
-container.run(data_view=0)
-```
-
-See `tests/test_warp_container_run.py`. Declare `@wp.func` helpers at module/test scope (not
-nested inside the loading lambda) so Warp can resolve type annotations.
-
-## Kernel decorator
-
-For the common case — one per-cell function plus field binding — use `@dense.kernel` (or
-`carbon.dense_kernel`) instead of hand-writing a loading lambda:
+A kernel is a factory: it runs once against a `carbon.Loader`, declares its field accesses
+(each returns a handle), and registers one compute function. Carbon writes the compute body
+into a generated module under `carbon_gen/` (Warp only compiles source it can read from a
+file), turns every handle the body references into a kernel argument and every other free
+variable into a closure constant of a `make()` factory. One compile then serves every GPU,
+data view and grid of the same partition types. Nothing is captured by value in the source.
 
 ```python
-from carbon.container import CudaDriver
+from typing import Any
 
-driver = CudaDriver(system)
-
-@dense.kernel(driver, fields=[field], access=["write"])
-def fill_cell(part, span, ix, iy, iz):
-    cell = wp.carbon.set(span, ix, iy, iz)
-    wp.carbon.write(part, span, cell, 0, wp.float32(ix + iy + iz))
-
-fill_cell.run(data_view=0)   # already bound on every visible GPU
-```
-
-Two-field kernels (e.g. Jacobi) pass `fields=[u_field, v_field]` and optional per-field
-`access=["read", "write"]`. The decorated name is a runnable `DenseContainer` (also
-composable with `Skeleton.add`). Block and mGrid grids expose `.kernel(...)` with the same
-pattern. The explicit `loading_fn` / `declare_kernel` API remains available.
-
-See `tests/test_warp_kernel_decorator.py` and `py/examples/jacobi_step.py`.
-
-## Neon-style loading lambda (`@carbon.kernel`)
-
-For the same idiom as Neon's container factories — a loading lambda that returns
-handles via ``loader.get_read_handle`` / ``get_write_handle``, and a compute
-``@wp.func`` that captures the handle plus ``loader.get_span()`` and uses
-``wp.carbon.read(part, span, cell, c)`` — use ``@carbon.kernel``:
-
-```python
-import typing
 import carbon
+import warp as wp
 
-@carbon.kernel  # name defaults to the @wp.func name ("add_kernel")
-def add_operator(field):
-    def setup(loader: carbon.Loader):
-        loader.set_grid(field.get_grid())
-        f = loader.get_read_write_handle(field)
-        s = loader.get_span()
+@carbon.kernel
+def axpy(loader, x, y, a: float):
+    xh = loader.read(x)
+    yh = loader.read_write(y)
 
-        @wp.func
-        def add_kernel(idx: typing.Any):
-            value = wp.carbon.read(f, s, idx, 0)
-            g = wp.carbon.global_idx(s, idx)
-            extra = wp.float32(
-                wp.carbon.get_x(g) + wp.carbon.get_y(g) + wp.carbon.get_z(g)
-            )
-            wp.carbon.write(f, s, idx, 0, value + extra)
+    @loader.compute
+    def body(idx: Any):
+        yh.write(idx, 0, a * xh.read(idx, 0) + yh.read(idx, 0))
 
-        loader.declare_kernel(add_kernel)
-
-    return setup
-
-op = add_operator(field)
-op.run()
+k = axpy(x, y, 2.0)      # a carbon.Kernel (wraps a native carbon::Kernel)
+k.run()                  # or Skeleton(system).sequence("s", [k]).run()
 ```
 
-mGrid kernels call ``loader.set_mres_grid(field.get_grid(), level)`` and
-``get_mres_read_handle`` / ``get_mres_write_handle``. Compose sequences with
-``Skeleton(system).sequence("name", [add_operator(field)]).run()``. See
-``tests/test_warp_kernel_factory.py`` and ``tests/test_warp_skeleton_factory.py``.
+Loader calls:
 
-## Stencil neighbour reads
+| Call | Meaning |
+|---|---|
+| `loader.set_grid(grid, level=None)` | Iteration space; optional when it is the first field's grid. Multires grids need `level`. A `SubGrid` runs one thread per selected cell. |
+| `loader.read(f)`, `loader.write(f)`, `loader.read_write(f)` | Same-cell access. Writes are always local; a kernel that writes a field it also stencil-reads declares both a `write` and a `read_stencil` handle. |
+| `loader.read_stencil(f)` / `read(f, stencil=True)` | Neighbour reads; the skeleton inserts the halo update. |
+| `read/write/read_write(f, parent=True / child=True)` | Multires: the kernel also touches the coarser / finer level (adds that dependency). |
+| `loader.array([a0, a1, ...])` | A `wp.array` per GPU (a single array on one GPU) as a kernel argument; no skeleton dependency. |
+| `loader.value(x, dtype=None)` | A scalar or vector as a runtime argument; `kernel.set(name=v)` updates it (by its compute-body name) without recompiling. |
 
-Mirror C++ ``Partition::neighbour(span, idx, offset, component)`` with either the
-structured return or a folded default:
+Handles are partitions; their operations are methods (also available as free functions in
+`carbon.ops`, which bind to `carbon_warp::ops` in the native headers):
 
-```python
-# NeighbourValue form (matches C++ NeighbourValue<T>)
-xp = wp.carbon.neighbour(u, span, idx, 1, 0, 0, 0)
-acc = wp.carbon.value_or(xp, wp.float32(0.0))
+- all grids: `read(idx, c)`, `write(idx, c, v)`, `global_idx(idx)`, `neighbour(idx, dx, dy, dz, c)`,
+  `read_ngh(idx, dx, dy, dz, c, alt)`, `read_ngh(idx, carbon.ops.ngh_idx(dx, dy, dz), c, alt, valid)`
+- Block: `is_valid(idx)`
+- multires: `read_parent(idx, c)`, `read_child(idx, ox, oy, oz, c)`, `has_parent(idx)`, `has_child(idx)`,
+  `has_finer_ngh(idx, ngh)`, `lbm_read_coarser_ngh(idx, ngh, c, alt, valid)`, `mres_lbm_store_op(idx, c, ngh, v)`
+  (the last two are not available on `uint8` fields). On a multires level `L`, `global_idx` is in
+  finest-level coordinates: the level-local coordinate times `ref_factor**L`.
+- `carbon.ops.get_x/get_y/get_z(global_idx)` return `int32` coordinates.
+- Every grid stores `float32`, `float64`, `int32`, `int64` and `uint8` fields with 1, 2, 3, 4, 7,
+  9, 15, 19 or 27 components.
 
-# Folded convenience (neighbour + value_or in one call)
-acc = wp.carbon.read_ngh(u, span, idx, 1, 0, 0, 0, wp.float32(0.0))
-```
+Other free variables of the compute body (numbers, `wp.vec` values, `wp.func`s, objects) are
+compile-time constants: each distinct value compiles once and is cached on disk, so re-runs
+skip compilation. Use `loader.value` for values that change between launches.
 
-Dense neighbour checks buffer bounds and global-domain z (``PeriodicZ`` when
-``span.boundary_mode == 1``). Block / Mgrid same-level neighbour walks the
-27-way connectivity table and active bitmask. See ``py/examples/jacobi_step.py``
-and ``tests/test_warp_neighbour.py``.
+`wp.func` helpers are called directly from the compute body; pass handles to them as
+arguments rather than closing over them. See `py/examples/axpy.py`, `py/examples/jacobi_step.py`,
+`py/examples/sub_grid_walls.py` and `tests/test_kernel_*.py`.
 
 ## Skeleton sequences
 
-`py/carbon/skeleton.py` runs an ordered list of Dense/Block containers through the Driver path.
-The API mirrors Neon's skeleton: `Skeleton(system).sequence(name, containers, occ=OCC.none())`
-then `run()`:
+`Skeleton(system).sequence(name, kernels, occ=carbon.OCC.none())` then `run()` schedules
+kernels with the C++ `carbon::Skeleton`: dependencies come from the handles' access tokens,
+independent kernels run on separate streams, stencil reads get an auto-inserted halo update,
+and `occ` (`none/standard/extended/twoWayExtended`) selects the Internal/Boundary overlap.
+`inserted_halo_count()`, `kernel_streams()` and `ioToDot(path)` expose the schedule.
 
-```python
-import carbon
-
-sk = carbon.Skeleton(system)
-sk.sequence("pipeline", [fill_container, scale_container])
-sk.run()
-```
-
-`add(...)` + `compile()` + `run(...)` are still available for finer control.
-
-Halo exchange is inserted automatically: any Dense field pulled with a stencil handle
-(`loader.get_read_handle(field, operation=Operation.stencil)`) has its multi-GPU halo
-exchanged before the compute pass runs — no manual `make_halo()` / `halo.run()` needed. The
-`occ` argument (`carbon.OCC.none()/standard()/extended()/twoWayExtended()`) selects the
-`carbon::OverlapMode` overlap strategy; scheduling, auto-halo insertion, and the Internal/
-Boundary OCC rewrite are delegated to the **C++ `carbon::Skeleton` engine** (Warp kernels
-are foreign-launch `carbon::Kernel` nodes that replay stored `CUfunction` hooks on the
-skeleton's `carbon::Stream`s). All four modes are supported with real halo/compute overlap.
-See `tests/test_warp_skeleton_halo.py`, `tests/test_warp_skeleton_occ.py`, and
-`py/examples/jacobi_step.py` for the multi-GPU Jacobi step.
-
-For direct field-level halo exchange (Neon `field.halo_update_run(stream_idx)`), call
-`field.halo_update_run(stream_idx=0)` on a `DenseField`. The halo descriptor is built and
-cached on first use; `stream_idx` is accepted for Neon API parity but is not yet wired to
-stream selection (issues on `System::stream()` today). See
-`tests/test_warp_field_halo_update.py`.
+For a direct halo exchange outside a skeleton call `field.halo_update_run()` on a `DenseField`.
 
 ## Wheel packaging
 

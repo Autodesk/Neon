@@ -1,21 +1,20 @@
-"""Ordered token-graph container sequences for the Warp Driver path.
+"""Ordered sequences of generated ``carbon::Kernel`` objects.
 
-Mirrors Neon's ``neon.skeleton.Skeleton`` API shape: ``Skeleton(system)`` then
-``sequence(name, containers, occ=SkeletonConfig.OCC.none())`` then ``run()``.
-Scheduling, auto-halo insertion, and OCC overlap are delegated to the C++
-``carbon::Skeleton`` engine via foreign-launch Warp kernels.
+``Skeleton(system)`` then ``sequence(name, kernels, occ=OCC.none())`` then ``run()``.
+Scheduling, auto-halo insertion and OCC overlap are delegated to the C++
+``carbon::Skeleton`` engine.
 """
 
 from __future__ import annotations
 
 import ctypes
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Optional
 
 from .skeleton_config import SkeletonConfig
 
 if TYPE_CHECKING:
-    from .container import BlockContainer, DenseContainer, MgridContainer
     from .gate import Gate
+    from .kernel import Kernel
 
 
 class Skeleton:
@@ -30,30 +29,17 @@ class Skeleton:
             raise RuntimeError("carbonpy_skeleton_new failed")
         self.name = ""
         self.occ = SkeletonConfig.OCC.none()
+        # The native skeleton holds raw handles; keep the Python owners alive.
+        self._members: list = []
 
-    def add(self, container: Union["DenseContainer", "BlockContainer", "MgridContainer", "BoundKernel"]) -> None:
-        from .container import BlockContainer, DenseContainer, MgridContainer
-        from .kernel import BoundKernel
+    def add(self, kernel: "Kernel") -> None:
+        from .kernel import Kernel
 
-        if isinstance(container, BoundKernel):
-            container = container.container
-
-        if isinstance(container, DenseContainer):
-            rc = self.gate.lib.carbonpy_skeleton_add_dense_container(
-                self.handle, container.handle
-            )
-        elif isinstance(container, BlockContainer):
-            rc = self.gate.lib.carbonpy_skeleton_add_block_container(
-                self.handle, container.handle
-            )
-        elif isinstance(container, MgridContainer):
-            rc = self.gate.lib.carbonpy_skeleton_add_mgrid_container(
-                self.handle, container.handle
-            )
-        else:
-            raise TypeError(f"unsupported container type: {type(container)!r}")
-        if rc != 0:
-            raise RuntimeError("carbonpy_skeleton_add_* failed")
+        if not isinstance(kernel, Kernel):
+            raise TypeError(f"Skeleton.add expects a carbon.Kernel, got {type(kernel)!r}")
+        self._members.append(kernel)
+        if self.gate.lib.carbonpy_skeleton_add_kernel(self.handle, kernel.handle) != 0:
+            raise RuntimeError("carbonpy_skeleton_add_kernel failed")
 
     def compile(self) -> None:
         rc = self.gate.lib.carbonpy_skeleton_compile(self.handle, self.occ.value)
@@ -63,14 +49,14 @@ class Skeleton:
     def sequence(
         self,
         name: str,
-        containers,
+        kernels,
         occ: Optional[SkeletonConfig.OCC] = None,
     ) -> "Skeleton":
         self.clear()
         self.name = name
         self.occ = occ if occ is not None else SkeletonConfig.OCC.none()
-        for container in containers:
-            self.add(container)
+        for kernel in kernels:
+            self.add(kernel)
         self.compile()
         return self
 
@@ -104,6 +90,7 @@ class Skeleton:
     def clear(self) -> None:
         self.name = ""
         self.occ = SkeletonConfig.OCC.none()
+        self._members = []
         rc = self.gate.lib.carbonpy_skeleton_clear(self.handle)
         if rc != 0:
             raise RuntimeError("carbonpy_skeleton_clear failed")
@@ -147,21 +134,11 @@ def register_skeleton_api(gate: Gate) -> None:
         ctypes.c_char_p,
     ]
     gate.lib.carbonpy_skeleton_export_dot.restype = ctypes.c_int
-    gate.lib.carbonpy_skeleton_add_dense_container.argtypes = [
+    gate.lib.carbonpy_skeleton_add_kernel.argtypes = [
         gate.handle_type,
         gate.handle_type,
     ]
-    gate.lib.carbonpy_skeleton_add_dense_container.restype = ctypes.c_int
-    gate.lib.carbonpy_skeleton_add_block_container.argtypes = [
-        gate.handle_type,
-        gate.handle_type,
-    ]
-    gate.lib.carbonpy_skeleton_add_block_container.restype = ctypes.c_int
-    gate.lib.carbonpy_skeleton_add_mgrid_container.argtypes = [
-        gate.handle_type,
-        gate.handle_type,
-    ]
-    gate.lib.carbonpy_skeleton_add_mgrid_container.restype = ctypes.c_int
+    gate.lib.carbonpy_skeleton_add_kernel.restype = ctypes.c_int
     gate.lib.carbonpy_skeleton_run.argtypes = [
         gate.handle_type,
         ctypes.c_int,
@@ -178,24 +155,3 @@ def register_skeleton_api(gate: Gate) -> None:
     gate.lib.carbonpy_skeleton_num_streams.argtypes = [gate.handle_type]
     gate.lib.carbonpy_skeleton_num_streams.restype = ctypes.c_int
 
-    gate.lib.carbonpy_dense_container_add_token.argtypes = [
-        gate.handle_type,
-        gate.handle_type,
-        ctypes.c_int,
-        ctypes.c_int,
-    ]
-    gate.lib.carbonpy_dense_container_add_token.restype = ctypes.c_int
-    gate.lib.carbonpy_block_container_add_token.argtypes = [
-        gate.handle_type,
-        gate.handle_type,
-        ctypes.c_int,
-        ctypes.c_int,
-    ]
-    gate.lib.carbonpy_block_container_add_token.restype = ctypes.c_int
-    gate.lib.carbonpy_mgrid_container_add_token.argtypes = [
-        gate.handle_type,
-        gate.handle_type,
-        ctypes.c_int,
-        ctypes.c_int,
-    ]
-    gate.lib.carbonpy_mgrid_container_add_token.restype = ctypes.c_int

@@ -172,6 +172,8 @@ class Mgrid:
         ref_factor: int = 2,
         sparsity_pattern_list=None,
         sparsity_pattern_origins=None,
+        cull_overlaps: bool = True,
+        strong_balance: bool = True,
     ) -> None:
         """Build a multi-resolution octree over ``system``.
 
@@ -184,6 +186,12 @@ class Mgrid:
           coordinates; non-zero == active. ``depth`` is taken from the list length.
         - ``sparsity_pattern_origins``: one ``(x, y, z)`` (tuple or ``Index_3d``) per level, the
           level-local offset where that mask's ``(0, 0, 0)`` sits. Defaults to ``(0, 0, 0)``.
+
+        The active set is derived from the masks with Neon's rules: any ``R^3`` block the mask
+        touches is activated whole, and every active block activates its parent voxel one
+        level coarser. ``cull_overlaps`` then removes refined voxels whose 26 neighbours are
+        all refined, and ``strong_balance`` activates intermediate levels so that neighbours
+        differ by at most one level. Both default to on, as in Neon.
         """
         self.system = system
         self.gate = system.gate
@@ -192,7 +200,13 @@ class Mgrid:
         self.handle = self.gate.handle_type()
 
         if sparsity_pattern_list is not None:
-            self._init_sparse(system, sparsity_pattern_list, sparsity_pattern_origins)
+            self._init_sparse(
+                system,
+                sparsity_pattern_list,
+                sparsity_pattern_origins,
+                cull_overlaps=cull_overlaps,
+                strong_balance=strong_balance,
+            )
             return
 
         rc = self.gate.lib.carbonpy_mgrid_new(
@@ -207,8 +221,10 @@ class Mgrid:
         if rc != 0:
             raise RuntimeError("carbonpy_mgrid_new failed")
 
-    def _init_sparse(self, system, masks, origins) -> None:
+    def _init_sparse(self, system, masks, origins, *, cull_overlaps, strong_balance) -> None:
         import numpy as np
+
+        from ._activation import neon_activation
 
         depth = len(masks)
         if depth <= 0:
@@ -218,19 +234,31 @@ class Mgrid:
         if len(origins) != depth:
             raise ValueError("Mgrid: sparsity_pattern_origins length must match sparsity_pattern_list")
 
+        user_origins = []
+        for lvl, mask in enumerate(masks):
+            if np.ndim(mask) != 3:
+                raise ValueError(
+                    f"Mgrid: level {lvl} mask must be 3-D, got shape {np.shape(mask)}"
+                )
+            o = origins[lvl]
+            user_origins.append(
+                (int(o.x), int(o.y), int(o.z)) if hasattr(o, "x") else tuple(int(v) for v in o)
+            )
+        levels = neon_activation(
+            masks,
+            user_origins,
+            self.finest,
+            self.ref_factor,
+            cull_overlaps=cull_overlaps,
+            strong_balance=strong_balance,
+        )
+
         shapes = np.zeros((depth, 3), dtype=np.int64)
         origins_arr = np.zeros((depth, 3), dtype=np.int64)
         flat_parts = []
-        for lvl, mask in enumerate(masks):
-            m = np.ascontiguousarray(mask, dtype=np.int32)
-            if m.ndim != 3:
-                raise ValueError(f"Mgrid: level {lvl} mask must be 3-D, got shape {m.shape}")
-            shapes[lvl] = m.shape
-            o = origins[lvl]
-            origins_arr[lvl] = (
-                (int(o.x), int(o.y), int(o.z)) if hasattr(o, "x") else tuple(int(v) for v in o)
-            )
-            flat_parts.append(m.reshape(-1))
+        for lvl, level_active in enumerate(levels):
+            shapes[lvl] = level_active.shape
+            flat_parts.append(level_active.reshape(-1).astype(np.int32))
 
         flat = (
             np.concatenate(flat_parts).astype(np.int32, copy=False)
@@ -265,6 +293,18 @@ class Mgrid:
             raise RuntimeError("carbonpy_mgrid_depth failed")
         return depth
 
+    @property
+    def num_levels(self) -> int:
+        """Neon-parity alias for ``depth``."""
+        return self.depth
+
+    @property
+    def dim(self):
+        """Finest-level extent as an ``Index_3d`` (Neon parity)."""
+        from ..index3d import Index_3d
+
+        return Index_3d(*self.finest)
+
     def level_extent(self, level: int) -> tuple:
         """Global (x, y, z) voxel extent of ``level`` (finest is level 0)."""
         r = self.ref_factor**level
@@ -286,19 +326,6 @@ class Mgrid:
         if rc != 0:
             raise RuntimeError("carbonpy_mgrid_get_span failed")
         return span
-
-    def kernel(
-        self,
-        driver,
-        level: int,
-        field,
-        *,
-        name: str = "carbon_kernel",
-        access=None,
-    ):
-        from ..kernel import mgrid_kernel
-
-        return mgrid_kernel(driver, self, level, field, name=name, access=access)
 
     def delete(self) -> None:
         if self.handle.value:

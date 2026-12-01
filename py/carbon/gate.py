@@ -28,6 +28,16 @@ class Gate:
 
         self.lib.carbonpy_system_new.argtypes = [ctypes.POINTER(self.handle_type)]
         self.lib.carbonpy_system_new.restype = ctypes.c_int
+        self.lib.carbonpy_system_new_devices.argtypes = [
+            ctypes.POINTER(self.handle_type),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_int,
+        ]
+        self.lib.carbonpy_system_new_devices.restype = ctypes.c_int
+        self.lib.carbonpy_system_gpu_count.argtypes = [self.handle_type]
+        self.lib.carbonpy_system_gpu_count.restype = ctypes.c_int
+        self.lib.carbonpy_system_device_id.argtypes = [self.handle_type, ctypes.c_int]
+        self.lib.carbonpy_system_device_id.restype = ctypes.c_int
         self.lib.carbonpy_system_delete.argtypes = [ctypes.POINTER(self.handle_type)]
         self.lib.carbonpy_system_delete.restype = ctypes.c_int
 
@@ -59,6 +69,7 @@ class Gate:
             CarbonBlockPartitionF64,
             CarbonBlockPartitionI32,
             CarbonBlockPartitionI64,
+            CarbonBlockPartitionU8,
             CarbonBlockSpan,
             CarbonDensePartition,
             CarbonDensePartitionF32,
@@ -71,6 +82,7 @@ class Gate:
             CarbonMgridPartitionF64,
             CarbonMgridPartitionI32,
             CarbonMgridPartitionI64,
+            CarbonMgridPartitionU8,
             _CarbonBlockPartitionLayout,
             _CarbonDensePartitionLayout,
             _CarbonMgridPartitionLayout,
@@ -137,11 +149,13 @@ class Gate:
         self.CarbonBlockPartitionF64 = CarbonBlockPartitionF64
         self.CarbonBlockPartitionI32 = CarbonBlockPartitionI32
         self.CarbonBlockPartitionI64 = CarbonBlockPartitionI64
+        self.CarbonBlockPartitionU8 = CarbonBlockPartitionU8
         self.CarbonMgridPartition = CarbonMgridPartition
         self.CarbonMgridPartitionF32 = CarbonMgridPartitionF32
         self.CarbonMgridPartitionF64 = CarbonMgridPartitionF64
         self.CarbonMgridPartitionI32 = CarbonMgridPartitionI32
         self.CarbonMgridPartitionI64 = CarbonMgridPartitionI64
+        self.CarbonMgridPartitionU8 = CarbonMgridPartitionU8
 
         self.lib.carbonpy_block_get_span.argtypes = [
             self.handle_type,
@@ -219,9 +233,17 @@ class Gate:
         ]
         self.lib.carbonpy_mgrid_field_get_cross_partition.restype = ctypes.c_int
 
-        from .container import register_container_api
+        from .driver import register_driver_api
 
-        register_container_api(self)
+        register_driver_api(self)
+
+        from .kernel import register_kernel_api
+
+        register_kernel_api(self)
+
+        from .sub_grid import register_sub_grid_api
+
+        register_sub_grid_api(self)
 
         from .skeleton import register_skeleton_api
 

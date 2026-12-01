@@ -319,9 +319,10 @@ MultiResBlock<SBlock>::MultiResBlock(System system,
 
   // 3b. child_block_id[l][g][b·VoxelCount + pitch]: per voxel of block b at level l (on GPU
   //     g), the level-(l-1) brick (on GPU g) containing that voxel's children. The voxel's
-  //     global coord (level-l units) is O + intra; the child brick is (R·global)/Mem. Set for
-  //     every voxel — correctness only matters for active voxels, and a non-refined voxel's
-  //     lookup naturally misses (-> kInvalid).
+  //     global coord (level-l units) is O + intra; the child brick is (R·global)/Mem. A
+  //     brick is Mem^3 > R^3 voxels, so the brick existing does not mean this voxel is
+  //     refined: the entry is set only when at least one of its R^3 children is active
+  //     (Neon's user block is R^3, so there the two coincide).
   child_block_id_host_.assign(static_cast<size_t>(depth),
                               std::vector<std::vector<uint32_t>>(n_gpus));
   for (int l = 1; l < depth; ++l) {
@@ -331,6 +332,7 @@ MultiResBlock<SBlock>::MultiResBlock(System system,
       table.assign(static_cast<size_t>(origins.size()) * static_cast<size_t>(VoxelCount),
                    detail::block::kInvalidBlockIdx);
       const auto& child_map = brick_map[static_cast<size_t>(l - 1)][g];
+      const int64_3d child_ext = descriptor_.level_extent(finest_extent, l - 1);
       for (uint32_t b = 0; b < origins.size(); ++b) {
         const int32_3d o = origins[b];
         for (int iz = 0; iz < MemZ; ++iz) {
@@ -343,7 +345,17 @@ MultiResBlock<SBlock>::MultiResBlock(System system,
               const int64_t cby = (R * gy) / MemY;
               const int64_t cbz = (R * gz) / MemZ;
               const auto it = child_map.find(BrickKey{cbx, cby, cbz});
-              if (it != child_map.end()) {
+              bool refined = false;
+              for (int64_t cz = 0; cz < R && !refined; ++cz) {
+                for (int64_t cy = 0; cy < R && !refined; ++cy) {
+                  for (int64_t cx = 0; cx < R && !refined; ++cx) {
+                    const int64_3d c{R * gx + cx, R * gy + cy, R * gz + cz};
+                    refined = c.x < child_ext.x && c.y < child_ext.y && c.z < child_ext.z &&
+                              is_active(l - 1, c);
+                  }
+                }
+              }
+              if (it != child_map.end() && refined) {
                 const int64_t pitch = static_cast<int64_t>(b) * static_cast<int64_t>(VoxelCount) +
                                       ix + static_cast<int64_t>(MemX) * iy +
                                       static_cast<int64_t>(MemX) * static_cast<int64_t>(MemY) * iz;

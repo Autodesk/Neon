@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "carbonpy/warp_partition_types.h"
 #include "carbonpy/warp_dense.h"
+#include "carbonpy/warp_partition_types.h"
 
 #if defined(__CUDACC__)
 #define CARBON_WARP_HD __device__ __host__ __forceinline__
@@ -12,33 +12,14 @@
 #define CARBON_WARP_HD inline
 #endif
 
-namespace wp {
+namespace carbon_warp {
 
 static constexpr int kBlockMemX = 8;
 static constexpr int kBlockMemY = 8;
 static constexpr int kBlockMemZ = 8;
 static constexpr int kBlockVoxelCount = kBlockMemX * kBlockMemY * kBlockMemZ;
 
-struct CarbonBlockSpan {
-  uint64_t bitmask_ptr;
-  uint64_t connectivity_ptr;
-  uint64_t origins_ptr;
-  uint32_t block_count;
-  uint32_t n_internal;
-  uint32_t iter_block_count;
-  int32_t mem_x;
-  int32_t mem_y;
-  int32_t mem_z;
-
-  CARBON_WARP_HD CarbonBlockSpan() = default;
-
-  CARBON_WARP_HD CarbonBlockSpan(const char* bytes,
-                                 size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
-};
+// CarbonBlockSpan is defined in warp_partition_types.h so block partitions can embed it.
 
 CARBON_WARP_HD auto
 carbon_block_voxel_pitch(int x,
@@ -59,7 +40,8 @@ carbon_block_is_active(const CarbonBlockSpan& span,
   struct BitMaskWords {
     uint32_t words[16];
   };
-  const auto* masks = reinterpret_cast<const BitMaskWords*>(static_cast<uintptr_t>(span.bitmask_ptr));
+  const auto* masks =
+      reinterpret_cast<const BitMaskWords*>(static_cast<uintptr_t>(span.bitmask_ptr));
   const int pitch = carbon_block_voxel_pitch(x, y, z);
   const uint32_t word = masks[block_idx].words[pitch / 32];
   return (word & (1U << (pitch % 32))) != 0U;
@@ -68,8 +50,7 @@ carbon_block_is_active(const CarbonBlockSpan& span,
 CARBON_WARP_HD auto
 carbon_block_view_block_idx(const CarbonBlockSpan& span,
                             uint32_t iter_idx) -> uint32_t {
-  (void)span;
-  return iter_idx;
+  return span.iter_block_offset + iter_idx;
 }
 
 CARBON_WARP_HD auto
@@ -140,12 +121,12 @@ carbon_block_linear_offset([[maybe_unused]] const CarbonBlockSpan& span,
                            int z,
                            int components,
                            int component_id) -> int64_t {
-  const int64_t in_block = static_cast<int64_t>(x) +
-                           static_cast<int64_t>(kBlockMemX) * static_cast<int64_t>(y) +
-                           static_cast<int64_t>(kBlockMemX) * static_cast<int64_t>(kBlockMemY) *
-                               static_cast<int64_t>(z);
-  const int64_t block_card_pitch = static_cast<int64_t>(block_idx) * static_cast<int64_t>(components) +
-                                   static_cast<int64_t>(component_id);
+  const int64_t in_block =
+      static_cast<int64_t>(x) + static_cast<int64_t>(kBlockMemX) * static_cast<int64_t>(y) +
+      static_cast<int64_t>(kBlockMemX) * static_cast<int64_t>(kBlockMemY) * static_cast<int64_t>(z);
+  const int64_t block_card_pitch =
+      static_cast<int64_t>(block_idx) * static_cast<int64_t>(components) +
+      static_cast<int64_t>(component_id);
   return block_card_pitch * static_cast<int64_t>(kBlockVoxelCount) + in_block;
 }
 
@@ -236,6 +217,18 @@ carbon_block_partition_read_i64(const CarbonBlockPartitionI64& part,
   return mem[carbon_block_linear_offset(span, block_idx, x, y, z, part.components, component_id)];
 }
 
+CARBON_WARP_HD auto
+carbon_block_partition_read_u8(const CarbonBlockPartitionU8& part,
+                               const CarbonBlockSpan& span,
+                               uint32_t block_idx,
+                               int x,
+                               int y,
+                               int z,
+                               int component_id) -> uint8_t {
+  auto* mem = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(part.data_ptr));
+  return mem[carbon_block_linear_offset(span, block_idx, x, y, z, part.components, component_id)];
+}
+
 CARBON_WARP_HD void
 carbon_block_partition_write_i64(const CarbonBlockPartitionI64& part,
                                  const CarbonBlockSpan& span,
@@ -249,16 +242,31 @@ carbon_block_partition_write_i64(const CarbonBlockPartitionI64& part,
   mem[carbon_block_linear_offset(span, block_idx, x, y, z, part.components, component_id)] = value;
 }
 
+CARBON_WARP_HD void
+carbon_block_partition_write_u8(const CarbonBlockPartitionU8& part,
+                                const CarbonBlockSpan& span,
+                                uint32_t block_idx,
+                                int x,
+                                int y,
+                                int z,
+                                int component_id,
+                                uint8_t value) {
+  auto* mem = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(part.data_ptr));
+  mem[carbon_block_linear_offset(span, block_idx, x, y, z, part.components, component_id)] = value;
+}
+
 struct CarbonBlockIdx {
   uint32_t block_idx;
   int32_t x;
   int32_t y;
   int32_t z;
 
-  CARBON_WARP_HD CarbonBlockIdx() = default;
+  CARBON_WARP_HD
+  CarbonBlockIdx() = default;
 
-  CARBON_WARP_HD CarbonBlockIdx(const char* bytes,
-                                size_t n) {
+  CARBON_WARP_HD
+  CarbonBlockIdx(const char* bytes,
+                 size_t n) {
     if (n == sizeof(*this)) {
       memcpy(this, bytes, n);
     }
@@ -321,44 +329,63 @@ carbon_block_partition_read_i64(const CarbonBlockPartitionI64& part,
                                          component_id);
 }
 
+CARBON_WARP_HD auto
+carbon_block_partition_read_u8(const CarbonBlockPartitionU8& part,
+                               const CarbonBlockSpan& span,
+                               const CarbonBlockIdx& idx,
+                               int component_id) -> uint8_t {
+  return carbon_block_partition_read_u8(part, span, idx.block_idx, idx.x, idx.y, idx.z,
+                                        component_id);
+}
+
 CARBON_WARP_HD void
 carbon_block_partition_write_f32(const CarbonBlockPartitionF32& part,
-                                   const CarbonBlockSpan& span,
-                                   const CarbonBlockIdx& idx,
-                                   int component_id,
-                                   float value) {
+                                 const CarbonBlockSpan& span,
+                                 const CarbonBlockIdx& idx,
+                                 int component_id,
+                                 float value) {
   carbon_block_partition_write_f32(part, span, idx.block_idx, idx.x, idx.y, idx.z, component_id,
                                    value);
 }
 
 CARBON_WARP_HD void
 carbon_block_partition_write_f64(const CarbonBlockPartitionF64& part,
-                                   const CarbonBlockSpan& span,
-                                   const CarbonBlockIdx& idx,
-                                   int component_id,
-                                   double value) {
+                                 const CarbonBlockSpan& span,
+                                 const CarbonBlockIdx& idx,
+                                 int component_id,
+                                 double value) {
   carbon_block_partition_write_f64(part, span, idx.block_idx, idx.x, idx.y, idx.z, component_id,
                                    value);
 }
 
 CARBON_WARP_HD void
 carbon_block_partition_write_i32(const CarbonBlockPartitionI32& part,
-                                   const CarbonBlockSpan& span,
-                                   const CarbonBlockIdx& idx,
-                                   int component_id,
-                                   int32_t value) {
+                                 const CarbonBlockSpan& span,
+                                 const CarbonBlockIdx& idx,
+                                 int component_id,
+                                 int32_t value) {
   carbon_block_partition_write_i32(part, span, idx.block_idx, idx.x, idx.y, idx.z, component_id,
                                    value);
 }
 
 CARBON_WARP_HD void
 carbon_block_partition_write_i64(const CarbonBlockPartitionI64& part,
-                                   const CarbonBlockSpan& span,
-                                   const CarbonBlockIdx& idx,
-                                   int component_id,
-                                   int64_t value) {
+                                 const CarbonBlockSpan& span,
+                                 const CarbonBlockIdx& idx,
+                                 int component_id,
+                                 int64_t value) {
   carbon_block_partition_write_i64(part, span, idx.block_idx, idx.x, idx.y, idx.z, component_id,
                                    value);
+}
+
+CARBON_WARP_HD void
+carbon_block_partition_write_u8(const CarbonBlockPartitionU8& part,
+                                const CarbonBlockSpan& span,
+                                const CarbonBlockIdx& idx,
+                                int component_id,
+                                uint8_t value) {
+  carbon_block_partition_write_u8(part, span, idx.block_idx, idx.x, idx.y, idx.z, component_id,
+                                  value);
 }
 
 static constexpr uint32_t kCarbonInvalidBlockIdx = 0xFFFFFFFFU;
@@ -440,50 +467,52 @@ carbon_block_neighbour_resolve(const CarbonBlockSpan& span,
   return true;
 }
 
-#define CARBON_DEFINE_BLOCK_NEIGHBOUR(TypeName, ValueType, ReadFn)                       \
-  CARBON_WARP_HD auto carbon_block_neighbour_##TypeName(                               \
-      const CarbonBlockPartition##TypeName& part,                                      \
-      const CarbonBlockSpan& span,                                                     \
-      const CarbonBlockIdx& idx,                                                       \
-      int ox,                                                                          \
-      int oy,                                                                          \
-      int oz,                                                                          \
-      int component_id) -> CarbonNeighbourValue##TypeName {                            \
-    CarbonNeighbourValue##TypeName out{};                                              \
-    uint32_t target_block = 0U;                                                        \
-    int tx = 0;                                                                        \
-    int ty = 0;                                                                        \
-    int tz = 0;                                                                        \
-    if (!carbon_block_neighbour_resolve(span, idx.block_idx, idx.x, idx.y, idx.z, ox, oy, oz, \
-                                       target_block, tx, ty, tz)) {                    \
-      return out;                                                                      \
-    }                                                                                  \
-    out.value = ReadFn(part, span, target_block, tx, ty, tz, component_id);            \
-    out.valid = 1;                                                                     \
-    return out;                                                                        \
-  }                                                                                    \
-  CARBON_WARP_HD auto carbon_block_read_ngh_##TypeName(                                \
-      const CarbonBlockPartition##TypeName& part,                                      \
-      const CarbonBlockSpan& span,                                                     \
-      const CarbonBlockIdx& idx,                                                       \
-      int ox,                                                                          \
-      int oy,                                                                          \
-      int oz,                                                                          \
-      int component_id,                                                                \
-      ValueType alternative) -> ValueType {                                            \
-    return carbon_neighbour_value_or_##TypeName(                                       \
-        carbon_block_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id),  \
-        alternative);                                                                  \
+#define CARBON_DEFINE_BLOCK_NEIGHBOUR(TypeName, ValueType, ReadFn)                                \
+  CARBON_WARP_HD auto carbon_block_neighbour_##TypeName(                                          \
+      const CarbonBlockPartition##TypeName& part, const CarbonBlockSpan& span,                    \
+      const CarbonBlockIdx& idx, int ox, int oy, int oz, int component_id)                        \
+      -> CarbonNeighbourValue##TypeName {                                                         \
+    CarbonNeighbourValue##TypeName out{};                                                         \
+    uint32_t target_block = 0U;                                                                   \
+    int tx = 0;                                                                                   \
+    int ty = 0;                                                                                   \
+    int tz = 0;                                                                                   \
+    if (!carbon_block_neighbour_resolve(span, idx.block_idx, idx.x, idx.y, idx.z, ox, oy, oz,     \
+                                        target_block, tx, ty, tz)) {                              \
+      return out;                                                                                 \
+    }                                                                                             \
+    out.value = ReadFn(part, span, target_block, tx, ty, tz, component_id);                       \
+    out.valid = 1;                                                                                \
+    return out;                                                                                   \
+  }                                                                                               \
+  CARBON_WARP_HD auto carbon_block_read_ngh_##TypeName(                                           \
+      const CarbonBlockPartition##TypeName& part, const CarbonBlockSpan& span,                    \
+      const CarbonBlockIdx& idx, int ox, int oy, int oz, int component_id, ValueType alternative) \
+      -> ValueType {                                                                              \
+    return carbon_neighbour_value_or_##TypeName(                                                  \
+        carbon_block_neighbour_##TypeName(part, span, idx, ox, oy, oz, component_id),             \
+        alternative);                                                                             \
   }
 
-CARBON_DEFINE_BLOCK_NEIGHBOUR(F32, float, carbon_block_partition_read_f32)
-CARBON_DEFINE_BLOCK_NEIGHBOUR(F64, double, carbon_block_partition_read_f64)
-CARBON_DEFINE_BLOCK_NEIGHBOUR(I32, int32_t, carbon_block_partition_read_i32)
-CARBON_DEFINE_BLOCK_NEIGHBOUR(I64, int64_t, carbon_block_partition_read_i64)
+CARBON_DEFINE_BLOCK_NEIGHBOUR(F32,
+                              float,
+                              carbon_block_partition_read_f32)
+CARBON_DEFINE_BLOCK_NEIGHBOUR(F64,
+                              double,
+                              carbon_block_partition_read_f64)
+CARBON_DEFINE_BLOCK_NEIGHBOUR(I32,
+                              int32_t,
+                              carbon_block_partition_read_i32)
+CARBON_DEFINE_BLOCK_NEIGHBOUR(I64,
+                              int64_t,
+                              carbon_block_partition_read_i64)
+CARBON_DEFINE_BLOCK_NEIGHBOUR(U8,
+                              uint8_t,
+                              carbon_block_partition_read_u8)
 
 #undef CARBON_DEFINE_BLOCK_NEIGHBOUR
 
-}  // namespace wp
+}  // namespace carbon_warp
 
 #if !defined(__CUDA_ARCH__)
 #include "carbonpy/pod_layout_checks.h"

@@ -11,11 +11,13 @@ from .system import System
 from .dense import Dense, DenseField
 from .block import Block, BlockField
 from .multires import Mgrid, MgridField
-from .kernel import BoundKernel, block_kernel, build_bound_kernel, dense_kernel, kernel, mgrid_kernel
-from .loader import Loader
+from .driver import CudaDriver
+from .kernel import Kernel, kernel
+from .loader import AccessMode, AccessPattern, ArrayHandle, Handle, Loader, ValueHandle
 from .report import Report
 from .skeleton import Skeleton
 from .skeleton_config import OCC, SkeletonConfig
+from .sub_grid import SubGrid, SubGridField
 
 if TYPE_CHECKING:
     import warp as wp
@@ -30,53 +32,46 @@ __all__ = [
     "BlockField",
     "Mgrid",
     "MgridField",
-    "dense_kernel",
-    "block_kernel",
-    "mgrid_kernel",
+    "SubGrid",
+    "SubGridField",
+    "AccessMode",
+    "AccessPattern",
+    "CudaDriver",
+    "ArrayHandle",
+    "Handle",
+    "Kernel",
     "kernel",
-    "BoundKernel",
-    "build_bound_kernel",
     "Loader",
+    "ValueHandle",
     "Report",
     "Skeleton",
     "SkeletonConfig",
     "OCC",
     "init",
     "init_warp",
-    "install_neon_aliases",
+    "ops",
+    "configure_warp_module",
     "WARP_BRANCH",
+    "WARP_COMMIT",
     "WARP_REPO",
 ]
 
+from . import codegen  # noqa: E402
+from . import ops  # noqa: E402
+from .warp_api import configure_warp_module  # noqa: E402
+
 WARP_REPO = "https://github.com/nvlukasz/warp.git"
-WARP_BRANCH = "external-source-support-update2"
+WARP_BRANCH = "external-source-preview"
+WARP_COMMIT = "4fa2680b1"
 
 
 def init_warp() -> None:
     import warp as wp
 
     wp.init()
-    wp.build.set_cpp_standard("c++17")
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    include_dir = os.path.join(repo_root, "libcarbonpy", "include")
-    wp.build.add_include_directory(include_dir)
-    wp.build.add_preprocessor_macro_definition("CARBON_WARP_COMPILATION")
-    wp.build.clear_kernel_cache()
-
     from .warp_builtins import register_carbon_warp_types
 
     register_carbon_warp_types()
-
-
-def install_neon_aliases() -> None:
-    """Expose ``wp.neon_*`` builtins backed by Carbon (call after :func:`init_warp`).
-
-    Lets code written against Neon's Warp builtins run unchanged on Carbon. Idempotent-ish:
-    re-registering simply re-adds the overloads, so prefer calling once per process.
-    """
-    from .warp_builtins import register_neon_aliases
-
-    register_neon_aliases()
 
 
 def init(enable_warp: bool = False) -> Gate:
@@ -86,4 +81,10 @@ def init(enable_warp: bool = False) -> Gate:
         raise RuntimeError(f"carbonpy_init failed with code {rc}")
     if enable_warp:
         init_warp()
+        # Configure the caller's module so its @wp.kernel definitions see Carbon headers.
+        from .warp_api import configure_warp_module
+
+        caller = __import__("sys")._getframe(1).f_globals.get("__name__")
+        if caller:
+            configure_warp_module(caller)
     return gate

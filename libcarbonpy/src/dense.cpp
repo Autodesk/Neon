@@ -34,12 +34,7 @@ make_dense_stencil(int halo_radius) -> carbon::Stencil {
     return carbon::Stencil{};
   }
   const std::vector<carbon::int32_3d> points{
-      {-1, 0, 0},
-      {1, 0, 0},
-      {0, -1, 0},
-      {0, 1, 0},
-      {0, 0, -1},
-      {0, 0, 1},
+      {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1},
   };
   return carbon::Stencil{points};
 }
@@ -71,8 +66,7 @@ fill_dense_span(carbon::Dense* dense,
   out_span->global_x = global.x;
   out_span->global_y = global.y;
   out_span->global_z = global.z;
-  out_span->boundary_mode =
-      span.boundary_mode() == carbon::BoundaryMode::PeriodicZ ? 1 : 0;
+  out_span->boundary_mode = span.boundary_mode() == carbon::BoundaryMode::PeriodicZ ? 1 : 0;
   out_span->data_view = static_cast<int32_t>(int_to_view(data_view));
   return 0;
 }
@@ -119,32 +113,18 @@ namespace {
 using carbonpy::detail::dispatch_dtype;
 using carbonpy::detail::FieldBox;
 
-// Component counts instantiated for Dense fields. 1-4 cover the Cartesian
-// scalar/vector fields; 7/9/15/19/27 cover the LBM lattice sizes (D3Q7, D2Q9,
-// D3Q15, D3Q19, D3Q27) so XLB distribution / missing-mask fields allocate.
-#define CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(X) \
-  X(1)                                           \
-  X(2)                                           \
-  X(3)                                           \
-  X(4)                                           \
-  X(7)                                           \
-  X(9)                                           \
-  X(15)                                          \
-  X(19)                                          \
-  X(27)
-
 template <typename T>
 auto
 dense_field_new(carbon::Dense* dense,
                 int components,
                 void** out_field) -> int {
   switch (components) {
-#define CARBON_CASE(C)                                        \
-  case C:                                                     \
-    *out_field = new carbon::Dense::Field<T, C>(              \
-        dense->newField<T, C>(carbon::MemorySide::Device, "f")); \
+#define CARBON_CASE(C)                                                                          \
+  case C:                                                                                       \
+    *out_field =                                                                                \
+        new carbon::Dense::Field<T, C>(dense->newField<T, C>(carbon::MemorySide::Device, "f")); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -163,11 +143,11 @@ dense_halo_new(void* field,
                int components,
                void** out_halo) -> int {
   switch (components) {
-#define CARBON_CASE(C)                                                          \
-  case C:                                                                       \
+#define CARBON_CASE(C)                                                                    \
+  case C:                                                                                 \
     *out_halo = new carbon::Halo<T, C>(*static_cast<carbon::Dense::Field<T, C>*>(field)); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -177,13 +157,13 @@ dense_halo_new(void* field,
 template <typename T>
 auto
 dense_halo_delete(void* halo,
-                    int components) -> int {
+                  int components) -> int {
   switch (components) {
-#define CARBON_CASE(C)                              \
-  case C:                                           \
-    delete static_cast<carbon::Halo<T, C>*>(halo);  \
+#define CARBON_CASE(C)                             \
+  case C:                                          \
+    delete static_cast<carbon::Halo<T, C>*>(halo); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -196,15 +176,15 @@ dense_halo_run(void* halo,
                int components,
                carbon::System* system) -> int {
   switch (components) {
-#define CARBON_CASE(C)                                     \
-  case C: {                                                \
-    auto* h = static_cast<carbon::Halo<T, C>*>(halo);      \
-    carbon::Stream stream = system->stream();              \
-    (*h)(stream);                                          \
-    stream.wait();                                         \
-    return 0;                                              \
+#define CARBON_CASE(C)                                \
+  case C: {                                           \
+    auto* h = static_cast<carbon::Halo<T, C>*>(halo); \
+    carbon::Stream stream = system->stream();         \
+    (*h)(stream);                                     \
+    stream.wait();                                    \
+    return 0;                                         \
   }
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -216,11 +196,11 @@ auto
 dense_field_delete(void* field,
                    int components) -> int {
   switch (components) {
-#define CARBON_CASE(C)                                        \
-  case C:                                                     \
-    delete static_cast<carbon::Dense::Field<T, C>*>(field);   \
+#define CARBON_CASE(C)                                      \
+  case C:                                                   \
+    delete static_cast<carbon::Dense::Field<T, C>*>(field); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -311,10 +291,10 @@ dense_get_partition(void* field,
                     int device,
                     CarbonDensePartition* out_part) -> int {
   switch (components) {
-#define CARBON_CASE(C)                                                              \
-  case C:                                                                           \
+#define CARBON_CASE(C) \
+  case C:              \
     return dense_set_partition(static_cast<carbon::Dense::Field<T, C>*>(field), device, out_part);
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;

@@ -155,8 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     ):
         ix, iy, iz = wp.tid()
         pixel = src[iz * img_width + ix]
-        cell = wp.carbon.set(span, ix, iy, iz)
-        wp.carbon.write(part, span, cell, 0, pixel)
+        cell = carbon.ops.set(span, ix, iy, iz)
+        carbon.ops.write(part, span, cell, 0, pixel)
 
     wp.launch(
         upload_row_image,
@@ -188,8 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         z = iz + dz
         if x < 0 or x >= img_width or z < 0 or z >= img_height:
             return wp.float32(-1.0)
-        cell = wp.carbon.set(span, x, iy, z)
-        return wp.carbon.read(part, span, cell, 0)
+        cell = carbon.ops.set(span, x, iy, z)
+        return carbon.ops.read(part, span, cell, 0)
 
     @wp.kernel
     def median_filter(
@@ -201,8 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         img_height: int,
     ):
         ix, iy, iz = wp.tid()
-        cell = wp.carbon.set(in_span, ix, iy, iz)
-        b0 = wp.carbon.read(in_part, in_span, cell, 0)
+        cell = carbon.ops.set(in_span, ix, iy, iz)
+        b0 = carbon.ops.read(in_part, in_span, cell, 0)
         n = int(1)
         b1 = b0
         b2 = b0
@@ -433,8 +433,8 @@ def main(argv: list[str] | None = None) -> int:
             median = b3
         if mid == 4:
             median = b4
-        out_cell = wp.carbon.set(out_span, ix, iy, iz)
-        wp.carbon.write(out_part, out_span, out_cell, 0, median)
+        out_cell = carbon.ops.set(out_span, ix, iy, iz)
+        carbon.ops.write(out_part, out_span, out_cell, 0, median)
 
     wp.launch(
         median_filter,
@@ -452,8 +452,8 @@ def main(argv: list[str] | None = None) -> int:
         out: wp.array(dtype=wp.float32),
     ):
         ix, iy, iz = wp.tid()
-        cell = wp.carbon.set(span, ix, iy, iz)
-        out[iz * img_width + ix] = wp.carbon.read(part, span, cell, 0)
+        cell = carbon.ops.set(span, ix, iy, iz)
+        out[iz * img_width + ix] = carbon.ops.read(part, span, cell, 0)
 
     flat_count = width * height
     clean_gpu = wp.zeros(flat_count, dtype=wp.float32, device="cuda:0")

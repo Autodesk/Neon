@@ -137,7 +137,7 @@ class DenseField:
                 ptr=int(part.data_ptr),
                 dtype=self.dtype,
                 shape=(n_elem,),
-                device=f"cuda:{dev}",
+                device=self.dense.system.get_device_name(dev),
             )
             host = wp_buf.numpy().reshape(c, haloed_z, pitch_xy)
             # Drop xy padding, split the packed xy slab into (y, x), and keep only the
@@ -273,6 +273,12 @@ class Dense:
             dtype = wp.float32
         return DenseField(self, components, dtype)
 
+    def new_sub_grid(self, labels: DenseField, mask=(1,), name: str = "sub_grid"):
+        """SubGrid of the owned cells whose ``uint8`` label is in ``mask`` (label values)."""
+        from ..sub_grid import SubGrid
+
+        return SubGrid(self, labels, mask, name)
+
     def get_span(self, device: int = 0, data_view: int = 0):
         span = self.gate.CarbonDenseSpan()
         rc = self.gate.lib.carbonpy_dense_get_span(
@@ -281,18 +287,6 @@ class Dense:
         if rc != 0:
             raise RuntimeError("carbonpy_dense_get_span failed")
         return span
-
-    def kernel(
-        self,
-        driver,
-        fields,
-        *,
-        name: str = "carbon_kernel",
-        access=None,
-    ):
-        from ..kernel import dense_kernel
-
-        return dense_kernel(driver, self, fields, name=name, access=access)
 
     def delete(self) -> None:
         if self.handle.value:
