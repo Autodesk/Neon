@@ -1,7 +1,7 @@
 {
   "schema": "carbon-cg-report-v1",
   "benchmark": "cg_poisson",
-  "timestamp_utc": "2026-12-01T10:59:35Z",
+  "timestamp_utc": "2026-12-01T11:42:36Z",
   "config": {
     "nx": 320,
     "ny": 320,
@@ -39,20 +39,20 @@
     "iterations": 350,
     "converged": false,
     "r0_norm": 452.54833995939043,
-    "final_residual": 8797.1619814919377,
+    "final_residual": 1.3741676994330065e-14,
     "timed_iters": 300,
-    "timing_seconds": 0.287271837,
+    "timing_seconds": 0.287341002,
     "cells": 32768000,
-    "mdofs": 34219.85288,
-    "mdofs_per_gpu": 11406.61763,
-    "iteration_ms": {"median": 0.951276, "mean": 0.95757279, "min": 0.9207405, "max": 1.899532, "stddev": 0.07747665961},
-    "issue_ms": {"median": 0.02726675, "mean": 0.02769916667, "min": 0.0264605, "max": 0.0824915},
+    "mdofs": 34211.61593,
+    "mdofs_per_gpu": 11403.87198,
+    "iteration_ms": {"median": 0.955269, "mean": 0.95780334, "min": 0.953759, "max": 1.303664, "stddev": 0.02844546207},
+    "issue_ms": {"median": 0.0254385, "mean": 0.02596175667, "min": 0.0248825, "max": 0.077372},
     "repetitions": {
       "count": 3,
       "iters_per_rep": 100,
-      "seconds": [0.095046363, 0.09510069, 0.097124784],
-      "mdofs": [34475.8063, 34456.11173, 33738.04157],
-      "median_ms": [0.9509705, 0.951151, 0.951887]
+      "seconds": [0.095540732, 0.095533047, 0.096267223],
+      "mdofs": [34297.41359, 34300.17259, 34038.58445],
+      "median_ms": [0.955264, 0.95522675, 0.95538425]
     }
   }
 }

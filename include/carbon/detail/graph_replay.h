@@ -34,6 +34,12 @@
  * @ref carbon::Skeleton only builds the stream list for the intra-process path
  * and otherwise falls back to eager launch.
  *
+ * Capture freezes host-side issue state (kernel args, reduction slot indices /
+ * @c view_cursor , etc.). Values that must change every replay — notably
+ * replicated-combine inbox epochs — belong on the device (see
+ * @c publish_combine_kernel 's epoch counter), not as host integers captured
+ * into the graph.
+ *
  * Under the SYCL backend the whole type degrades to a no-op stub whose
  * @ref supported() returns @c false, so callers can reference it unconditionally
  * and branch on @ref supported() at runtime.

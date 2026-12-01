@@ -766,7 +766,9 @@ build_update_p(const Grid& grid,
       std::move(name));
 }
 
-// Device-scalar UpdateP: beta = first ? 0 : rr_cur / rr_old (PatternScalar style).
+// Device-scalar UpdateP: beta = 0 when rr_old is still cleared (first CG step), else
+// rr_cur / rr_old. Do not bake a host `first_iter` bool into the device lambda — under
+// CUDA graphs that value is frozen at capture (always true) and CG never applies beta.
 template <typename Grid>
 [[nodiscard]] auto
 build_update_p_device(const Grid& grid,
@@ -776,20 +778,19 @@ build_update_p_device(const Grid& grid,
                                                     1>& r,
                       carbon::ReductionResult<double>& rr_cur,
                       carbon::ReductionResult<double>& rr_old,
-                      bool& first_iter,
                       std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
   return carbon::Kernel::compute(
       grid,
-      [&p, &r, &rr_cur, &rr_old, &first_iter](carbon::KernelLoader& loader) {
+      [&p, &r, &rr_cur, &rr_old](carbon::KernelLoader& loader) {
         auto p_p = loader.read_write(p);
         const auto r_p = loader.read(r);
         const auto cur = loader.read_scalar(rr_cur);
         const auto old = loader.read_scalar(rr_old);
-        const bool first = first_iter;
-        return [p_p, r_p, cur, old, first] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
-          const double beta = first ? 0.0 : (cur.value() / old.value());
+        return [p_p, r_p, cur, old] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
+          const double old_v = old.value();
+          const double beta = (old_v == 0.0) ? 0.0 : (cur.value() / old_v);
           p_p.write(s, idx, 0, r_p.read(s, idx, 0) + beta * p_p.read(s, idx, 0));
         };
       },
@@ -1027,10 +1028,9 @@ append_device_iteration(carbon::Skeleton& sk,
                         carbon::ReductionResult<double>& rr_cur,
                         carbon::ReductionResult<double>& rr_old,
                         carbon::ReductionResult<double>& pAp,
-                        bool& first_iter,
                         bool fused_dots,
                         carbon::reduce::ReduceOptions reduce_opts) -> void {
-  sk.add(build_update_p_device(grid, p, r, rr_cur, rr_old, first_iter, "p:=r+beta*p"));
+  sk.add(build_update_p_device(grid, p, r, rr_cur, rr_old, "p:=r+beta*p"));
   if (fused_dots) {
     sk.add(build_matvec_pAp(grid, p, s_field, invh2, pAp, reduce_opts, "s:=Ap,<p,Ap>"));
     sk.add(build_update_x_r_rr_device(grid, u, r, p, s_field, rr_cur, pAp, rr_old, reduce_opts,
@@ -1318,7 +1318,11 @@ run_cg(Grid& grid,
   }
   carbon::reduce::ReductionResultOptions scalar_opts{};
   if (device_scalars) {
-    scalar_opts.slots = 2U;  // lagged host wait_value for convergence without mid-pair sync
+    // Lagged wait_value needs a 2-slot ring. CUDA graphs freeze the device/host
+    // pointers that read_scalar / D2H bake at capture — a ring leaves consumers
+    // stuck on the capture-time slot while producers write the other. Force one
+    // slot when graphing; residual checks sync each pair (no lag-1 pipeline).
+    scalar_opts.slots = opts.cuda_graph ? 1U : 2U;
   }
   carbon::ReductionResult<double> delta_new(sys, scalar_opts);
   carbon::ReductionResult<double> delta_old(sys, scalar_opts);
@@ -1385,14 +1389,12 @@ run_cg(Grid& grid,
     }
   }
 
-  bool first_half = true;
-  bool never_first = false;
   carbon::Skeleton iter_pair(sys, iter_opts);
   if (device_scalars) {
     append_device_iteration(iter_pair, grid, u, r, p, s_field, invh2, delta_new, delta_old, pAp,
-                            first_half, opts.fused_dots, reduce_opts);
+                            opts.fused_dots, reduce_opts);
     append_device_iteration(iter_pair, grid, u, r, p, s_field, invh2, delta_old, delta_new, pAp,
-                            never_first, opts.fused_dots, reduce_opts);
+                            opts.fused_dots, reduce_opts);
     iter_pair.compile();
   }
 
@@ -1499,31 +1501,24 @@ run_cg(Grid& grid,
     // work. On convergence pair k has already been enqueued; it runs to completion and is
     // counted. --sync-check restores the drain-every-pair behaviour.
     //
-    // CUDA graphs bake ReductionResult slot_done events into the capture, so host
-    // Event::synchronize on those handles fails after instantiate. Keep the same lag-1
-    // pipeline with a ping-pong of fresh events recorded on the Skeleton origin stream
-    // *after* each cudaGraphLaunch; host_value() then reads the slot the graph D2H'd.
+    // CUDA graphs bake ReductionResult slot indices / slot_done events at capture, so
+    // lag-1 pipelining cannot rotate host slots across replays. After each
+    // cudaGraphLaunch, record+sync a fresh origin-stream event and peek lag 0 (the
+    // single host slot the graph D2H's every replay).
     const bool async_check = !opts.sync_check;
     const bool graph_async = opts.cuda_graph && async_check;
-    carbon::Event graph_pair_done[2] = {sys.event(), sys.event()};
-    size_t graph_pair_idx = 0;
+    carbon::Event graph_pair_done = sys.event();
     for (; iter + 1 < opts.max_iter && !converged; iter += 2) {
       CARBON_HALO_NVTX_PUSH("cg_iter_pair");
       const auto iter_t0 = std::chrono::steady_clock::now();
       const bool collect_timing = iter >= opts.warmup;
       iter_pair.run();
-      first_half = false;
       const auto issue_t1 = std::chrono::steady_clock::now();
       size_t checked_iter = iter + 2;
       if (graph_async) {
-        const size_t cur = graph_pair_idx % 2U;
-        graph_pair_done[cur].record(iter_pair.streams()[0]);
-        if (graph_pair_idx > 0U) {
-          graph_pair_done[(graph_pair_idx - 1U) % 2U].synchronize();
-          delta_new_h = delta_new.host_value();
-          checked_iter = iter;
-        }
-        ++graph_pair_idx;
+        graph_pair_done.record(iter_pair.streams()[0]);
+        graph_pair_done.synchronize();
+        delta_new_h = delta_new.value_at_lag(carbon::DataView::Standard, /*lag=*/0U);
       } else if (async_check) {
         delta_new_h = delta_new.wait_value(carbon::DataView::Standard, /*lag=*/1U);
         checked_iter = iter;
@@ -1553,15 +1548,8 @@ run_cg(Grid& grid,
       }
       CARBON_HALO_NVTX_POP();
     }
-    if (graph_async && graph_pair_idx > 0U) {
-      const auto drain_t0 = std::chrono::steady_clock::now();
-      graph_pair_done[(graph_pair_idx - 1U) % 2U].synchronize();
-      delta_new_h = delta_new.host_value();
-      const double drain_ms = ms_between(drain_t0, std::chrono::steady_clock::now());
-      if (!iteration_ms.empty()) {
-        iteration_ms[iteration_ms.size() - 2U] += drain_ms * 0.5;
-        iteration_ms.back() += drain_ms * 0.5;
-      }
+    if (graph_async) {
+      // Already drained each pair above; nothing left to wait on.
     } else if (async_check && iter > 0U) {
       // Drain the last enqueued pair; its time belongs to the timed window.
       const auto drain_t0 = std::chrono::steady_clock::now();

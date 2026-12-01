@@ -31,9 +31,9 @@
       "two_way_extended": NaN
     },
     "device_graph_fused_cuda": {
-      "none": 0.833117854070345,
-      "standard": 0.8901135886798531,
-      "extended": 0.889149483778276,
+      "none": 0.8063575239621915,
+      "standard": 0.8545132350588885,
+      "extended": 0.8259195696471681,
       "two_way_extended": NaN
     }
   },
@@ -69,9 +69,9 @@
       "two_way_extended": null
     },
     "device_graph_fused_cuda": {
-      "none": 69032.04848,
-      "standard": 73754.70842,
-      "extended": 73674.8228,
+      "none": 66814.69064,
+      "standard": 70804.86726,
+      "extended": 68435.59947,
       "two_way_extended": null
     }
   },

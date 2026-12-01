@@ -353,6 +353,7 @@ carbon_add_cuda_unit_test(skeleton_initial_halo)
 carbon_add_cuda_unit_test(skeleton_cuda_graph)
 carbon_add_cuda_unit_test(skeleton_cuda_graph_multi)
 carbon_add_cuda_unit_test(skeleton_cuda_graph_occ)
+carbon_add_cuda_unit_test(skeleton_cuda_graph_reduce)
 carbon_add_cuda_unit_test(skeleton_reduce)
 carbon_add_cuda_unit_test(skeleton_overlapped)
 carbon_add_cuda_unit_test(skeleton_anchor)
@@ -427,6 +428,7 @@ set(_carbon_multi_gpu_tests
   skeleton_initial_halo
   skeleton_cuda_graph_multi
   skeleton_cuda_graph_occ
+  skeleton_cuda_graph_reduce
   skeleton_scalar_pattern_multi_gpu
   skeleton_graph_executor
   mgrid_halo

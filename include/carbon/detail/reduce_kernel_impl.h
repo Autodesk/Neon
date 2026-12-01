@@ -852,9 +852,11 @@ private:
       inboxes.epochs[d] = reinterpret_cast<unsigned long long*>(dst.inbox_epochs(view, d));
     }
     const int device_id = grid_.system().gpu_group().devices()[g_idx].device_id();
+    (void)dst.advance_inbox_epoch(view, g_idx);  // host diagnostics only
     const gpu_error_t err = dense::launch_publish_combine<T, Op>(
         device_id, stream[g_idx].get(), dst.gpu_partial(view, g_idx).data(), inboxes,
-        static_cast<int>(n), static_cast<int>(g_idx), dst.advance_inbox_epoch(view, g_idx),
+        static_cast<int>(n), static_cast<int>(g_idx),
+        reinterpret_cast<unsigned long long*>(dst.inbox_epoch_counter(view, g_idx)),
         dst.device_data_local(view, g_idx), host_out_(view, g_idx, defer_host_copy), op_);
     if (err != gpu_success) {
       return {err, "replicated combine launch", 0, 0, 0};

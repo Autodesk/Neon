@@ -98,6 +98,18 @@ launch-order stitch (child graph per launch + dependency edges), falling back to
 full stream capture of the eager issue path when reductions share events across
 launches; single-stream schedules still use classic stream capture.
 
+**Host state freezes at capture.** Anything the host mutates while issuing the
+schedule (pointers, slot indices, epoch integers, `ReductionResult::view_cursor`)
+is baked into graph nodes and does **not** advance on `cudaGraphLaunch`. Safe
+patterns: device-side counters (replicated `publish_combine` epochs), a single
+`ReductionResult` slot so `read_scalar` / D2H targets never rotate, or peeking
+the frozen host slot with `ReductionResult::value_at_lag(0)` after a post-launch
+origin-stream event (graph-captured `slot_done` events are not host-synchronisable).
+Unsafe: host `advance_inbox_epoch` as a kernel argument, a multi-slot ring with
+in-graph `read_scalar` consumers, host waits on captured events, or assuming
+`wait_value`/`ready` track replays. Distributed NCCL and a detached copy stream
+still ban graphs (`graph_eligible_()`).
+
 `export_launch_matrix_dot()` — the default `export_dot()` — renders the same sequence as a grid: one column per
 stream, one row per operation (anchor syncs, event waits, launches, event
 records). Dashed arrows connect each event record to its waits — red for step

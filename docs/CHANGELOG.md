@@ -6901,3 +6901,19 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
   fused±graph is under `nsys_g8/fused_post_graph/`; publish_combine stays
   ~120 µs/pair. Gated A/B `CARBON_REDUCE_REPLICATED=0` (root stage-2 + broadcast
   instead of all-to-all publish_combine) lost ~20 % MDOFS — **no win, stop**.
+- **2026-12 — CUDA-graph-safe replicated combine epochs.**
+  Host-side `advance_inbox_epoch` values were baked into `publish_combine`
+  kernel args at capture time, so every `cudaGraphLaunch` reused the same epoch
+  and corrupted multi-GPU device scalars (CG residual blow-up). Epochs now
+  advance on device via a per-GPU counter (`atomicAdd` inside the combine
+  kernel). `ReductionResult::value_at_lag` peeks a host slot without syncing
+  graph-captured `slot_done` events. Test: `test_skeleton_cuda_graph_reduce`.
+- **2026-12 — CUDA-graph CG residual correctness.**
+  Device-scalar `UpdateP` no longer captures a host `first_iter` by value (that
+  froze `beta=0` for every graph replay). First-step `beta` is derived from a
+  cleared `rr_old` (`old==0`). Graph residual checks sync a post-launch origin
+  event and read `value_at_lag(0)`.   With `--cuda-graph`, device-scalar
+  `ReductionResult` uses `slots=1` so in-graph `read_scalar` / D2H pointers stay
+  on the only ring entry (a 2-slot ring left consumers on the capture-time slot).
+  `begin_launch_slot` skips the prior `slot_done` stream-wait when `slots==1`
+  so capture does not depend on init's uncaptured event.

@@ -413,7 +413,13 @@ private:
      */
     std::array<std::vector<detail::Allocation<T>>, kViewCount> inbox_values_{};
     std::array<std::vector<detail::Allocation<std::uint64_t>>, kViewCount> inbox_epochs_{};
-    /** Per-view, per-GPU count of replicated-combine launches (advanced by GPU g's thread). */
+    /**
+     * Per-view, per-GPU device counter advanced inside @c publish_combine_kernel .
+     * Lives on device so CUDA-graph replay increments a fresh epoch each launch
+     * (a host-side counter baked into the graph node would reuse one epoch forever).
+     */
+    std::array<std::vector<detail::Allocation<std::uint64_t>>, kViewCount> inbox_epoch_counter_{};
+    /** Per-view, per-GPU host mirror of launch counts (optional diagnostics; not graph-safe). */
     std::array<std::vector<std::uint64_t>, kViewCount> inbox_launches_{};
     std::array<bool, kViewCount> fresh_{};
     int root_local_gpu{0};
@@ -498,12 +504,15 @@ public:
             state->slot_count * gpu_count, /*relative_gpu_id=*/state->root_local_gpu);
         state->inbox_values_[v].reserve(gpu_count);
         state->inbox_epochs_[v].reserve(gpu_count);
+        state->inbox_epoch_counter_[v].reserve(gpu_count);
         for (size_t g = 0; g < gpu_count; ++g) {
           const detail::Gpu& gpu = gpu_group.devices()[g];
           state->inbox_values_[v].push_back(
               gpu.template buffer<T>(2U * gpu_count, /*relative_gpu_id=*/static_cast<int>(g)));
           state->inbox_epochs_[v].push_back(gpu.template buffer<std::uint64_t>(
               2U * gpu_count, /*relative_gpu_id=*/static_cast<int>(g)));
+          state->inbox_epoch_counter_[v].push_back(
+              gpu.template buffer<std::uint64_t>(1U, /*relative_gpu_id=*/static_cast<int>(g)));
         }
         state->inbox_launches_[v].assign(gpu_count, 0U);
       }
@@ -538,6 +547,9 @@ public:
                            upload);
         for (const auto& epochs : state_->inbox_epochs_[v]) {
           sys_mut.async_memset(epochs, 0, epochs.size() * sizeof(std::uint64_t), upload);
+        }
+        for (const auto& counter : state_->inbox_epoch_counter_[v]) {
+          sys_mut.async_memset(counter, 0, sizeof(std::uint64_t), upload);
         }
       }
       upload.wait();
@@ -807,6 +819,31 @@ public:
     return *state_->host_slots_[index_(view)][slot].data();
   }
 
+  /**
+   * Return the host slot for launch @c (cursor - 1 - lag) without synchronising
+   * @c slot_done . Caller must already have waited for that launch (e.g. a
+   * post-@c cudaGraphLaunch event on the Skeleton origin stream — graph-captured
+   * @c slot_done events are not host-synchronisable).
+   */
+  [[nodiscard]] auto
+  value_at_lag(DataView view = DataView::Standard,
+               size_t lag = 0U) const -> T {
+    const size_t v = index_(view);
+    const size_t launches = state_->view_cursor[v];
+    if (launches == 0U) {
+      log::throw_with_log<std::runtime_error>(
+          "ReductionResult::value_at_lag: no reduction launch of this view has started yet");
+    }
+    if (lag >= launches) {
+      log::throw_with_log<std::out_of_range>(
+          "ReductionResult::value_at_lag: lag {} >= completed launches {}", lag, launches);
+    }
+    const size_t launch_idx = launches - 1U - lag;
+    const size_t slot = launch_idx % state_->slot_count;
+    state_->last_host_consumed[v] = launch_idx + 1U;
+    return *state_->host_slots_[v][slot].data();
+  }
+
   /** Non-blocking: @c true when @ref wait_value would not block for the same @p lag . */
   [[nodiscard]] auto
   ready(DataView view = DataView::Standard,
@@ -889,7 +926,11 @@ public:
                     const Stream& stream) -> size_t {
     const size_t v = index_(view);
     const size_t slot = state_->view_cursor[v] % state_->slot_count;
-    if (state_->view_cursor[v] >= state_->slot_count) {
+    // slots==1: skip stream-wait on the prior slot_done. That wait is what makes a
+    // multi-slot ring safe for overlapped host lag-1 reads; with one slot the host must
+    // drain between Skeleton::run calls. Skipping also keeps CUDA-graph capture legal
+    // when the prior slot_done was recorded outside the capture (e.g. CG init reduce).
+    if (state_->slot_count > 1U && state_->view_cursor[v] >= state_->slot_count) {
       wait_slot_done_on_stream_(view, slot, stream);
     }
     state_->view_cursor[v] += 1U;
@@ -914,7 +955,7 @@ public:
       return active_slot_local(view, local_gpu);
     }
     const size_t slot = state_->view_cursor[v] % state_->slot_count;
-    if (state_->view_cursor[v] >= state_->slot_count) {
+    if (state_->slot_count > 1U && state_->view_cursor[v] >= state_->slot_count) {
       wait_slot_done_on_stream_(view, slot, stream);
     }
     state_->view_cursor[v] += 1U;
@@ -1021,9 +1062,19 @@ public:
   }
 
   /**
-   * Advance and return GPU @p local_gpu 's replicated-combine launch count for @p view
-   * (the epoch it publishes). Every GPU takes part in every launch, so all GPUs return
-   * the same value for the same launch; only GPU @p local_gpu 's thread may call this.
+   * Device counter advanced inside @c publish_combine_kernel for GPU @p local_gpu .
+   * Pass this pointer into the combine launch (not a host-side epoch integer) so
+   * CUDA-graph replay increments a fresh epoch each time.
+   */
+  [[nodiscard]] auto
+  inbox_epoch_counter(DataView view,
+                      size_t local_gpu) noexcept -> std::uint64_t* {
+    return state_->inbox_epoch_counter_[index_(view)][local_gpu].data();
+  }
+
+  /**
+   * Host-side bookkeeping mirror of replicated-combine launches (diagnostics).
+   * Not used as the kernel epoch — see @ref inbox_epoch_counter .
    */
   auto
   advance_inbox_epoch(DataView view,

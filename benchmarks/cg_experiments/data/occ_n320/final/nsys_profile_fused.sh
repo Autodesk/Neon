@@ -10,6 +10,9 @@
 #   WARMUP       warmup iters (default 50; must be even) → timed = MAX_ITER-WARMUP (>=100)
 #   OVERLAP      none|standard|extended (default standard)
 #   NSYS         nsys binary (default /nsys/target-linux-x64/nsys)
+#   GRAPH_TRACE  graph|node (default node). Applied when the run uses --cuda-graph.
+#                "node" expands graph kernels for nsys_gpu_breakdown.py; "graph"
+#                keeps the default collapsed granularity.
 #
 # CUDA-graph captures need --cuda-graph-trace=node so CUPTI records per-node kernels
 # (default nsys "graph" granularity collapses work and empties nsys_gpu_breakdown.py).
@@ -21,6 +24,7 @@ MAX_ITER=${MAX_ITER:-250}
 WARMUP=${WARMUP:-50}
 OVERLAP=${OVERLAP:-standard}
 NSYS=${NSYS:-/nsys/target-linux-x64/nsys}
+GRAPH_TRACE=${GRAPH_TRACE:-node}
 
 COMMON=(
   --grid dense --nx 320 --ny 320 --nz 320
@@ -39,7 +43,7 @@ profile_one() {
   # Expand CUDA graph nodes when the app builds/replays a graph.
   for a in "${extra[@]}"; do
     if [[ "$a" == "--cuda-graph" ]]; then
-      nsys_extra=(--cuda-graph-trace=node)
+      nsys_extra=(--cuda-graph-trace="$GRAPH_TRACE")
       break
     fi
   done

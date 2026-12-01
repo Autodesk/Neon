@@ -289,12 +289,12 @@ struct InboxSet {
 /**
  * @brief Replicated combine of one reduce launch on GPU @p self , one thread.
  *
- * Publishes @c *partial into entry @c (epoch & 1) * n + self of every GPU's inbox (peer
- * stores), fences, then stores @p epoch into the matching epoch entries. It then spins
- * until its own inbox holds @p epoch for every source and folds the values left to right
- * through @p op from @p init — the same order as the root combine, so every replica is
- * bit-identical to it. A non-null @p host_out (pinned, device-accessible via UVA) also
- * receives the result, replacing a separate D2H copy on the stream.
+ * Atomically advances @p epoch_counter on device (so CUDA-graph replay does not
+ * reuse a host-baked epoch), publishes @c *partial into entry
+ * @c (epoch & 1) * n + self of every GPU's inbox, fences, stores @p epoch into the
+ * matching epoch entries, spins until its own inbox holds @p epoch for every source,
+ * then folds left-to-right through @p op. A non-null @p host_out (pinned, UVA) also
+ * receives the result.
  *
  * The epoch-parity double buffer is reuse-safe without host or event ordering: GPU @c h
  * overwrites parity @c p at launch @c e+2 only after its own combine of @c e+1 , which
@@ -308,7 +308,7 @@ publish_combine_kernel(const T* partial,
                        InboxSet<T> inboxes,
                        int n,
                        int self,
-                       unsigned long long epoch,
+                       unsigned long long* epoch_counter,
                        T* out,
                        T* host_out,
                        Op op,
@@ -316,6 +316,8 @@ publish_combine_kernel(const T* partial,
   if (blockIdx.x != 0U || threadIdx.x != 0U) {
     return;
   }
+  // atomicAdd returns the previous value; epoch is 1-based like the old host counter.
+  const unsigned long long epoch = atomicAdd(epoch_counter, 1ULL) + 1ULL;
   const int base = static_cast<int>(epoch & 1ULL) * n;
   const T v = *partial;
   for (int d = 0; d < n; ++d) {
@@ -356,15 +358,14 @@ launch_publish_combine(int device_id,
                        const InboxSet<T>& inboxes,
                        int n,
                        int self,
-                       std::uint64_t epoch,
+                       unsigned long long* epoch_counter,
                        T* out,
                        T* host_out,
                        Op op) -> gpu_error_t {
   gpu_error_t err = gpu_set_device(device_id);
   if (err == gpu_success) {
-    publish_combine_kernel<T, Op><<<1, 1, 0, stream>>>(partial, inboxes, n, self,
-                                                       static_cast<unsigned long long>(epoch), out,
-                                                       host_out, op, op.identity());
+    publish_combine_kernel<T, Op><<<1, 1, 0, stream>>>(partial, inboxes, n, self, epoch_counter,
+                                                       out, host_out, op, op.identity());
     err = gpu_get_last_error();
   }
   return err;
