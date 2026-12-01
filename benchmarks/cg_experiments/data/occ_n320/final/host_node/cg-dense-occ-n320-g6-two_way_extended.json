@@ -1,0 +1,60 @@
+{
+  "schema": "carbon-cg-report-v1",
+  "benchmark": "cg_poisson",
+  "timestamp_utc": "2026-12-01T09:15:08Z",
+  "config": {
+    "nx": 320,
+    "ny": 320,
+    "nz": 320,
+    "max_iter": 350,
+    "warmup": 50,
+    "reps": 3,
+    "tol_rel": 1e-30,
+    "tol_abs": 1e-30,
+    "grid": "dense",
+    "decomposition": "n/a",
+    "halo_exchange": "staged",
+    "process_grid": null,
+    "overlap": "two-way-extended",
+    "hp_halo": true,
+    "executor": "node",
+    "fused_dots": false,
+    "block_atomic": false,
+    "label": "cg-dense-occ-n320-g6-two_way_extended-host_node"
+  },
+  "system": {
+    "backend": "cuda",
+    "distributed": false,
+    "gpu_count": 6,
+    "local_gpu_count": 6,
+    "world_size": 1,
+    "gpus": [
+      {"device_id": 0, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 1, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 2, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 3, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 4, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 5, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"}
+    ]
+  },
+  "results": {
+    "iterations": 350,
+    "converged": false,
+    "r0_norm": 452.54833995939043,
+    "final_residual": 1.7865815162006098e-14,
+    "timed_iters": 300,
+    "timing_seconds": 0.218161142,
+    "cells": 32768000,
+    "mdofs": 45060.27017,
+    "mdofs_per_gpu": 7510.045029,
+    "iteration_ms": {"median": 0.73123, "mean": 0.7272038067, "min": 0.656979, "max": 0.753873, "stddev": 0.01683063296},
+    "issue_ms": {"median": 0.3198935, "mean": 0.31999372, "min": 0.303697, "max": 0.348995},
+    "repetitions": {
+      "count": 3,
+      "iters_per_rep": 100,
+      "seconds": [0.073449554, 0.073080618, 0.07163097],
+      "mdofs": [44612.93257, 44838.15394, 45745.57625],
+      "median_ms": [0.7336445, 0.73109, 0.7270875]
+    }
+  }
+}

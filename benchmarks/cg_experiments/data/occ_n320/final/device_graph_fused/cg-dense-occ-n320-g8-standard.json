@@ -1,0 +1,62 @@
+{
+  "schema": "carbon-cg-report-v1",
+  "benchmark": "cg_poisson",
+  "timestamp_utc": "2026-12-01T09:21:04Z",
+  "config": {
+    "nx": 320,
+    "ny": 320,
+    "nz": 320,
+    "max_iter": 350,
+    "warmup": 50,
+    "reps": 3,
+    "tol_rel": 1e-30,
+    "tol_abs": 1e-30,
+    "grid": "dense",
+    "decomposition": "n/a",
+    "halo_exchange": "staged",
+    "process_grid": null,
+    "overlap": "standard",
+    "hp_halo": true,
+    "executor": "graph",
+    "fused_dots": true,
+    "block_atomic": false,
+    "label": "cg-dense-occ-n320-g8-standard-device_graph_fused"
+  },
+  "system": {
+    "backend": "cuda",
+    "distributed": false,
+    "gpu_count": 8,
+    "local_gpu_count": 8,
+    "world_size": 1,
+    "gpus": [
+      {"device_id": 0, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 1, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 2, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 3, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 4, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 5, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 6, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 7, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"}
+    ]
+  },
+  "results": {
+    "iterations": 350,
+    "converged": false,
+    "r0_norm": 452.54833995939043,
+    "final_residual": 3.7156196905876512e-14,
+    "timed_iters": 300,
+    "timing_seconds": 0.135829979,
+    "cells": 32768000,
+    "mdofs": 72372.83015,
+    "mdofs_per_gpu": 9046.603769,
+    "iteration_ms": {"median": 0.448788, "mean": 0.4527665967, "min": 0.4418205, "max": 0.932593, "stddev": 0.04009876407},
+    "issue_ms": {"median": 0.10814075, "mean": 0.1088333133, "min": 0.0990235, "max": 0.1253235},
+    "repetitions": {
+      "count": 3,
+      "iters_per_rep": 100,
+      "seconds": [0.044846474, 0.044866252, 0.046117253],
+      "mdofs": [73067.05985, 73034.85034, 71053.66835],
+      "median_ms": [0.4486555, 0.44856275, 0.449858]
+    }
+  }
+}

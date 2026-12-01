@@ -1,0 +1,61 @@
+{
+  "schema": "carbon-cg-report-v1",
+  "benchmark": "cg_poisson",
+  "timestamp_utc": "2026-12-01T09:17:58Z",
+  "config": {
+    "nx": 320,
+    "ny": 320,
+    "nz": 320,
+    "max_iter": 350,
+    "warmup": 50,
+    "reps": 3,
+    "tol_rel": 1e-30,
+    "tol_abs": 1e-30,
+    "grid": "dense",
+    "decomposition": "n/a",
+    "halo_exchange": "staged",
+    "process_grid": null,
+    "overlap": "extended",
+    "hp_halo": true,
+    "executor": "node",
+    "fused_dots": false,
+    "block_atomic": false,
+    "label": "cg-dense-occ-n320-g7-extended-device_node"
+  },
+  "system": {
+    "backend": "cuda",
+    "distributed": false,
+    "gpu_count": 7,
+    "local_gpu_count": 7,
+    "world_size": 1,
+    "gpus": [
+      {"device_id": 0, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 1, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 2, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 3, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 4, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 5, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 6, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"}
+    ]
+  },
+  "results": {
+    "iterations": 350,
+    "converged": false,
+    "r0_norm": 452.54833995939043,
+    "final_residual": 1.7358093629293085e-14,
+    "timed_iters": 300,
+    "timing_seconds": 0.177847802,
+    "cells": 32768000,
+    "mdofs": 55274.22824,
+    "mdofs_per_gpu": 7896.31832,
+    "iteration_ms": {"median": 0.58788275, "mean": 0.5928260067, "min": 0.5792065, "max": 1.178541, "stddev": 0.0491921517},
+    "issue_ms": {"median": 0.29571475, "mean": 0.2969631167, "min": 0.2841905, "max": 0.396619},
+    "repetitions": {
+      "count": 3,
+      "iters_per_rep": 100,
+      "seconds": [0.05923882, 0.058950753, 0.059658229],
+      "mdofs": [55315.07886, 55585.37988, 54926.20306],
+      "median_ms": [0.59051275, 0.588519, 0.5848495]
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "schema": "carbon-cg-report-v1",
+  "benchmark": "cg_poisson",
+  "timestamp_utc": "2026-12-01T09:15:53Z",
+  "config": {
+    "nx": 320,
+    "ny": 320,
+    "nz": 320,
+    "max_iter": 350,
+    "warmup": 50,
+    "reps": 3,
+    "tol_rel": 1e-30,
+    "tol_abs": 1e-30,
+    "grid": "dense",
+    "decomposition": "n/a",
+    "halo_exchange": "staged",
+    "process_grid": null,
+    "overlap": "none",
+    "hp_halo": true,
+    "executor": "graph",
+    "fused_dots": false,
+    "block_atomic": false,
+    "label": "cg-dense-occ-n320-g3-none-host_graph"
+  },
+  "system": {
+    "backend": "cuda",
+    "distributed": false,
+    "gpu_count": 3,
+    "local_gpu_count": 3,
+    "world_size": 1,
+    "gpus": [
+      {"device_id": 0, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 1, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 2, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"}
+    ]
+  },
+  "results": {
+    "iterations": 350,
+    "converged": false,
+    "r0_norm": 452.54833995939043,
+    "final_residual": 2.1572319829396487e-14,
+    "timed_iters": 300,
+    "timing_seconds": 0.356762241,
+    "cells": 32768000,
+    "mdofs": 27554.48551,
+    "mdofs_per_gpu": 9184.828503,
+    "iteration_ms": {"median": 1.1616935, "mean": 1.18920747, "min": 1.137362, "max": 1.765436, "stddev": 0.05696147006},
+    "issue_ms": {"median": 0.075123, "mean": 0.07635316, "min": 0.071637, "max": 0.245587},
+    "repetitions": {
+      "count": 3,
+      "iters_per_rep": 100,
+      "seconds": [0.124599348, 0.116335802, 0.115827091],
+      "mdofs": [26298.69299, 28166.73753, 28290.44545],
+      "median_ms": [1.253027, 1.155026, 1.1556925]
+    }
+  }
+}
