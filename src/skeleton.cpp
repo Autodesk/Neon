@@ -1523,35 +1523,74 @@ Skeleton::compile_step_graph_occ_(const std::vector<std::vector<size_t>>& direct
         }
       };
 
-      for (size_t c : map_forward) {
-        if (internal_node[c] != kNoKernel_ || !nodes[c].active) {
-          continue;
+      // True when a data path already orders @p to after @p from (adding from<-to as a hint
+      // would cycle). Used to drop the Neon Internal-before-halo hint when a Map reader of
+      // the stencil field (the halo's ReadWrite token) sits on the path halo ->* -> consumer,
+      // e.g. a masked BC writer of the same output the forward Map reads.
+      auto data_reaches = [&](size_t from, size_t to) -> bool {
+        if (from == to) {
+          return true;
         }
-        split(c, reduce::ReduceLaunchMode::Full);
+        std::vector<char> seen(nodes.size(), 0);
+        std::vector<size_t> stack{from};
+        seen[from] = 1;
+        while (!stack.empty()) {
+          const size_t u = stack.back();
+          stack.pop_back();
+          for (size_t v : nodes[u].data_succs) {
+            if (!nodes[v].active || seen[v]) {
+              continue;
+            }
+            if (v == to) {
+              return true;
+            }
+            seen[v] = 1;
+            stack.push_back(v);
+          }
+        }
+        return false;
+      };
+      auto maybe_hint_before_halo = [&](size_t ci) {
+        if (!data_reaches(h, ci)) {
+          step_graph_add_succ(nodes[ci].hint_succs, h);
+        }
+      };
+
+      // A later OCC pair on the same halo (two stencils sharing one exchange) can introduce
+      // new half-nodes that still point at both halves of a consumer split by an earlier
+      // pair. Skipping that consumer would leave cross-half data edges (e.g. upper_B ->
+      // back_I). Always re-run half_pair; only split and attach the hint on the first visit.
+      for (size_t c : map_forward) {
+        if (internal_node[c] == kNoKernel_) {
+          if (!nodes[c].active) {
+            continue;
+          }
+          split(c, reduce::ReduceLaunchMode::Full);
+          maybe_hint_before_halo(internal_node[c]);
+        }
         half_pair(c);
-        // Neon Two-way: launch the Internal half before the halo so it can overlap.
-        step_graph_add_succ(nodes[internal_node[c]].hint_succs, h);
       }
 
       for (size_t c : reduce_forward) {
-        if (internal_node[c] != kNoKernel_ || !nodes[c].active) {
-          continue;
+        if (internal_node[c] == kNoKernel_) {
+          if (!nodes[c].active) {
+            continue;
+          }
+          split(c, reduce::ReduceLaunchMode::Partial);
+          const size_t ci = internal_node[c];
+          const size_t cb = boundary_node[c];
+          const size_t cm = nodes.size();
+          nodes.push_back(StepGraphNode{.kernel_idx = c,
+                                        .view = DataView::Standard,
+                                        .reduce_mode = reduce::ReduceLaunchMode::Merge,
+                                        .active = true,
+                                        .data_succs = nodes[ci].data_succs,
+                                        .hint_succs = {}});
+          nodes[ci].data_succs = {cm};
+          nodes[cb].data_succs = {cm};
+          maybe_hint_before_halo(ci);
         }
-        split(c, reduce::ReduceLaunchMode::Partial);
-        const size_t ci = internal_node[c];
-        const size_t cb = boundary_node[c];
-        const size_t cm = nodes.size();
-        nodes.push_back(StepGraphNode{.kernel_idx = c,
-                                      .view = DataView::Standard,
-                                      .reduce_mode = reduce::ReduceLaunchMode::Merge,
-                                      .active = true,
-                                      .data_succs = nodes[ci].data_succs,
-                                      .hint_succs = {}});
-        nodes[ci].data_succs = {cm};
-        nodes[cb].data_succs = {cm};
         half_pair(c);
-        // Neon Two-way: Internal reduce before the halo (paper Fig. 4d orange hint).
-        step_graph_add_succ(nodes[ci].hint_succs, h);
       }
     }
   }

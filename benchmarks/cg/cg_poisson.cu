@@ -408,8 +408,9 @@ build_cli(Options& opts) -> clipp::group {
           "unrolled iteration pair, device α/β; Dense multi-GPU supported via replicated "
           "ReductionResult scalars)",
       (option("--sync-check").set(opts.sync_check) %
-       "With --scalars device: drain every pair and check the current residual (default: async "
-       "readback of the previous pair's residual; may run one extra pair after convergence)"),
+       "Drain every Skeleton before reading a host scalar (default: wait only on the reduce "
+       "readback event). With --scalars device this also checks the current residual instead of "
+       "the previous pair's (may run one extra pair after convergence)"),
       (option("--executor") & value("node|graph", opts.executor)) %
           "Skeleton host issue model: node (default; one OpenMP fork per multi-GPU launch) | "
           "graph (one OpenMP team per run, thread g issues GPU g's whole schedule)";
@@ -1400,11 +1401,15 @@ run_cg(Grid& grid,
     }
   }
 
+  // Host scalars: mid-α sync. Default waits only on the reduce's readback event
+  // (wait_value) so GPU work past the scalar can stay in flight; --sync-check and
+  // --profile-steps drain every stream as before.
   for (; !device_scalars && iter < opts.max_iter && !converged; ++iter) {
 
     CARBON_HALO_NVTX_PUSH("cg_iter");
     const auto iter_t0 = std::chrono::steady_clock::now();
     const bool collect_timing = iter >= opts.warmup;
+    const bool drain = opts.sync_check || opts.profile_steps;
 
     beta_host = (delta_old_h > 0.0) ? (delta_new_h / delta_old_h) : 0.0;
     double iter_issue_ms = 0.0;
@@ -1419,11 +1424,19 @@ run_cg(Grid& grid,
       const auto issue_t0 = std::chrono::steady_clock::now();
       iter_pre.run();
       iter_issue_ms += ms_between(issue_t0, std::chrono::steady_clock::now());
-      iter_pre.wait();
+      if (drain) {
+        iter_pre.wait();
+      }
     }
-    pAp.sync(stream);
-    stream.wait();
-    const double pAp_h = pAp.host_value();
+    const auto host_scalar = [&](carbon::ReductionResult<double>& r) -> double {
+      if (drain) {
+        r.sync(stream);
+        stream.wait();
+        return r.host_value();
+      }
+      return r.wait_value();
+    };
+    const double pAp_h = host_scalar(pAp);
     if (!(pAp_h > 0.0)) {
       if (world_rank == 0) {
         CARBON_LOG_ERROR(
@@ -1444,13 +1457,12 @@ run_cg(Grid& grid,
       const auto issue_t0 = std::chrono::steady_clock::now();
       iter_post.run();
       iter_issue_ms += ms_between(issue_t0, std::chrono::steady_clock::now());
-      iter_post.wait();
+      if (drain) {
+        iter_post.wait();
+      }
     }
-    delta_new.sync(stream);
-    stream.wait();
-
     delta_old_h = delta_new_h;
-    delta_new_h = delta_new.host_value();
+    delta_new_h = host_scalar(delta_new);
     const auto iter_t1 = std::chrono::steady_clock::now();
     if (collect_timing) {
       iteration_ms.push_back(std::chrono::duration<double, std::milli>(iter_t1 - iter_t0).count());

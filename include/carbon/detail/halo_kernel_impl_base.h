@@ -216,11 +216,13 @@ public:
   }
 
 private:
+  // clang-format off
   static constexpr bool has_issue_gpu_ =
       requires(const HaloT& h, const ::carbon::Stream& s, const GpuRendezvous& r) {
         h.issue_gpu(s, size_t{0}, r);
         { h.dist_entry_count() } -> std::convertible_to<size_t>;
       };
+  // clang-format on
 
   HaloT halo_{};
   std::vector<AccessToken> tokens_{};
