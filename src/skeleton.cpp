@@ -23,6 +23,7 @@
 
 #include <carbon/access_token.h>
 #include <carbon/data_view.h>
+#include <carbon/detail/nvtx_scope.h>
 #include <carbon/detail/per_gpu_buffer.h>
 #include <carbon/detail/scalar_readback_factory.h>
 #include <carbon/distributed.h>
@@ -1021,8 +1022,9 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
   // Expansion appends the children to effective_kernels_.
   const size_t n_kernels = effective_kernels_.size();
 
-  const bool has_active =
-      std::any_of(nodes.begin(), nodes.end(), [](const StepGraphNode& node) { return node.active; });
+  const bool has_active = std::any_of(nodes.begin(), nodes.end(), [](const StepGraphNode& node) {
+    return node.active;
+  });
   const SchedulerKind sched = effective_scheduler(options_);
   const bool neon_bfs = sched == SchedulerKind::NeonBfs;
 
@@ -1696,8 +1698,11 @@ Skeleton::issue_step_gpu_(size_t step_idx,
     s.wait_one(gpu, events_[evt_idx], gpu);
   }
   const DataView effective_view = (step.view == DataView::Standard) ? view : step.view;
-  effective_kernels_[step.kernel_idx].impl()->launch_gpu(s, effective_view, step.reduce_launch_mode,
-                                                         gpu, rendezvous);
+  {
+    detail::NvtxPushPopScope nvtx_scope(effective_kernels_[step.kernel_idx].name());
+    effective_kernels_[step.kernel_idx].impl()->launch_gpu(
+        s, effective_view, step.reduce_launch_mode, gpu, rendezvous);
+  }
   if (step.record_event_idx != kNoEvent_) {
     s.record_one(events_[step.record_event_idx], gpu);
   }
@@ -1909,8 +1914,7 @@ Skeleton::run_profile(DataView view) -> std::vector<ProfilePhase> {
     }
   }
 
-  const auto step_waits_for = [&](size_t si,
-                                  size_t pred) -> bool {
+  const auto step_waits_for = [&](size_t si, size_t pred) -> bool {
     for (size_t evt : schedule_[si].wait_events) {
       if (evt < event_recorder.size() && event_recorder[evt] == pred) {
         return true;
@@ -1932,8 +1936,7 @@ Skeleton::run_profile(DataView view) -> std::vector<ProfilePhase> {
     if (global_join) {
       for (size_t s : active_streams) {
         const size_t tail = last_on_stream[s];
-        const bool depends =
-            tail != kNoStep && (step.stream_idx == s || step_waits_for(si, tail));
+        const bool depends = tail != kNoStep && (step.stream_idx == s || step_waits_for(si, tail));
         if (!depends) {
           global_join = false;
           break;
@@ -1985,16 +1988,15 @@ Skeleton::run_profile(DataView view) -> std::vector<ProfilePhase> {
     const auto t1 = std::chrono::steady_clock::now();
 
     ProfilePhase phase;
-    phase.milliseconds =
-        std::chrono::duration<double, std::milli>(t1 - t0).count();
+    phase.milliseconds = std::chrono::duration<double, std::milli>(t1 - t0).count();
     phase.steps.reserve(phase_steps.size());
     for (size_t si : phase_steps) {
       const Step& step = schedule_[si];
       ProfileStep info;
       info.kernel_index = step.kernel_idx;
-      info.user_kernel_index =
-          (step.kernel_idx < effective_to_user_.size()) ? effective_to_user_[step.kernel_idx]
-                                                        : kNoKernel;
+      info.user_kernel_index = (step.kernel_idx < effective_to_user_.size())
+                                   ? effective_to_user_[step.kernel_idx]
+                                   : kNoKernel;
       info.stream_index = step.stream_idx;
       info.view = (step.view == DataView::Standard) ? view : step.view;
       info.reduce_mode = step.reduce_launch_mode;
@@ -3638,9 +3640,9 @@ sibling_dot_path(std::string png_path) -> std::string {
 }
 
 [[nodiscard]] auto
-render_dot_png(std::string const& dot_path, std::string const& png_path) -> bool {
-  const std::string cmd =
-      "dot -Tpng \"" + dot_path + "\" -o \"" + png_path + "\" >/dev/null 2>&1";
+render_dot_png(std::string const& dot_path,
+               std::string const& png_path) -> bool {
+  const std::string cmd = "dot -Tpng \"" + dot_path + "\" -o \"" + png_path + "\" >/dev/null 2>&1";
   return std::system(cmd.c_str()) == 0;
 }
 
