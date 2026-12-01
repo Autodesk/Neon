@@ -332,8 +332,12 @@ struct Options {
   std::string scalars = "host";
   /** Device scalars only: drain and read the residual after every pair (no async readback). */
   bool sync_check = false;
-  /** Skeleton host issue model: node (default) | graph. */
-  std::string executor = "node";
+  /** Skeleton host issue model: node | graph (default: graph). */
+  std::string executor = "graph";
+  /** Fuse pAp into s:=Ap and rr into x+=ap;r-=as (device scalars; separate series vs Neon). */
+  bool fused_dots = false;
+  /** ReduceFinalize::BlockAtomic on CG reductions (non-deterministic FP; separate series). */
+  bool block_atomic = false;
 };
 
 // Build a clipp parser bound directly to @p opts. Mirrors the structure of the
@@ -408,8 +412,14 @@ build_cli(Options& opts) -> clipp::group {
           "readback event). With --scalars device this also checks the current residual instead of "
           "the previous pair's (may run one extra pair after convergence)"),
          (option("--executor") & value("node|graph", opts.executor)) %
-             "Skeleton host issue model: node (default; one OpenMP fork per multi-GPU launch) | "
-             "graph (one OpenMP team per run, thread g issues GPU g's whole schedule)";
+             "Skeleton host issue model: graph (default; one OpenMP team per run) | "
+             "node (one OpenMP fork per multi-GPU launch)",
+         (option("--fused-dots").set(opts.fused_dots) %
+          "Fuse <p,Ap> into s:=Ap and <r,r> into x+=ap;r-=as (device scalars only; fewer "
+          "field passes; plotted as a separate series vs Neon)"),
+         (option("--block-atomic").set(opts.block_atomic) %
+          "Use ReduceFinalize::BlockAtomic for CG reductions (skips cub::DeviceReduce; "
+          "floating-point sums are not bitwise-deterministic)");
 }
 
 [[nodiscard]] auto
@@ -850,10 +860,10 @@ build_update_x_r(const Grid& grid,
 template <typename Grid>
 [[nodiscard]] auto
 build_reduce_rTr(const Grid& grid,
-                 typename Grid::template Field<double,
-                                               1>& r,
+                 typename Grid::template Field<double, 1>& r,
                  carbon::ReductionResult<double>& dst,
-                 std::string name) -> carbon::Kernel {
+                 std::string name,
+                 carbon::reduce::ReduceOptions reduce_opts = {}) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
   return carbon::Kernel::reduce<double>(
@@ -865,19 +875,18 @@ build_reduce_rTr(const Grid& grid,
           return v * v;
         };
       },
-      dst, carbon::reduce::Sum<double>{}, std::move(name), /*shared_mem=*/0U);
+      dst, carbon::reduce::Sum<double>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
 }
 
 // <p, s>
 template <typename Grid>
 [[nodiscard]] auto
 build_reduce_pAp(const Grid& grid,
-                 typename Grid::template Field<double,
-                                               1>& p,
-                 typename Grid::template Field<double,
-                                               1>& s_field,
+                 typename Grid::template Field<double, 1>& p,
+                 typename Grid::template Field<double, 1>& s_field,
                  carbon::ReductionResult<double>& dst,
-                 std::string name) -> carbon::Kernel {
+                 std::string name,
+                 carbon::reduce::ReduceOptions reduce_opts = {}) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
   return carbon::Kernel::reduce<double>(
@@ -889,31 +898,129 @@ build_reduce_pAp(const Grid& grid,
           return p_p.read(s, idx, 0) * s_p.read(s, idx, 0);
         };
       },
-      dst, carbon::reduce::Sum<double>{}, std::move(name), /*shared_mem=*/0U);
+      dst, carbon::reduce::Sum<double>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
+}
+
+// s := Ap and contribute p*s to a fused reduce (device-scalar --fused-dots).
+template <typename Grid>
+[[nodiscard]] auto
+build_matvec_pAp(const Grid& grid,
+                 typename Grid::template Field<double, 1>& p,
+                 typename Grid::template Field<double, 1>& s_field,
+                 double invh2,
+                 carbon::ReductionResult<double>& dst,
+                 carbon::reduce::ReduceOptions reduce_opts,
+                 std::string name) -> carbon::Kernel {
+  using Span = typename Grid::Span;
+  using Idx = typename Grid::Idx;
+  return carbon::Kernel::reduce<double>(
+      grid,
+      [&p, &s_field, invh2](carbon::KernelLoader& loader) {
+        const auto in_p = loader.read_stencil(p);
+        auto out_p = loader.write(s_field);
+        const auto p_p = loader.read(p);
+        return [in_p, out_p, p_p, invh2] CARBON_HOST_DEVICE(Span s, Idx idx) -> double {
+          const double center = in_p.read(s, idx, 0);
+          const auto zm = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
+          const auto zp = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
+          double ap = center;
+          if (zm.valid && zp.valid) {
+            const auto xp = in_p.neighbour(s, idx, carbon::int8_3d{1, 0, 0}, 0);
+            const auto xm = in_p.neighbour(s, idx, carbon::int8_3d{-1, 0, 0}, 0);
+            const auto yp = in_p.neighbour(s, idx, carbon::int8_3d{0, 1, 0}, 0);
+            const auto ym = in_p.neighbour(s, idx, carbon::int8_3d{0, -1, 0}, 0);
+            double sum = 0.0;
+            int n_valid = 0;
+            if (xp.valid) {
+              sum += xp.value;
+              ++n_valid;
+            }
+            if (xm.valid) {
+              sum += xm.value;
+              ++n_valid;
+            }
+            if (yp.valid) {
+              sum += yp.value;
+              ++n_valid;
+            }
+            if (ym.valid) {
+              sum += ym.value;
+              ++n_valid;
+            }
+            sum += zp.value;
+            ++n_valid;
+            sum += zm.value;
+            ++n_valid;
+            ap = (static_cast<double>(n_valid) * center - sum) * invh2;
+          }
+          out_p.write(s, idx, 0, ap);
+          return p_p.read(s, idx, 0) * ap;
+        };
+      },
+      dst, carbon::reduce::Sum<double>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
+}
+
+// x+=ap; r-=as and contribute r*r (device-scalar --fused-dots).
+template <typename Grid>
+[[nodiscard]] auto
+build_update_x_r_rr_device(const Grid& grid,
+                           typename Grid::template Field<double, 1>& u,
+                           typename Grid::template Field<double, 1>& r,
+                           typename Grid::template Field<double, 1>& p,
+                           typename Grid::template Field<double, 1>& s_field,
+                           carbon::ReductionResult<double>& rr_cur,
+                           carbon::ReductionResult<double>& pAp,
+                           carbon::ReductionResult<double>& rr_next,
+                           carbon::reduce::ReduceOptions reduce_opts,
+                           std::string name) -> carbon::Kernel {
+  using Span = typename Grid::Span;
+  using Idx = typename Grid::Idx;
+  return carbon::Kernel::reduce<double>(
+      grid,
+      [&u, &r, &p, &s_field, &rr_cur, &pAp](carbon::KernelLoader& loader) {
+        auto u_p = loader.read_write(u);
+        auto r_p = loader.read_write(r);
+        const auto p_p = loader.read(p);
+        const auto s_p = loader.read(s_field);
+        const auto cur = loader.read_scalar(rr_cur);
+        const auto pap = loader.read_scalar(pAp);
+        return [u_p, r_p, p_p, s_p, cur, pap] CARBON_HOST_DEVICE(Span s, Idx idx) -> double {
+          const double alpha = cur.value() / pap.value();
+          u_p.write(s, idx, 0, u_p.read(s, idx, 0) + alpha * p_p.read(s, idx, 0));
+          const double rn = r_p.read(s, idx, 0) - alpha * s_p.read(s, idx, 0);
+          r_p.write(s, idx, 0, rn);
+          return rn * rn;
+        };
+      },
+      rr_next, carbon::reduce::Sum<double>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
 }
 
 template <typename Grid>
 auto
 append_device_iteration(carbon::Skeleton& sk,
                         Grid& grid,
-                        typename Grid::template Field<double,
-                                                      1>& u,
-                        typename Grid::template Field<double,
-                                                      1>& r,
-                        typename Grid::template Field<double,
-                                                      1>& p,
-                        typename Grid::template Field<double,
-                                                      1>& s_field,
+                        typename Grid::template Field<double, 1>& u,
+                        typename Grid::template Field<double, 1>& r,
+                        typename Grid::template Field<double, 1>& p,
+                        typename Grid::template Field<double, 1>& s_field,
                         double invh2,
                         carbon::ReductionResult<double>& rr_cur,
                         carbon::ReductionResult<double>& rr_old,
                         carbon::ReductionResult<double>& pAp,
-                        bool& first_iter) -> void {
+                        bool& first_iter,
+                        bool fused_dots,
+                        carbon::reduce::ReduceOptions reduce_opts) -> void {
   sk.add(build_update_p_device(grid, p, r, rr_cur, rr_old, first_iter, "p:=r+beta*p"));
-  sk.add(build_matvec(grid, p, s_field, invh2, "s:=Ap"));
-  sk.add(build_reduce_pAp(grid, p, s_field, pAp, "pAp:=<p,s>"));
-  sk.add(build_update_x_r_device(grid, u, r, p, s_field, rr_cur, pAp, "x+=ap;r-=as"));
-  sk.add(build_reduce_rTr(grid, r, rr_old, "delta:=<r,r>"));
+  if (fused_dots) {
+    sk.add(build_matvec_pAp(grid, p, s_field, invh2, pAp, reduce_opts, "s:=Ap,<p,Ap>"));
+    sk.add(build_update_x_r_rr_device(grid, u, r, p, s_field, rr_cur, pAp, rr_old, reduce_opts,
+                                      "x+=ap;r-=as,<r,r>"));
+  } else {
+    sk.add(build_matvec(grid, p, s_field, invh2, "s:=Ap"));
+    sk.add(build_reduce_pAp(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
+    sk.add(build_update_x_r_device(grid, u, r, p, s_field, rr_cur, pAp, "x+=ap;r-=as"));
+    sk.add(build_reduce_rTr(grid, r, rr_old, "delta:=<r,r>", reduce_opts));
+  }
 }
 
 // Convert the (double) solution to a (float) HostDevice field for VTK export.
@@ -1082,6 +1189,8 @@ write_cg_report(const Options& opts,
   out << "    \"overlap\": \"" << json_escape(std::string(overlap)) << "\",\n";
   out << "    \"hp_halo\": " << (opts.hp_halo ? "true" : "false") << ",\n";
   out << "    \"executor\": \"" << json_escape(opts.executor) << "\",\n";
+  out << "    \"fused_dots\": " << (opts.fused_dots ? "true" : "false") << ",\n";
+  out << "    \"block_atomic\": " << (opts.block_atomic ? "true" : "false") << ",\n";
   out << "    \"label\": \"" << json_escape(opts.label) << "\"\n";
   out << "  },\n";
   out << "  \"system\": {\n";
@@ -1171,6 +1280,14 @@ run_cg(Grid& grid,
     return EXIT_FAILURE;
   }
   const bool device_scalars = (opts.scalars == "device");
+  if (opts.fused_dots && !device_scalars) {
+    CARBON_LOG_ERROR("cg_poisson_unified: --fused-dots requires --scalars device");
+    return EXIT_FAILURE;
+  }
+  carbon::reduce::ReduceOptions reduce_opts{};
+  if (opts.block_atomic) {
+    reduce_opts.finalize = carbon::reduce::ReduceFinalize::BlockAtomic;
+  }
   carbon::reduce::ReductionResultOptions scalar_opts{};
   if (device_scalars) {
     scalar_opts.slots = 2U;  // lagged host wait_value for convergence without mid-pair sync
@@ -1195,7 +1312,7 @@ run_cg(Grid& grid,
   init.add(build_init_r(grid, r, u, b, "init_r"));
   init.add(build_matvec(grid, u, s_field, invh2, "s:=Ax"));
   init.add(build_axpy_minus(grid, r, s_field, "r-=s"));
-  init.add(build_reduce_rTr(grid, r, delta_new, "delta:=<r,r>"));
+  init.add(build_reduce_rTr(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
   init.add(build_copy_p_from_r(grid, p, r, "p:=r"));
   init.compile();
 
@@ -1244,9 +1361,9 @@ run_cg(Grid& grid,
   carbon::Skeleton iter_pair(sys, iter_opts);
   if (device_scalars) {
     append_device_iteration(iter_pair, grid, u, r, p, s_field, invh2, delta_new, delta_old, pAp,
-                            first_half);
+                            first_half, opts.fused_dots, reduce_opts);
     append_device_iteration(iter_pair, grid, u, r, p, s_field, invh2, delta_old, delta_new, pAp,
-                            never_first);
+                            never_first, opts.fused_dots, reduce_opts);
     iter_pair.compile();
   }
 
@@ -1254,20 +1371,20 @@ run_cg(Grid& grid,
   carbon::Skeleton cg_iter_neon(sys, iter_opts);
   cg_iter_neon.add(build_update_p(grid, p, r, beta_host, "p:=r+beta*p"));
   cg_iter_neon.add(build_matvec(grid, p, s_field, invh2, "s:=Ap"));
-  cg_iter_neon.add(build_reduce_pAp(grid, p, s_field, pAp, "pAp:=<p,s>"));
+  cg_iter_neon.add(build_reduce_pAp(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
   cg_iter_neon.add(build_update_x_r(grid, u, r, p, s_field, alpha_host, "x+=ap;r-=as"));
-  cg_iter_neon.add(build_reduce_rTr(grid, r, delta_new, "delta:=<r,r>"));
+  cg_iter_neon.add(build_reduce_rTr(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
   cg_iter_neon.compile();
 
   carbon::Skeleton iter_pre(sys, iter_opts);
   iter_pre.add(build_update_p(grid, p, r, beta_host, "p:=r+beta*p"));
   iter_pre.add(build_matvec(grid, p, s_field, invh2, "s:=Ap"));
-  iter_pre.add(build_reduce_pAp(grid, p, s_field, pAp, "pAp:=<p,s>"));
+  iter_pre.add(build_reduce_pAp(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
   iter_pre.compile();
 
   carbon::Skeleton iter_post(sys, iter_opts);
   iter_post.add(build_update_x_r(grid, u, r, p, s_field, alpha_host, "x+=ap;r-=as"));
-  iter_post.add(build_reduce_rTr(grid, r, delta_new, "delta:=<r,r>"));
+  iter_post.add(build_reduce_rTr(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
   iter_post.compile();
 
   if (world_rank == 0) {

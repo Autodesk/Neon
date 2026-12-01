@@ -56,19 +56,21 @@ def _merge_busy(intervals):
 
 
 def _category(name: str) -> str:
+    """Map CUPTI shortName (not NVTX labels) onto a coarse bucket."""
     n = name.lower()
-    if "publish_combine" in n or "merge_pair" in n or "broadcast" in n:
+    if "publish_combine" in n or "merge_pair" in n:
         return "publish_combine"
-    if "cub::devicereduce" in n or "device_reduce" in n:
+    if "devicereduce" in n or n.startswith("cub"):
         return "cub_reduce"
-    if "memcpy" in n or name.startswith("memcpy"):
+    if "memcpy" in n:
         return "halo_memcpy"
     if "memset" in n:
         return "other"
-    if any(k in n for k in ("s:=ap", "x+=ap", "p:=r", "set_", "r-=", "s:=ax")):
-        return "compute"
-    if "reduce" in n or "partial" in n or "block_reduce" in n or "stage1" in n:
+    # Carbon's typed launches: dense_grid_kernel (compute) vs dense_grid_reduce_kernel_*.
+    if "reduce_kernel" in n or "block_reduce" in n:
         return "reduce_stage1"
+    if "grid_kernel" in n or "compute" in n:
+        return "compute"
     return "other"
 
 
@@ -93,20 +95,24 @@ def main() -> int:
     n_it = len(iters)
     host_med = sorted(e - s for s, e in iters)[n_it // 2] / 1e3
 
-    # Kernel short names; memcpy as halo_memcpy.
+    tables = {r[0] for r in con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
     rows = []
-    for st, en, did, nid in con.execute(
-            "SELECT start, end, deviceId, shortName FROM CUPTI_ACTIVITY_KIND_KERNEL "
-            "WHERE start BETWEEN ? AND ?", (w0, w1)):
-        rows.append((st, en, did, _category(names.get(nid, str(nid)))))
-    for st, en, did in con.execute(
-            "SELECT start, end, deviceId FROM CUPTI_ACTIVITY_KIND_MEMCPY "
-            "WHERE start BETWEEN ? AND ?", (w0, w1)):
-        rows.append((st, en, did, "halo_memcpy"))
-    for st, en, did in con.execute(
-            "SELECT start, end, deviceId FROM CUPTI_ACTIVITY_KIND_MEMSET "
-            "WHERE start BETWEEN ? AND ?", (w0, w1)):
-        rows.append((st, en, did, "other"))
+    if "CUPTI_ACTIVITY_KIND_KERNEL" in tables:
+        for st, en, did, nid in con.execute(
+                "SELECT start, end, deviceId, shortName FROM CUPTI_ACTIVITY_KIND_KERNEL "
+                "WHERE start BETWEEN ? AND ?", (w0, w1)):
+            rows.append((st, en, did, _category(names.get(nid, str(nid)))))
+    if "CUPTI_ACTIVITY_KIND_MEMCPY" in tables:
+        for st, en, did in con.execute(
+                "SELECT start, end, deviceId FROM CUPTI_ACTIVITY_KIND_MEMCPY "
+                "WHERE start BETWEEN ? AND ?", (w0, w1)):
+            rows.append((st, en, did, "halo_memcpy"))
+    if "CUPTI_ACTIVITY_KIND_MEMSET" in tables:
+        for st, en, did in con.execute(
+                "SELECT start, end, deviceId FROM CUPTI_ACTIVITY_KIND_MEMSET "
+                "WHERE start BETWEEN ? AND ?", (w0, w1)):
+            rows.append((st, en, did, "other"))
 
     if not rows:
         print("no GPU activity in the timed window", file=sys.stderr)

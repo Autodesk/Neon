@@ -295,7 +295,7 @@ public:
     /** Stream / issue-order algorithm; see @ref SchedulerKind . */
     SchedulerKind scheduler{SchedulerKind::Greedy};
     /** Host issue model for multi-GPU eager runs; see @ref SkeletonExecutor . */
-    SkeletonExecutor executor{SkeletonExecutor::NodeLevel};
+    SkeletonExecutor executor{SkeletonExecutor::GraphLevel};
 
     constexpr Options() noexcept
         : overlap_mode(OverlapMode::None),
