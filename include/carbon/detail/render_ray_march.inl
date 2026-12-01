@@ -34,7 +34,6 @@ ray_inf() noexcept -> float {
 #endif
 }
 
-
 struct RayMarchSegment {
   float color_r{0.0F};
   float color_g{0.0F};
