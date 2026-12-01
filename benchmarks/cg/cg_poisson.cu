@@ -338,6 +338,8 @@ struct Options {
   bool fused_dots = false;
   /** ReduceFinalize::BlockAtomic on CG reductions (non-deterministic FP; separate series). */
   bool block_atomic = false;
+  /** Capture / explicitly build a CUDA graph for the iteration Skeleton(s). */
+  bool cuda_graph = false;
 };
 
 // Build a clipp parser bound directly to @p opts. Mirrors the structure of the
@@ -419,7 +421,12 @@ build_cli(Options& opts) -> clipp::group {
           "field passes; plotted as a separate series vs Neon)"),
          (option("--block-atomic").set(opts.block_atomic) %
           "Use ReduceFinalize::BlockAtomic for CG reductions (skips cub::DeviceReduce; "
-          "floating-point sums are not bitwise-deterministic)");
+          "floating-point sums are not bitwise-deterministic)"),
+         (option("--cuda-graph").set(opts.cuda_graph) %
+          "Build/replay a CUDA graph for the CG iteration Skeleton(s). Multi-stream OCC "
+          "captures the full launch-order issue path; single-stream uses stream capture. "
+          "Device-scalar async residual uses post-launch events (ReductionResult slot "
+          "events recorded inside the graph are not host-synchronisable).");
 }
 
 [[nodiscard]] auto
@@ -1203,6 +1210,7 @@ write_cg_report(const Options& opts,
   out << "    \"hp_halo\": " << (opts.hp_halo ? "true" : "false") << ",\n";
   out << "    \"executor\": \"" << json_escape(opts.executor) << "\",\n";
   out << "    \"fused_dots\": " << (opts.fused_dots ? "true" : "false") << ",\n";
+  out << "    \"cuda_graph\": " << (opts.cuda_graph ? "true" : "false") << ",\n";
   out << "    \"block_atomic\": " << (opts.block_atomic ? "true" : "false") << ",\n";
   out << "    \"label\": \"" << json_escape(opts.label) << "\"\n";
   out << "  },\n";
@@ -1365,6 +1373,7 @@ run_cg(Grid& grid,
       overlap_mode, opts.hp_halo ? carbon::StreamPriority::High : carbon::StreamPriority::Normal);
   iter_opts.executor = opts.executor == "graph" ? carbon::SkeletonExecutor::GraphLevel
                                                 : carbon::SkeletonExecutor::NodeLevel;
+  iter_opts.use_cuda_graph = opts.cuda_graph;
 
   if (device_scalars) {
     if ((opts.warmup % 2U) != 0U || ((opts.max_iter - opts.warmup) % 2U) != 0U) {
@@ -1489,7 +1498,15 @@ run_cg(Grid& grid,
     // residual (wait_value lag 1, slots = 2), so pair k's launches overlap pair k-1's GPU
     // work. On convergence pair k has already been enqueued; it runs to completion and is
     // counted. --sync-check restores the drain-every-pair behaviour.
+    //
+    // CUDA graphs bake ReductionResult slot_done events into the capture, so host
+    // Event::synchronize on those handles fails after instantiate. Keep the same lag-1
+    // pipeline with a ping-pong of fresh events recorded on the Skeleton origin stream
+    // *after* each cudaGraphLaunch; host_value() then reads the slot the graph D2H'd.
     const bool async_check = !opts.sync_check;
+    const bool graph_async = opts.cuda_graph && async_check;
+    carbon::Event graph_pair_done[2] = {sys.event(), sys.event()};
+    size_t graph_pair_idx = 0;
     for (; iter + 1 < opts.max_iter && !converged; iter += 2) {
       CARBON_HALO_NVTX_PUSH("cg_iter_pair");
       const auto iter_t0 = std::chrono::steady_clock::now();
@@ -1498,7 +1515,16 @@ run_cg(Grid& grid,
       first_half = false;
       const auto issue_t1 = std::chrono::steady_clock::now();
       size_t checked_iter = iter + 2;
-      if (async_check) {
+      if (graph_async) {
+        const size_t cur = graph_pair_idx % 2U;
+        graph_pair_done[cur].record(iter_pair.streams()[0]);
+        if (graph_pair_idx > 0U) {
+          graph_pair_done[(graph_pair_idx - 1U) % 2U].synchronize();
+          delta_new_h = delta_new.host_value();
+          checked_iter = iter;
+        }
+        ++graph_pair_idx;
+      } else if (async_check) {
         delta_new_h = delta_new.wait_value(carbon::DataView::Standard, /*lag=*/1U);
         checked_iter = iter;
       } else {
@@ -1527,7 +1553,16 @@ run_cg(Grid& grid,
       }
       CARBON_HALO_NVTX_POP();
     }
-    if (async_check && iter > 0U) {
+    if (graph_async && graph_pair_idx > 0U) {
+      const auto drain_t0 = std::chrono::steady_clock::now();
+      graph_pair_done[(graph_pair_idx - 1U) % 2U].synchronize();
+      delta_new_h = delta_new.host_value();
+      const double drain_ms = ms_between(drain_t0, std::chrono::steady_clock::now());
+      if (!iteration_ms.empty()) {
+        iteration_ms[iteration_ms.size() - 2U] += drain_ms * 0.5;
+        iteration_ms.back() += drain_ms * 0.5;
+      }
+    } else if (async_check && iter > 0U) {
       // Drain the last enqueued pair; its time belongs to the timed window.
       const auto drain_t0 = std::chrono::steady_clock::now();
       delta_new_h = delta_new.wait_value(carbon::DataView::Standard, /*lag=*/0U);

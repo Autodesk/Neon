@@ -1,0 +1,62 @@
+{
+  "schema": "carbon-cg-report-v1",
+  "benchmark": "cg_poisson",
+  "timestamp_utc": "2026-12-01T11:00:06Z",
+  "config": {
+    "nx": 320,
+    "ny": 320,
+    "nz": 320,
+    "max_iter": 350,
+    "warmup": 50,
+    "reps": 3,
+    "tol_rel": 1e-30,
+    "tol_abs": 1e-30,
+    "grid": "dense",
+    "decomposition": "n/a",
+    "halo_exchange": "staged",
+    "process_grid": null,
+    "overlap": "standard",
+    "hp_halo": true,
+    "executor": "graph",
+    "fused_dots": true,
+    "cuda_graph": true,
+    "block_atomic": false,
+    "label": "cg-dense-occ-n320-g7-standard-device_graph_fused_cuda"
+  },
+  "system": {
+    "backend": "cuda",
+    "distributed": false,
+    "gpu_count": 7,
+    "local_gpu_count": 7,
+    "world_size": 1,
+    "gpus": [
+      {"device_id": 0, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 1, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 2, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 3, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 4, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 5, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"},
+      {"device_id": 6, "name": "NVIDIA A100-SXM4-40GB", "compute_capability": "8.0"}
+    ]
+  },
+  "results": {
+    "iterations": 350,
+    "converged": false,
+    "r0_norm": 452.54833995939043,
+    "final_residual": 9429.1502234854925,
+    "timed_iters": 300,
+    "timing_seconds": 0.149447493,
+    "cells": 32768000,
+    "mdofs": 65778.28642,
+    "mdofs_per_gpu": 9396.898061,
+    "iteration_ms": {"median": 0.494941, "mean": 0.49815831, "min": 0.4887445, "max": 0.986881, "stddev": 0.04013923371},
+    "issue_ms": {"median": 0.0765405, "mean": 0.07680507667, "min": 0.075198, "max": 0.0807235},
+    "repetitions": {
+      "count": 3,
+      "iters_per_rep": 100,
+      "seconds": [0.049500661, 0.049495538, 0.050451294],
+      "mdofs": [66197.09583, 66203.94752, 64949.77116],
+      "median_ms": [0.494966, 0.4952815, 0.4948585]
+    }
+  }
+}

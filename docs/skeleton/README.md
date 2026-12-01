@@ -92,8 +92,11 @@ producer wrote, each half waits on the matching half alone.
 `Skeleton::export_launch_order()` prints one line per operation issued during a
 single `run()` — anchor fork record/waits, per-step event waits, kernel launches
 (including auto-inserted halos), event records, and anchor join record/waits.
-The same sequence is what the CUDA/HIP graph capture path records when
-`Options::use_cuda_graph` is enabled.
+The same sequence drives CUDA/HIP graph construction when
+`Options::use_cuda_graph` is enabled: multi-stream schedules prefer an explicit
+launch-order stitch (child graph per launch + dependency edges), falling back to
+full stream capture of the eager issue path when reductions share events across
+launches; single-stream schedules still use classic stream capture.
 
 `export_launch_matrix_dot()` — the default `export_dot()` — renders the same sequence as a grid: one column per
 stream, one row per operation (anchor syncs, event waits, launches, event
@@ -236,9 +239,12 @@ Costs to keep in mind (numbers from `benchmarks/skeleton_region_mask`, see
 - Each extra stream costs roughly 1.5–3 µs of host time per iteration (events and
   fork/join). Many tiny disjoint kernels can be slower than the whole-field schedule; cap
   with `Options::max_streams` (2 was best for 16 boundary kernels).
-- CUDA graph capture only covers single-stream schedules; with `use_cuda_graph` a masked
-  multi-stream schedule falls back to eager launches (logged at compile).
-  `max_streams = 1` keeps it capturable.
+- CUDA graphs: multi-stream OCC is eligible when there is no detached copy stream,
+  no distributed NCCL, and no host OpenMP kernels. Schedules without Reduction
+  kernels stitch child graphs from the launch-order matrix; schedules with
+  reductions capture the full multi-stream eager path into one executable graph
+  (shared `ReductionResult` events cannot span separate child captures). Single-stream
+  remains classic stream capture. `max_streams = 1` keeps the simplest capture shape.
 
 `examples/region_mask_cube.cu` is the minimal starting point: on a cube, one kernel fills
 the boundary voxels and two update the interior of the same field, and the printed schedule

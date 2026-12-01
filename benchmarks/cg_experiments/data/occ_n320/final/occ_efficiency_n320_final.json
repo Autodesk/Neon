@@ -29,6 +29,12 @@
       "standard": 0.8734362991565329,
       "extended": 0.8390156564603085,
       "two_way_extended": NaN
+    },
+    "device_graph_fused_cuda": {
+      "none": 0.833117854070345,
+      "standard": 0.8901135886798531,
+      "extended": 0.889149483778276,
+      "two_way_extended": NaN
     }
   },
   "mdofs_g8": {
@@ -61,18 +67,24 @@
       "standard": 72372.83015,
       "extended": 69520.7397,
       "two_way_extended": null
+    },
+    "device_graph_fused_cuda": {
+      "none": 69032.04848,
+      "standard": 73754.70842,
+      "extended": 73674.8228,
+      "two_way_extended": null
     }
   },
   "neon_efficiency_g8": {
-    "none": 0.5167301605735447,
-    "standard": 0.5569270503620818,
-    "extended": 0.5386669068958899,
-    "two_way_extended": 0.368348194546827
+    "none": 0.6337495805257074,
+    "standard": 0.6988270916665053,
+    "extended": 0.7460352190189531,
+    "two_way_extended": 0.7965476655457313
   },
   "neon_mdofs_g8": {
-    "none": 40267.22776748999,
-    "standard": 43399.65052923305,
-    "extended": 41976.69245145399,
-    "two_way_extended": 28704.267293199253
+    "none": 25992.799360500114,
+    "standard": 28661.90833026116,
+    "extended": 30598.11692141989,
+    "two_way_extended": 32669.849871032908
   }
 }

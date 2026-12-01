@@ -72,6 +72,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -818,12 +819,23 @@ private:
         gpu_error_string(o.err), static_cast<int>(o.err));
   }
 
-  /** Replicated combine applies: 2..kMaxInboxGpus local GPUs and no cross-rank stage 3. */
+  /**
+   * Replicated combine applies: 2..kMaxInboxGpus local GPUs and no cross-rank stage 3.
+   * Gate: @c CARBON_REDUCE_REPLICATED=0 forces the classic root stage-2 + broadcast path
+   * (A/B for publish_combine cost on device-scalar multi-GPU CG).
+   */
   [[nodiscard]] auto
   replicated_combine_() const noexcept -> bool {
     const size_t n = grid_.gpu_count();
-    return n > 1U && n <= static_cast<size_t>(dense::kMaxInboxGpus) &&
-           !reduce_stages::has_cross_rank(grid_.system());
+    if (!(n > 1U && n <= static_cast<size_t>(dense::kMaxInboxGpus) &&
+          !reduce_stages::has_cross_rank(grid_.system()))) {
+      return false;
+    }
+    if (const char* env = std::getenv("CARBON_REDUCE_REPLICATED");
+        env != nullptr && env[0] == '0' && env[1] == '\0') {
+      return false;
+    }
+    return true;
   }
 
   /** GPU @p g_idx publishes its partial and folds every GPU's into its own replica. */

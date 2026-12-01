@@ -1,4 +1,4 @@
-#!/ usr / bin / env python3
+#!/usr/bin/env python3
 """Per-GPU category breakdown of a cg_poisson nsys capture (``nsys export -t sqlite``).
 
 For the timed window (iteration NVTX ranges after the first quarter) reports, per GPU

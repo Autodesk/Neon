@@ -265,14 +265,13 @@ public:
     size_t max_streams;
     bool log_dot_on_compile;
     // Opt in to CUDA/HIP graph capture + replay of the compiled schedule (see
-    // @ref run ). Off by default. Engaged when the schedule is single-*Skeleton*-
-    // stream (OverlapMode::None), intra-process (not distributed), free of host
-    // kernels, and the backend supports capture. The single GPU behind the stream
-    // is captured thread-locally; multiple GPUs are captured together via the
-    // global-mode fork/join origin-stream pattern (the halo's cross-device peer
-    // copies + event fences fold into one unified cross-device graph). Otherwise
-    // the eager launch path is used transparently. Safe to leave on — it never
-    // changes results, only how the launches are issued.
+    // @ref run ). Off by default. Engaged when the schedule is intra-process
+    // (not distributed), free of host kernels and detached scalar-copy streams,
+    // and the backend supports capture. Single-*Skeleton*-stream schedules use
+    // stream capture (multi-GPU via fork/join). Multi-stream OCC schedules use
+    // an explicit launch-order builder (one child graph per Launch + dependency
+    // edges). Otherwise the eager path is used transparently. Safe to leave on —
+    // it never changes results, only how the launches are issued.
     bool use_cuda_graph;
     /** When @c High, streams carrying @c KernelKind::Halo steps use greatest driver priority. */
     StreamPriority halo_stream_priority{StreamPriority::Normal};
@@ -539,10 +538,10 @@ public:
    *        graph (true) rather than the eager launch path (false).
    *
    * Reflects live state: @c false until the first graph-eligible @ref run
-   * captures, and @c false whenever @ref Options::use_cuda_graph is off, the
-   * backend cannot capture, the schedule is multi-*Skeleton*-stream (OCC) or
-   * distributed, or a capture attempt fell back to eager. Primarily for tests /
-   * introspection.
+   * builds/captures, and @c false whenever @ref Options::use_cuda_graph is off,
+   * the backend cannot capture, the schedule is distributed / has host kernels /
+   * a detached copy stream, or a build/capture attempt fell back to eager.
+   * Primarily for tests / introspection.
    */
   [[nodiscard]] auto
   uses_graph() const noexcept -> bool {
@@ -1397,16 +1396,25 @@ private:
   issue_step_(const Step& step,
               DataView view) -> void;
 
+  /** Kernel launch only (no event wait/record) for explicit graph child capture. */
+  auto
+  issue_launch_only_(size_t step_idx,
+                     DataView view) -> void;
+
   /** Eager (non-graph) run: anchor fork + @ref issue_schedule_ + anchor join. */
   auto
   run_eager_(DataView view) -> void;
 
   /**
-   * Graph run: capture-on-first-eligible-run, then replay. Single-*Skeleton*-
-   * stream, intra-process (1..N GPUs via fork/join capture).
+   * Graph run: build/capture-on-first-eligible-run, then replay. Multi-stream
+   * OCC uses the launch-order stitched builder; single-stream uses capture.
    */
   auto
   run_graph_(DataView view) -> void;
+
+  /** Build an explicit multi-stream graph from @ref build_launch_order_ops_ . */
+  [[nodiscard]] auto
+  try_build_explicit_graph_(DataView view) -> bool;
 
   /** Whether the compiled schedule is eligible for graph capture right now. */
   [[nodiscard]] auto

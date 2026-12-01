@@ -687,22 +687,8 @@ Skeleton::compile() -> void {
 
   compile_prune_syncs_();
 
-  if (options_.use_cuda_graph && region_masks_honoured_ && streams_.size() > 1U) {
-    const bool masked =
-        std::any_of(effective_kernels_.begin(), effective_kernels_.end(), [](const Kernel& k) {
-          const auto& toks = k.impl()->tokens();
-          return std::any_of(toks.begin(), toks.end(), [](const AccessToken& t) {
-            return !t.mask.is_all();
-          });
-        });
-    if (masked) {
-      CARBON_LOG_INFO(
-          "Skeleton::compile: the schedule uses {} streams (region masks expose concurrency), so "
-          "use_cuda_graph falls back to eager launches; set Options::max_streams = 1 to keep a "
-          "capturable single-stream schedule.",
-          streams_.size());
-    }
-  }
+  // Multi-stream OCC + use_cuda_graph is handled by the explicit launch-order
+  // builder in run_graph_ (no longer a compile-time eligibility refusal).
 
   compile_graph_level_plan_();
   compiled_ = true;
@@ -1607,10 +1593,8 @@ Skeleton::run(DataView view) -> void {
     rank_consistency_checked_ = true;
   }
 
-  // CUDA/HIP graph fast path: capture the schedule once, replay it thereafter.
-  // Only engaged for single-stream / single-GPU schedules on a capture-capable
-  // backend (see graph_eligible_); everything else drops through to the eager
-  // path below with identical semantics.
+  // CUDA/HIP graph fast path: build/capture the schedule once, replay it thereafter
+  // (see graph_eligible_). Multi-stream OCC uses the explicit launch-order builder.
   if (graph_eligible_()) {
     run_graph_(view);
     return;
@@ -1846,6 +1830,21 @@ Skeleton::issue_step_(const Step& step,
 }
 
 auto
+Skeleton::issue_launch_only_(size_t step_idx,
+                             DataView view) -> void {
+  const Step& step = schedule_[step_idx];
+  Stream& s = streams_[step.stream_idx];
+  const DataView effective_view = (step.view == DataView::Standard) ? view : step.view;
+  Kernel& k = effective_kernels_[step.kernel_idx];
+  detail::NvtxPushPopScope nvtx_scope(k.name());
+  if (step.reduce_launch_mode != reduce::ReduceLaunchMode::Full) {
+    k.launch_reduction_phase(s, effective_view, step.reduce_launch_mode);
+  } else {
+    k.launch(s, effective_view);
+  }
+}
+
+auto
 Skeleton::issue_schedule_(DataView view) -> void {
   for (const Step& step : schedule_) {
     issue_step_(step, view);
@@ -2031,13 +2030,7 @@ Skeleton::graph_eligible_() const noexcept -> bool {
   if (has_detached_stream_) {
     return false;
   }
-  // A single Skeleton stream (OverlapMode::None) means no cross-*Skeleton*-stream
-  // event choreography to capture. The GPUs behind it may be one (ThreadLocal
-  // capture) or many (global-mode fork/join capture over the per-GPU streams —
-  // the halo's cross-device peer copies + event fences fold into the graph as
-  // intra-graph dependencies). Multi-*Skeleton*-stream (OCC) capture is a tracked
-  // follow-up.
-  if (streams_.size() != 1U || streams_[0].size() == 0U || effective_kernels_.empty()) {
+  if (streams_.empty() || streams_[0].size() == 0U || effective_kernels_.empty()) {
     return false;
   }
   // The distributed (cross-rank NCCL) halo path is not capture-safe here; only
@@ -2057,65 +2050,171 @@ Skeleton::graph_eligible_() const noexcept -> bool {
 }
 
 auto
+Skeleton::try_build_explicit_graph_(DataView view) -> bool {
+#if CARBON_BACKEND_IS_CUDALIKE
+  const std::vector<LaunchOrderOp> ops = build_launch_order_ops_();
+  struct LaunchRef {
+    size_t step_idx{0U};
+    size_t stream_idx{0U};
+  };
+  std::vector<LaunchRef> launches;
+  std::vector<std::vector<size_t>> deps;
+  std::unordered_map<size_t, size_t> event_producer;
+  std::vector<size_t> last_on_stream(streams_.size(), static_cast<size_t>(-1));
+  std::vector<std::vector<size_t>> pending(streams_.size());
+
+  auto uniquify = [](std::vector<size_t>& v) {
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+  };
+
+  for (const LaunchOrderOp& op : ops) {
+    switch (op.kind) {
+      case LaunchOrderOpKind::EventWait:
+        if (op.stream_idx < pending.size()) {
+          const auto it = event_producer.find(op.event_idx);
+          if (it != event_producer.end()) {
+            pending[op.stream_idx].push_back(it->second);
+          }
+        }
+        break;
+      case LaunchOrderOpKind::Launch: {
+        std::vector<size_t> d;
+        if (op.stream_idx < pending.size()) {
+          d = pending[op.stream_idx];
+          pending[op.stream_idx].clear();
+        }
+        if (op.stream_idx < last_on_stream.size() &&
+            last_on_stream[op.stream_idx] != static_cast<size_t>(-1)) {
+          d.push_back(last_on_stream[op.stream_idx]);
+        }
+        uniquify(d);
+        const size_t li = launches.size();
+        deps.push_back(std::move(d));
+        launches.push_back({op.step_idx, op.stream_idx});
+        if (op.stream_idx < last_on_stream.size()) {
+          last_on_stream[op.stream_idx] = li;
+        }
+        break;
+      }
+      case LaunchOrderOpKind::EventRecord:
+      case LaunchOrderOpKind::AnchorJoinRecord:
+        if (op.stream_idx < last_on_stream.size() &&
+            last_on_stream[op.stream_idx] != static_cast<size_t>(-1)) {
+          event_producer[op.event_idx] = last_on_stream[op.stream_idx];
+        }
+        break;
+      case LaunchOrderOpKind::AnchorStartRecord:
+      case LaunchOrderOpKind::AnchorStartWait:
+      case LaunchOrderOpKind::AnchorJoinWait:
+        break;
+    }
+  }
+  if (launches.empty()) {
+    return false;
+  }
+
+  const auto& devices = sys_.gpu_group().devices();
+  const size_t n_gpus = streams_[0].size();
+  std::vector<std::vector<detail::gpu_stream_t>> capture_streams(launches.size());
+  std::vector<std::vector<int>> device_ids(launches.size());
+  for (size_t i = 0; i < launches.size(); ++i) {
+    const Stream& s = streams_[launches[i].stream_idx];
+    capture_streams[i].resize(n_gpus);
+    device_ids[i].resize(n_gpus);
+    for (size_t g = 0; g < n_gpus; ++g) {
+      capture_streams[i][g] = s.native_at(g);
+      device_ids[i][g] = devices[g].device_id();
+    }
+  }
+
+  return graph_.build_stitched(
+      devices[0].device_id(), capture_streams, device_ids, deps,
+      [&](size_t i) { issue_launch_only_(launches[i].step_idx, view); });
+#else
+  (void)view;
+  return false;
+#endif
+}
+
+auto
 Skeleton::run_graph_(DataView view) -> void {
 #if CARBON_BACKEND_IS_CUDALIKE
-  // Origin stream = per-GPU stream 0 of the single Skeleton stream; the graph is
-  // captured and replayed from the origin's device. For a multi-GPU layout the
-  // remaining per-GPU streams are folded into the same graph via fork/join.
   const size_t n_gpus = streams_[0].size();
   const auto& devices = sys_.gpu_group().devices();
-  std::vector<detail::gpu_stream_t> capture_streams(n_gpus);
-  std::vector<int> device_ids(n_gpus);
-  for (size_t i = 0; i < n_gpus; ++i) {
-    capture_streams[i] = streams_[0].native_at(i);
-    device_ids[i] = devices[i].device_id();
-  }
-  const detail::gpu_stream_t stream = capture_streams[0];
+  const detail::gpu_stream_t origin = streams_[0].native_at(0);
 
   if (graph_.ready() && captured_view_ == view) {
-    if (graph_.launch(stream)) {
+    if (graph_.launch(origin)) {
       return;
     }
-    // A replay that fails at runtime (rare) drops us back to eager for good.
     graph_.reset();
     graph_disabled_ = true;
     run_eager_(view);
     return;
   }
 
-  // (Re)capture for this view. The enqueue lambda records — does not execute —
-  // the schedule, so on success we launch the graph to actually run this
-  // iteration exactly once. A schedule that issues a capture-illegal op (e.g. a
-  // non-P2P peer copy that must stage on the host) surfaces as a thrown
-  // exception from the enqueue path; GraphReplay::capture drains the in-flight
-  // capture and rethrows, and we treat that identically to a soft capture
-  // failure — nothing executed yet, so we fall back to an eager run.
-  bool captured = false;
+  bool built = false;
   try {
-    captured = graph_.capture(capture_streams, device_ids, [&] {
-      issue_schedule_(view);
-    });
+    if (streams_.size() > 1U) {
+      // Prefer launch-order stitching when every launch is self-contained. Schedules
+      // with Reduction kernels record into shared ReductionResult events inside the
+      // launch; those events must stay in one capture session or host wait_value()
+      // sees an invalid event after replay.
+      const bool has_reduction = std::any_of(
+          effective_kernels_.begin(), effective_kernels_.end(), [](const Kernel& k) {
+            const KernelKind kind = k.kind();
+            return kind == KernelKind::Reduction || kind == KernelKind::ReductionHost;
+          });
+      if (!has_reduction) {
+        built = try_build_explicit_graph_(view);
+      }
+      if (!built) {
+        // Full eager-path capture with every Skeleton×GPU stream joined into one
+        // Global capture (explicit schedule: the launch-order issue sequence).
+        std::vector<detail::gpu_stream_t> all_streams;
+        std::vector<int> all_ids;
+        all_streams.reserve(streams_.size() * n_gpus);
+        all_ids.reserve(streams_.size() * n_gpus);
+        for (size_t si = 0; si < streams_.size(); ++si) {
+          if (si == copy_stream_idx_) {
+            continue;
+          }
+          for (size_t g = 0; g < n_gpus; ++g) {
+            all_streams.push_back(streams_[si].native_at(g));
+            all_ids.push_back(devices[g].device_id());
+          }
+        }
+        built = graph_.capture(all_streams, all_ids, [&] { run_eager_(view); });
+      }
+    } else {
+      std::vector<detail::gpu_stream_t> capture_streams(n_gpus);
+      std::vector<int> device_ids(n_gpus);
+      for (size_t i = 0; i < n_gpus; ++i) {
+        capture_streams[i] = streams_[0].native_at(i);
+        device_ids[i] = devices[i].device_id();
+      }
+      built = graph_.capture(capture_streams, device_ids, [&] { issue_schedule_(view); });
+    }
   } catch (const std::exception& e) {
     graph_.reset();
     graph_disabled_ = true;
     captured_view_ = view;
     CARBON_LOG_WARN(
-        "Skeleton: CUDA graph capture raised '{}' for this pipeline; falling back to eager launch "
+        "Skeleton: CUDA graph build/capture raised '{}'; falling back to eager launch "
         "(results unaffected).",
         e.what());
     run_eager_(view);
     return;
   }
   captured_view_ = view;
-  if (captured && graph_.launch(stream)) {
+  if (built && graph_.launch(origin)) {
     return;
   }
-  // Capture or first launch failed: nothing executed, so run the iteration
-  // eagerly and stop attempting capture for this compiled schedule.
   graph_.reset();
   graph_disabled_ = true;
   CARBON_LOG_WARN(
-      "Skeleton: CUDA graph capture/replay unavailable for this pipeline; falling back to eager "
+      "Skeleton: CUDA graph build/replay unavailable for this pipeline; falling back to eager "
       "launch (results unaffected).");
   run_eager_(view);
 #else

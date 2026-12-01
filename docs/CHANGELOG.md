@@ -6884,3 +6884,20 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
   tasks from a second BFS over **data + hint** edges. Default remains Greedy.
   Covered by `test_skeleton` (Internal-before-halo issue order; NeonBfs parity
   vs `OverlapMode::None` for Standard / Extended / TwoWayExtended).
+- **2026-12 — Explicit multi-stream CUDA graphs.**
+  `Options::use_cuda_graph` no longer requires a single Skeleton stream.
+  Multi-stream OCC builds an executable graph from the launch-order matrix:
+  schedules without reductions stitch a child graph per launch plus dependency
+  edges; schedules with `ReductionResult` events (shared across launches) capture
+  the full multi-stream eager issue path into one unified exec (peer streams
+  joined like today’s multi-GPU capture). Single-stream remains classic stream
+  capture. Still banned: detached copy stream, distributed NCCL, host OpenMP
+  kernels. `cg_poisson --cuda-graph` enables the path on device-scalar CG;
+  async residual uses post-launch origin-stream events because slot_done events
+  recorded inside a capture are not host-synchronisable. Tests:
+  `test_skeleton_cuda_graph_occ` (Standard OCC bit-identical + `uses_graph()`).
+  On fused Dense N=320 / 8×A100 Standard OCC, `--cuda-graph` cut `ISSUE_MS`
+  (~0.108 → ~0.089) with MDOFS ≥ non-graph fused (~72.4k → ~73.5k). Re-nsys of
+  fused±graph is under `nsys_g8/fused_post_graph/`; publish_combine stays
+  ~120 µs/pair. Gated A/B `CARBON_REDUCE_REPLICATED=0` (root stage-2 + broadcast
+  instead of all-to-all publish_combine) lost ~20 % MDOFS — **no win, stop**.
