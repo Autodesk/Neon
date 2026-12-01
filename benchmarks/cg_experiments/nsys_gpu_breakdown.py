@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/ usr / bin / env python3
 """Per-GPU category breakdown of a cg_poisson nsys capture (``nsys export -t sqlite``).
 
 For the timed window (iteration NVTX ranges after the first quarter) reports, per GPU
@@ -66,7 +66,7 @@ def _category(name: str) -> str:
         return "halo_memcpy"
     if "memset" in n:
         return "other"
-    # Carbon's typed launches: dense_grid_kernel (compute) vs dense_grid_reduce_kernel_*.
+#Carbon's typed launches: dense_grid_kernel (compute) vs dense_grid_reduce_kernel_*.
     if "reduce_kernel" in n or "block_reduce" in n:
         return "reduce_stage1"
     if "grid_kernel" in n or "compute" in n:
