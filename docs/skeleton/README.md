@@ -1,18 +1,14 @@
 # Skeleton DAG export — reference renderings
 
 Visual snapshots of the dependency DAG `carbon::Skeleton` infers from a Jacobi
-ping-pong pipeline, in the stream-cluster format of
-`Skeleton::export_streams_dot` (see `<carbon/skeleton.h>`).
-
-`Skeleton::export_dot()` / `export_dot_file()` / `export_dot_png()` and the
-`log_dot_on_compile` option render the **launch matrix** by default (same as
-`export_launch_matrix_dot()`, see [Launch order listing](#launch-order-listing));
-the stream-cluster graph shown here is `export_streams_dot()` /
-`export_streams_dot_file()`.
+ping-pong pipeline. `Skeleton::export_dot()` / `export_dot_file()` /
+`export_dot_png()` and the `log_dot_on_compile` option render the **launch
+matrix** (same as `export_launch_matrix_dot()`, see
+[Launch order listing](#launch-order-listing)).
 
 | File | Source |
 |------|--------|
-| `jacobi_skeleton.dot` | Raw GraphViz DOT of `export_streams_dot()` for the `examples/jacobi_unified.cu` pipeline (its `--dot` log block printed this format before `export_dot` switched to the launch matrix). |
+| `jacobi_skeleton.dot` | Historical stream-cluster DOT for `examples/jacobi_unified.cu`. Prefer regenerating the launch matrix with `--dot` / `--dot-out` today. |
 | `jacobi_skeleton.svg` | `dot -Tsvg jacobi_skeleton.dot -o jacobi_skeleton.svg` |
 | `jacobi_skeleton.png` | `dot -Tpng -Gdpi=120 jacobi_skeleton.dot -o jacobi_skeleton.png` |
 
@@ -24,16 +20,9 @@ halo_u -> step_ab -> halo_u_next -> step_ba
 
 with two named fields (`u`, `u_next`). Every step has the previous step as a
 direct predecessor, so the multi-stream scheduler collapses the schedule to a
-single stream — visible in the rendering as a single `cluster_stream_0`
-subgraph. Edge labels carry the conflicting field name and the access-mode
-arrows (`u (RW->R)` reads as "predecessor wrote `u`, successor reads `u`");
-node tooltips list each kernel's full token set.
+single stream.
 
 ## Regenerating
-
-`--dot` now logs the launch matrix; to capture the stream-cluster graph again,
-switch the example's `main_pipe.export_dot(...)` call to
-`main_pipe.export_streams_dot(...)` first.
 
 ```bash
 cmake --build build -j
@@ -55,12 +44,8 @@ puts it under `~/.pixi/bin`.
 The Jacobi rendering is single-stream because the DAG is a chain. The
 parallel-sibling subtest in `tests/test_skeleton.cu` exercises a 3-kernel
 pipeline (`copy_uv`, `copy_xy`, `combine_uvxy`) where the first two kernels
-share no fields and land on distinct streams; the resulting DOT has two
-`cluster_stream_0` / `cluster_stream_1` subgraphs and the
-`copy_xy -> combine` edge is rendered dashed-red to flag the cross-stream
-event-mediated dependency. That test does not currently dump the DOT to disk
-— if you want to see the multi-stream rendering, add an `export_streams_dot` call to
-the subtest's `sk` instance and pipe through `dot` the same way.
+share no fields and land on distinct streams; its launch-matrix DOT has
+`stream 0` / `stream 1` columns and cross-stream event sync arrows.
 
 ## Standard overlap scheduling (Neon-style)
 
@@ -110,10 +95,6 @@ single `run()` — anchor fork record/waits, per-step event waits, kernel launch
 The same sequence is what the CUDA/HIP graph capture path records when
 `Options::use_cuda_graph` is enabled.
 
-`export_streams_dot()` prefixes each schedule node with `#N` (the launch line number) and
-annotates dashed sync edges with `(rec #R -> wait #W)`. When anchor fork/join is
-active, extra dashed blue edges show the bracket ops.
-
 `export_launch_matrix_dot()` — the default `export_dot()` — renders the same sequence as a grid: one column per
 stream, one row per operation (anchor syncs, event waits, launches, event
 records). Dashed arrows connect each event record to its waits — red for step
@@ -127,11 +108,10 @@ data dependencies, and the launches each kernel lowers to (`run()` sequence
 number, stream, view) so rows cross-reference the launch matrix.
 
 `benchmarks/jacobi_nvidia` accepts `--dot prefix`, which writes launch-matrix
-`prefix_ab.dot` / `prefix_ba.dot`, stream-cluster sidecars `*_streams.dot`, and
-matching `.txt` launch-order files; add `--dot-matrix` for the kernel lists
-`prefix_ab_kernels.dot` / `prefix_ba_kernels.dot`. LBM `--export-dot` /
-`--export-dot-png` likewise default to the launch matrix (`--export-dot-streams`
-keeps the legacy stream-cluster graph). See `tests/test_skeleton_launch_order.cu`.
+`prefix_ab.dot` / `prefix_ba.dot` and matching `.txt` launch-order files; add
+`--dot-matrix` for the kernel lists `prefix_ab_kernels.dot` /
+`prefix_ba_kernels.dot`. LBM `--export-dot` / `--export-dot-png` write the
+launch matrix. See `tests/test_skeleton_launch_order.cu`.
 
 ## Halo transfer matrix
 
@@ -244,8 +224,8 @@ and `read(f, M)` / `write(f, M)` / `read_write(f, M)` / `L(f, M)` pin one access
 debugging; `Skeleton::region_masks_honoured()` reports the effective setting.
 
 Inspection: `export_kernel_list_dot()` adds a `region {…}` note under each masked access
-chip, `export_streams_dot()` tooltips list each masked token's region, and both option lines show
-`region_masks=ignored` when masks are off. Unmasked pipelines render exactly as before.
+chip, and option lines show `region_masks=ignored` when masks are off. Unmasked
+pipelines render exactly as before.
 
 Costs to keep in mind (numbers from `benchmarks/skeleton_region_mask`, see
 `benchmarks/README.md`):
@@ -264,7 +244,7 @@ Costs to keep in mind (numbers from `benchmarks/skeleton_region_mask`, see
 the boundary voxels and two update the interior of the same field, and the printed schedule
 shows the boundary kernel running beside the interior chain (one stream with masks ignored).
 `examples/region_mask_bc.cu` is the end-to-end walk-through (interior stencil + Dirichlet
-boundary kernel, 3 streams vs 1, bit-identical check, `--dot` for both DOT views);
+boundary kernel, 3 streams vs 1, bit-identical check, `--dot` for the launch matrix);
 `tests/test_skeleton_region_mask.cu` pins the semantics.
 
 ## SubGrid (compact iteration over a region)

@@ -146,7 +146,6 @@ struct Options {
   bool hp_halo = false;
   std::string export_dot_path = "";
   std::string export_dot_png_path = "";
-  std::string export_dot_streams_path = "";
   // Opt in to carbon::Skeleton CUDA-graph capture + replay of each ping-pong
   // skeleton. Engaged only for single-GPU / single-stream schedules (the
   // OverlapMode::None single-GPU case); a no-op fallback otherwise.
@@ -229,8 +228,6 @@ build_cli(Options& opts) -> clipp::group {
       (option("--export-dot-png") & value("path", opts.export_dot_png_path)) %
           "Render the launch-matrix schedule to PNG via GraphViz (requires dot on "
           "PATH). Also writes a sibling .dot file.",
-      (option("--export-dot-streams") & value("path", opts.export_dot_streams_path)) %
-          "Write the stream-cluster schedule graph (legacy export_dot format) to PATH.",
       option("--cuda-graph").set(opts.cuda_graph) %
           "Capture + replay each ping-pong skeleton as a CUDA graph (single-GPU / "
           "single-stream only; transparently falls back to eager launch otherwise). "
@@ -703,16 +700,6 @@ run_benchmark(const Options& opts,
     CARBON_LOG_INFO("lbm_lid_driven_cavity: wrote launch-matrix PNG to {}",
                     opts.export_dot_png_path);
   }
-  if (!opts.export_dot_streams_path.empty()) {
-    if (!sk_ab.export_dot_file(opts.export_dot_streams_path, "lbm_sk_ab")) {
-      CARBON_LOG_ERROR("lbm_lid_driven_cavity: --export-dot-streams failed for {}",
-                       opts.export_dot_streams_path);
-      return EXIT_FAILURE;
-    }
-    CARBON_LOG_INFO("lbm_lid_driven_cavity: wrote stream-cluster DOT to {}",
-                    opts.export_dot_streams_path);
-  }
-
   using Clock = std::chrono::steady_clock;
   using Seconds = std::chrono::duration<double>;
   const int64_t timed_start = opts.no_warmup_skip ? 0 : opts.warmup;

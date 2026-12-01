@@ -414,34 +414,28 @@ run_parallel_sibling_subtest(carbon::System& sys,
     return false;
   }
 
-  // ---------- DOT export ----------
+  // ---------- DOT export (launch matrix) ----------
   //
   // The exporter is an inspection / diagnostics surface, not a perf path, so we
   // assert on substring presence rather than parse the full GraphViz syntax. We
   // want to see:
   //   - the digraph header with the user-supplied graph name;
-  //   - per-stream cluster scopes (subgraph cluster_stream_0 / 1);
-  //   - all three kernel labels (uv, xy, combine) with DataView tags;
-  //   - schedule execution-order edges and cross-stream wait styling.
-  const std::string dot = sk.export_streams_dot("sibling_pipeline");
+  //   - stream 0 / stream 1 columns;
+  //   - all three kernel labels (uv, xy, combine);
+  //   - cross-stream event sync arrows (constraint=false).
+  const std::string dot = sk.export_launch_matrix_dot("sibling_pipeline");
   auto contains = [&dot](std::string_view needle) -> bool {
     return dot.find(needle) != std::string::npos;
   };
 
   for (std::string_view needle :
-       {"digraph sibling_pipeline {", "subgraph cluster_stream_0", "subgraph cluster_stream_1",
-        " uv\\n[compute/standard]", " xy\\n[compute/standard]", " combine\\n[compute/standard]",
-        "label=\"order\"", "s0 -> s1", "s1 -> s2"}) {
+       {"digraph sibling_pipeline {", "<B>stream 0</B>", "<B>stream 1</B>", "<B>uv</B>",
+        "<B>xy</B>", "<B>combine</B>", "compute &#183; standard", "constraint=false"}) {
     if (!contains(needle)) {
       CARBON_LOG_ERROR("test_skeleton: DOT export missing expected substring [{}]; got:\n{}",
                        needle, dot);
       return false;
     }
-  }
-  if (dot.find("style=dashed") == std::string::npos || !contains("-> wait #")) {
-    CARBON_LOG_ERROR("test_skeleton: DOT export missing cross-stream wait edge styling; got:\n{}",
-                     dot);
-    return false;
   }
 
   for (int it = 0; it < kSiblingIters; ++it) {
@@ -1639,8 +1633,8 @@ main() {
   // time, so renaming a Field via Field::set_name AFTER add() does NOT
   // retroactively rewrite existing tokens. Two paths handle this:
   //   - The "rename then add MORE kernels" path is automatic — the new
-  //     tokens carry the new name and export_dot's uid_to_label map
-  //     prefers the most recent non-empty name.
+  //     tokens carry the new name and export_kernel_list_dot's uid_to_label
+  //     map prefers the most recent non-empty name.
   //   - The "rename AFTER all kernels are added" path goes through
   //     Skeleton::set_field_label as the explicit override.
   // This subtest covers both.
@@ -1656,7 +1650,7 @@ main() {
     fb.set_name("fb_renamed_via_set_name");
     sk_dot.add(build_copy_kernel(dense, fb, fa, "rename_swap"));
 
-    const std::string dot_path1 = sk_dot.export_streams_dot();
+    const std::string dot_path1 = sk_dot.export_kernel_list_dot();
     if (dot_path1.find("fa_renamed_via_set_name") == std::string::npos ||
         dot_path1.find("fb_renamed_via_set_name") == std::string::npos) {
       CARBON_LOG_ERROR(
@@ -1668,7 +1662,7 @@ main() {
     // Path 2: explicit override after all kernels added.
     sk_dot.set_field_label(fa.gpu_buffers().get_uid(), "fa_explicit_override");
     sk_dot.set_field_label(fb.gpu_buffers().get_uid(), "fb_explicit_override");
-    const std::string dot_path2 = sk_dot.export_streams_dot();
+    const std::string dot_path2 = sk_dot.export_kernel_list_dot();
     if (dot_path2.find("fa_explicit_override") == std::string::npos ||
         dot_path2.find("fb_explicit_override") == std::string::npos) {
       CARBON_LOG_ERROR("test_skeleton: DOT export missing set_field_label override");
@@ -1684,7 +1678,7 @@ main() {
 
     // Empty-string clears the override (back to token-snapshot path).
     sk_dot.set_field_label(fa.gpu_buffers().get_uid(), "");
-    const std::string dot_path3 = sk_dot.export_streams_dot();
+    const std::string dot_path3 = sk_dot.export_kernel_list_dot();
     if (dot_path3.find("fa_renamed_via_set_name") == std::string::npos) {
       CARBON_LOG_ERROR(
           "test_skeleton: clearing the override (empty label) did not fall back to "

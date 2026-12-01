@@ -783,17 +783,17 @@ public:
    * @ref AccessToken::field_name is captured by copy at @c KernelLoader
    * record time, so renaming a @ref Field via @c Field::set_name AFTER
    * adding the kernel that references it does not retroactively rewrite
-   * the existing tokens. @ref export_streams_dot already prefers the most-recent
-   * non-empty token name across all kernels, so the typical "rename
-   * then add more kernels" pattern works without this API. This setter
-   * is the escape hatch for the rarer "rename AFTER all kernels are
-   * added" case: the override wins over every token snapshot for the
-   * matching uid in the next @ref export_streams_dot call.
+   * the existing tokens. @ref export_kernel_list_dot already prefers the
+   * most-recent non-empty token name across all kernels, so the typical
+   * "rename then add more kernels" pattern works without this API. This
+   * setter is the escape hatch for the rarer "rename AFTER all kernels
+   * are added" case: the override wins over every token snapshot for the
+   * matching uid in the next @ref export_kernel_list_dot call.
    *
    * Calling with an empty @p label removes any prior override for that
-   * uid (so @ref export_streams_dot falls back to the token-snapshot chain).
-   * No-op when @p field_uid corresponds to a field no kernel in the
-   * skeleton ever touched.
+   * uid (so @ref export_kernel_list_dot falls back to the token-snapshot
+   * chain). No-op when @p field_uid corresponds to a field no kernel in
+   * the skeleton ever touched.
    */
   auto
   set_field_label(std::uint64_t field_uid,
@@ -808,7 +808,7 @@ public:
   /**
    * @brief Default schedule visualization: the launch matrix of one @ref run
    *        iteration as a GraphViz DOT string (same as @ref export_launch_matrix_dot ).
-   *        Lazy-compiles. The stream-cluster graph is @ref export_streams_dot .
+   *        Lazy-compiles.
    */
   [[nodiscard]] auto
   export_dot(std::string graph_name = "carbon_skeleton") -> std::string {
@@ -826,53 +826,10 @@ public:
   }
 
   /**
-   * @brief Render the inferred DAG as a stream-cluster GraphViz DOT graph string.
-   *
-   * The graph is a digraph (one node per @c Kernel in user-add order; one edge
-   * per inferred dependency). Each node is labelled with the kernel's
-   * @c Kernel::name (or @c k<index> when unnamed), shows its @c kind() , the
-   * stream index @ref compile picked, and a tooltip listing the per-token
-   * @c (field_name, mode) pairs the kernel reports — exactly the records that
-   * drive the dependency analysis. Each edge is labelled with the field
-   * name(s) whose token conflict produced the edge ( @c "u_a (W→R)" reads as
-   * "predecessor wrote @c u_a , successor reads @c u_a "). Edge tooltips list
-   * all conflicting tokens, useful when several fields contribute to the
-   * same edge.
-   *
-   * Streams are encoded as DOT subgraph clusters. Nodes are **schedule steps**
-   * (post-OCC), labelled with kernel name, kind, and @c DataView . Solid
-   * edges follow execution order; dashed red edges are cross-stream event
-   * waits. Token-conflict edges between user kernels are omitted here in
-   * favour of the lowered schedule (Neon @c ioToDot parity).
-   *
-   * @param graph_name Identifier placed after the @c digraph keyword. Free-
-   *                   form; defaults to @c "carbon_skeleton" . Useful when
-   *                   round-tripping the DOT through a tool that wants a
-   *                   stable name.
-   *
-   * @return DOT graph as a string. Always non-empty (at minimum carries the
-   *         @c digraph header and a blank body, even on an empty pipeline);
-   *         lazy-compiles before rendering so the user does not have to call
-   *         @ref compile first.
-   */
-  // Definition lives in src/skeleton.cpp (export_streams_dot).
-  [[nodiscard]] auto
-  export_streams_dot(std::string graph_name = "carbon_skeleton") -> std::string;
-
-  /**
-   * @brief Write @ref export_streams_dot to @p path (GraphViz @c .dot file).
-   * @return @c false if the file could not be opened.
-   */
-  [[nodiscard]] auto
-  export_streams_dot_file(std::string path,
-                          std::string graph_name = "carbon_skeleton") -> bool;
-
-  /**
    * @brief Write a launch-matrix @c .dot beside @p png_path and render PNG via
    *        GraphViz (@c dot -Tpng ). Requires @c dot on @c PATH .
    *
-   * Same graph as @ref export_dot (the launch matrix). For the stream-cluster
-   * graph use @ref export_streams_dot_file then render separately.
+   * Same graph as @ref export_dot (the launch matrix).
    * @return @c false if the dot file or render step failed.
    */
   [[nodiscard]] auto
@@ -1400,11 +1357,11 @@ private:
   /** Index in @ref streams_ of the detached copy stream (scalar readback), or @c kNoStream_. */
   size_t copy_stream_idx_{kNoStream_};
   bool has_detached_stream_{false};
-  // Optional per-uid label overrides for @ref export_streams_dot . Populated by
-  // @ref set_field_label ; consulted by export_streams_dot's uid_to_label map
-  // BEFORE the token-snapshot fallback so users can rename fields after
-  // adding kernels and still get readable graphs without re-building
-  // the pipeline.
+  // Optional per-uid label overrides for @ref export_kernel_list_dot .
+  // Populated by @ref set_field_label ; consulted by the kernel-list
+  // uid_to_label map BEFORE the token-snapshot fallback so users can rename
+  // fields after adding kernels and still get readable graphs without
+  // re-building the pipeline.
   std::unordered_map<std::uint64_t, std::string> field_label_overrides_{};
   bool compiled_{false};
   // Resolved by compile_validate_region_masks_ on every compile().
@@ -1487,7 +1444,7 @@ private:
 }  // namespace carbon
 
 // Out-of-class member definitions for compile() / run() / compile_step_graph_occ_() /
-// compile_allocate_anchor_events_() / export_streams_dot() / export_launch_order() live in
+// compile_allocate_anchor_events_() / export_launch_matrix_dot() / export_launch_order() live in
 // src/skeleton.cpp .
 // User code only needs <carbon/skeleton.h>; the .cpp is statically linked
 // into libcarbon. The Skeleton class above is non-template, so moving the

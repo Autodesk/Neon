@@ -1144,7 +1144,6 @@ run_cg_pair(Grid& grid,
       const auto export_one = [&](carbon::Skeleton& sk, const char* tag) {
         const std::string base = opts.dot_out_prefix + "_" + tag;
         (void)sk.export_launch_matrix_dot_file(base + ".dot", std::string{"cg_"} + tag);
-        (void)sk.export_streams_dot_file(base + "_streams.dot", std::string{"cg_"} + tag);
         (void)sk.export_launch_order_file(base + ".txt");
       };
       export_one(init, "init");
@@ -1305,7 +1304,6 @@ run_cg_chronopoulos(Grid& grid,
     if (!opts.dot_out_prefix.empty()) {
       const std::string base = opts.dot_out_prefix + "_iter";
       (void)iter.export_launch_matrix_dot_file(base + ".dot", "cg_chronopoulos");
-      (void)iter.export_streams_dot_file(base + "_streams.dot", "cg_chronopoulos");
       (void)iter.export_launch_order_file(base + ".txt");
     }
   }
@@ -1499,7 +1497,6 @@ run_cg_pipelined(Grid& grid,
     if (!opts.dot_out_prefix.empty()) {
       const std::string base = opts.dot_out_prefix + "_iter_pair";
       (void)iter_pair.export_launch_matrix_dot_file(base + ".dot", "cg_pipe_pair");
-      (void)iter_pair.export_streams_dot_file(base + "_streams.dot", "cg_pipe_pair");
       (void)iter_pair.export_launch_order_file(base + ".txt");
     }
   }

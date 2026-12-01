@@ -6602,13 +6602,15 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
   Phase-0 gates (DenseDisg+hp-halo vs DenseDistributed slab, NCCL k-send vs packed,
   brick layout microkernel) and the comparison sweep live in the notes repo under
   `docs/phase0-disg-distributed.md` and `lbm-disg-vs-dense-sweep.yml`.
+- **2026-12 — Drop stream-cluster DOT export.**
+  Removed `Skeleton::export_streams_dot` / `export_streams_dot_file` and LBM
+  `--export-dot-streams`. Schedule visualization is launch-matrix only
+  (`export_dot` / `export_launch_matrix_dot`, plus optional `export_kernel_list_dot`).
 - **2026-11 — Launch-matrix schedule export is the default.**
   `Skeleton::export_dot_png` now renders `export_launch_matrix_dot` (stream columns
   × op rows); `export_launch_matrix_dot_png` is the explicit twin. LBM
-  `--export-dot` / `--export-dot-png` write the matrix; `--export-dot-streams`
-  keeps the legacy stream-cluster graph. Jacobi `--dot` and CG `--dot-out` write
-  the matrix as the primary `.dot` (stream cluster as `*_streams.dot`);
-  `--dot-matrix` now only adds the kernel-list DOT.
+  `--export-dot` / `--export-dot-png` and Jacobi/CG `--dot` / `--dot-out` write
+  the matrix; `--dot-matrix` adds the kernel-list DOT.
 - **2026-11 — DenseDisgDistributed slab hot-path specialization.**
   Device launch stamps `TypedSpan<StorageKind>`; `Partition::read` / `write` /
   `read_pull` `if constexpr` on `SpanT::kind` so slab codegen matches `DenseDisg`
@@ -6713,10 +6715,8 @@ This unblocked the matrix on this host: the `sycl` and `hip-nvidia` images build
 - **2026-11 — `Skeleton::export_dot` defaults to the launch matrix.** `export_dot()` /
   `export_dot_file()` now return / write `export_launch_matrix_dot()`, matching
   `export_dot_png()`, so `log_dot_on_compile`, the examples' `--dot` logs and dumps and the
-  Python `ioToDot` all produce the launch matrix. The stream-cluster graph is renamed
-  `export_streams_dot()` / `export_streams_dot_file()`; the `*_streams.dot` sidecars of
-  jacobi_nvidia, cg and LBM `--export-dot-streams`, and the tests that check its text
-  (stream clusters, field labels, region-mask tooltips, the copy stream) use the new names.
+  Python `ioToDot` all produce the launch matrix. (The former stream-cluster export was
+  later removed; see the 2026-12 entry above.)
 - **2026-11 — Pencil Boundary view in one launch.** A `DenseDistributed` Pencil span
   (`halo.x == 0`, `halo.y > 0`) ran its Boundary view as four launches, one per face box, all
   with the 64x8 block; the Y faces are one cell deep in y, so 7 of 8 threads exited at once.
