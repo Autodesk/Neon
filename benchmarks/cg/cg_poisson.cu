@@ -337,6 +337,8 @@ struct Options {
   std::string label;
   /** host = mid-iter α sync (default); device = single Skeleton, unrolled pair, device α/β. */
   std::string scalars = "host";
+  /** Device scalars only: drain and read the residual after every pair (no async readback). */
+  bool sync_check = false;
 };
 
 // Build a clipp parser bound directly to @p opts. Mirrors the structure of the
@@ -402,7 +404,10 @@ build_cli(Options& opts) -> clipp::group {
       (option("--scalars") & value("host|device", opts.scalars)) %
           "CG scalar residency: host (default; mid-iter α sync) | device (single Skeleton, "
           "unrolled iteration pair, device α/β; Dense multi-GPU supported via replicated "
-          "ReductionResult scalars)";
+          "ReductionResult scalars)",
+      (option("--sync-check").set(opts.sync_check) %
+       "With --scalars device: drain every pair and check the current residual (default: async "
+       "readback of the previous pair's residual; may run one extra pair after convergence)");
 
 }
 
@@ -982,6 +987,8 @@ struct CgResults {
   double r0_norm = 0.0;
   double final_r_norm = 0.0;
   std::vector<double> iteration_ms;
+  /** Host time spent inside Skeleton::run() per iteration (ms, warmup excluded). */
+  std::vector<double> issue_ms;
 };
 
 // Throughput is in MDOF/s: domain cells x timed iterations / timed seconds / 1e6 (every
@@ -1095,6 +1102,11 @@ write_cg_report(const Options& opts,
   out << "    \"iteration_ms\": {\"median\": " << stats.median << ", \"mean\": " << stats.mean
       << ", \"min\": " << stats.min << ", \"max\": " << stats.max << ", \"stddev\": "
       << stats.stddev << "},\n";
+  if (!res.issue_ms.empty()) {
+    const SampleStats issue = compute_sample_stats(res.issue_ms);
+    out << "    \"issue_ms\": {\"median\": " << issue.median << ", \"mean\": " << issue.mean
+        << ", \"min\": " << issue.min << ", \"max\": " << issue.max << "},\n";
+  }
   out << "    \"repetitions\": {\n";
   out << "      \"count\": " << rep_seconds.size() << ",\n";
   out << "      \"iters_per_rep\": " << iters_per_rep << ",\n";
@@ -1307,43 +1319,71 @@ run_cg(Grid& grid,
   size_t iter = 0;
   bool converged = (r0_norm <= abs_target);
   std::vector<double> iteration_ms;
+  std::vector<double> issue_ms;
   SkeletonProfile iter_pre_profile;
   SkeletonProfile iter_post_profile;
+  const auto ms_between = [](std::chrono::steady_clock::time_point a,
+                             std::chrono::steady_clock::time_point b) -> double {
+    return std::chrono::duration<double, std::milli>(b - a).count();
+  };
 
   if (device_scalars) {
     // Unrolled pair: each iter_pair.run() advances two CG iterations without a host
     // mid-α sync. Residual after an even count of iterations lands in delta_new.
-    const auto run_pair = [&]() {
-      iter_pair.run();
-      first_half = false;
-    };
+    //
+    // Default (async readback): after enqueuing pair k the host waits only for pair k-1's
+    // residual (wait_value lag 1, slots = 2), so pair k's launches overlap pair k-1's GPU
+    // work. On convergence pair k has already been enqueued; it runs to completion and is
+    // counted. --sync-check restores the drain-every-pair behaviour.
+    const bool async_check = !opts.sync_check;
     for (; iter + 1 < opts.max_iter && !converged; iter += 2) {
       CARBON_HALO_NVTX_PUSH("cg_iter_pair");
       const auto iter_t0 = std::chrono::steady_clock::now();
       const bool collect_timing = iter >= opts.warmup;
-      run_pair();
-      iter_pair.wait();
-      delta_new.sync(stream);
-      stream.wait();
-      delta_new_h = delta_new.host_value();
+      iter_pair.run();
+      first_half = false;
+      const auto issue_t1 = std::chrono::steady_clock::now();
+      size_t checked_iter = iter + 2;
+      if (async_check) {
+        delta_new_h = delta_new.wait_value(carbon::DataView::Standard, /*lag=*/1U);
+        checked_iter = iter;
+      } else {
+        iter_pair.wait();
+        delta_new.sync(stream);
+        stream.wait();
+        delta_new_h = delta_new.host_value();
+      }
       const auto iter_t1 = std::chrono::steady_clock::now();
       if (collect_timing) {
-        const double pair_ms =
-            std::chrono::duration<double, std::milli>(iter_t1 - iter_t0).count();
+        const double pair_ms = ms_between(iter_t0, iter_t1);
         iteration_ms.push_back(pair_ms * 0.5);
         iteration_ms.push_back(pair_ms * 0.5);
+        const double pair_issue_ms = ms_between(iter_t0, issue_t1);
+        issue_ms.push_back(pair_issue_ms * 0.5);
+        issue_ms.push_back(pair_issue_ms * 0.5);
       }
       const double r_norm = std::sqrt(std::max(0.0, delta_new_h));
-      if (world_rank == 0 &&
-          ((iter + 2) % static_cast<size_t>(opts.report_every) == 0U || r_norm <= abs_target)) {
+      if (world_rank == 0 && checked_iter > 0U &&
+          (checked_iter % static_cast<size_t>(opts.report_every) == 0U || r_norm <= abs_target)) {
         CARBON_LOG_INFO(
             "cg_poisson_unified[{}]: iter {:5d}  ||r||={:.6e}  (device scalars)", grid_tag,
-            iter + 2, r_norm);
+            checked_iter, r_norm);
       }
       if (r_norm <= abs_target) {
         converged = true;
       }
       CARBON_HALO_NVTX_POP();
+    }
+    if (async_check && iter > 0U) {
+      // Drain the last enqueued pair; its time belongs to the timed window.
+      const auto drain_t0 = std::chrono::steady_clock::now();
+      delta_new_h = delta_new.wait_value(carbon::DataView::Standard, /*lag=*/0U);
+      iter_pair.wait();
+      const double drain_ms = ms_between(drain_t0, std::chrono::steady_clock::now());
+      if (!iteration_ms.empty()) {
+        iteration_ms[iteration_ms.size() - 2U] += drain_ms * 0.5;
+        iteration_ms.back() += drain_ms * 0.5;
+      }
     }
   }
 
@@ -1354,6 +1394,7 @@ run_cg(Grid& grid,
     const bool collect_timing = iter >= opts.warmup;
 
     beta_host = (delta_old_h > 0.0) ? (delta_new_h / delta_old_h) : 0.0;
+    double iter_issue_ms = 0.0;
 
     if (opts.profile_steps) {
       const auto phases = iter_pre.run_profile();
@@ -1362,7 +1403,9 @@ run_cg(Grid& grid,
         record_profile_samples(iter_pre_profile, phases);
       }
     } else {
+      const auto issue_t0 = std::chrono::steady_clock::now();
       iter_pre.run();
+      iter_issue_ms += ms_between(issue_t0, std::chrono::steady_clock::now());
       iter_pre.wait();
     }
     pAp.sync(stream);
@@ -1385,7 +1428,9 @@ run_cg(Grid& grid,
         record_profile_samples(iter_post_profile, phases);
       }
     } else {
+      const auto issue_t0 = std::chrono::steady_clock::now();
       iter_post.run();
+      iter_issue_ms += ms_between(issue_t0, std::chrono::steady_clock::now());
       iter_post.wait();
     }
     delta_new.sync(stream);
@@ -1396,6 +1441,9 @@ run_cg(Grid& grid,
     const auto iter_t1 = std::chrono::steady_clock::now();
     if (collect_timing) {
       iteration_ms.push_back(std::chrono::duration<double, std::milli>(iter_t1 - iter_t0).count());
+      if (!opts.profile_steps) {
+        issue_ms.push_back(iter_issue_ms);
+      }
     }
     const double r_norm = std::sqrt(std::max(0.0, delta_new_h));
 
@@ -1438,7 +1486,10 @@ run_cg(Grid& grid,
       const double mdofs = static_cast<double>(opts.nx) * static_cast<double>(opts.ny) *
                            static_cast<double>(opts.nz) * static_cast<double>(stats.n) /
                            (total_ms * 1.0e3);
-      std::cout << "MDOFS=" << mdofs << " ITER_MS=" << stats.median << std::endl;
+      const double issue_median =
+          issue_ms.empty() ? 0.0 : compute_sample_stats(issue_ms).median;
+      std::cout << "MDOFS=" << mdofs << " ITER_MS=" << stats.median
+                << " ISSUE_MS=" << issue_median << std::endl;
     }
 
     if (!opts.report_path.empty()) {
@@ -1448,6 +1499,7 @@ run_cg(Grid& grid,
       res.r0_norm = r0_norm;
       res.final_r_norm = final_r_norm;
       res.iteration_ms = iteration_ms;
+      res.issue_ms = issue_ms;
       if (!write_cg_report(opts, ctx, sys, overlap_mode_name(overlap_mode), res)) {
         return EXIT_FAILURE;
       }

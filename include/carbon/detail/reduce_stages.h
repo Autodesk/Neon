@@ -45,6 +45,48 @@ namespace carbon::detail::reduce_stages {
  * No-op when @c sys.gpu_count() == 1 (single-GPU short-circuits stage 1
  * directly into @c dst.device_data(view) ).
  */
+/** True when stage 3 (cross-rank all-reduce) has work to do for @p sys . */
+inline auto
+has_cross_rank(const ::carbon::System& sys) noexcept -> bool {
+#ifdef CARBON_HAVE_MPI_NCCL
+  return sys.distributed() != nullptr;
+#else
+  (void)sys;
+  return false;
+#endif
+}
+
+/**
+ * Make the active-slot scalar of @p dst readable on every local GPU: CUDA device TUs
+ * use one root peer-store kernel plus the broadcast event; other builds fall back to
+ * @c ReductionResult::broadcast_to_local_gpus (N-1 peer copies).
+ */
+template <typename T>
+auto
+run_broadcast_local(const ::carbon::System& sys,
+                    const ::carbon::Stream& stream,
+                    ::carbon::ReductionResult<T>& dst,
+                    ::carbon::DataView view) -> void {
+  if (dst.gpu_count() <= 1U) {
+    return;
+  }
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+  const size_t root = static_cast<size_t>(dst.root_local_gpu());
+  ::carbon::detail::dense::launch_broadcast_scalar<T>(
+      sys.gpu_group().devices()[root].device_id(), stream[root].get(), dst.device_data(view),
+      dst.active_replica_ptrs(view), static_cast<int>(dst.gpu_count()));
+  dst.signal_broadcast(view, stream);
+#else
+  (void)sys;
+  dst.broadcast_to_local_gpus(view, stream);
+#endif
+}
+
+/**
+ * @param broadcast When @c true , the CUDA combine kernel also writes every local GPU's
+ *        replica and signals the broadcast event (only valid when no stage 3 follows).
+ *        Other backends run @ref run_broadcast_local after the combine.
+ */
 template <typename T,
           typename Op>
 auto
@@ -52,24 +94,33 @@ run_stage2_combine(const ::carbon::System& sys,
                    const ::carbon::Stream& stream,
                    ::carbon::ReductionResult<T>& dst,
                    ::carbon::DataView view,
-                   const Op& op) -> void {
+                   const Op& op,
+                   bool broadcast = false) -> void {
   const size_t gpu_count = sys.gpu_group().size();
   const int root = dst.root_local_gpu();
 
   // Fan-in: root stream waits until every other per-GPU stream has finished
   // stage 1's per-GPU final cub::DeviceReduce::Reduce write into
   // @c dst.gpu_partial(view, g) .
+#if CARBON_BACKEND_IS_CUDALIKE
+  ::carbon::detail::dense::sync_root_after_nonroot(stream, static_cast<size_t>(root),
+                                                   dst.stage1_done_events(view));
+#else
   ::carbon::detail::dense::sync_root_after_nonroot(sys, stream, static_cast<size_t>(root));
+#endif
 
 #if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
   // Peer-pointer combine: root kernel reads *ptrs[g] via UVA (GpuGroup enables peer
   // access). Pointer table was uploaded once in ReductionResult's ctor.
   const ::carbon::detail::Gpu& root_gpu = sys.gpu_group().devices()[static_cast<size_t>(root)];
   const auto& ptr_table = dst.stage2_partial_ptrs(view);
-  ::carbon::detail::dense::launch_combine_partials_peer<T, Op>(
+  ::carbon::detail::dense::launch_combine_partials_peer_bcast<T, Op>(
       root_gpu.device_id(), stream[static_cast<size_t>(root)].get(),
       reinterpret_cast<const T* const*>(ptr_table.data()), dst.device_data(view),
-      static_cast<int>(gpu_count), op);
+      broadcast ? dst.active_replica_ptrs(view) : nullptr, static_cast<int>(gpu_count), op);
+  if (broadcast) {
+    dst.signal_broadcast(view, stream);
+  }
 #elif CARBON_BACKEND_IS_SYCL
   // SYCL: peer-copy into staging then fold (no peer-load kernel yet).
   const ::carbon::detail::Allocation<T>& staging = dst.stage2_staging(view);
@@ -82,6 +133,9 @@ run_stage2_combine(const ::carbon::System& sys,
   ::carbon::detail::dense::launch_combine_partials<T, Op>(stream[static_cast<size_t>(root)].queue(),
                                                           staging.data(), dst.device_data(view),
                                                           static_cast<int>(gpu_count), op);
+  if (broadcast) {
+    dst.broadcast_to_local_gpus(view, stream);
+  }
 #endif
 }
 

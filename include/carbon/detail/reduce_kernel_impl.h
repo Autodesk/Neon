@@ -518,13 +518,17 @@ public:
           gpu_error_string(o.err), static_cast<int>(o.err));
     }
 
+    // Without stage 3 the combine kernel also writes every GPU's replica (one launch);
+    // with stage 3 the broadcast must follow the cross-rank all-reduce.
+    const bool cross_rank = !defer_host_copy && reduce_stages::has_cross_rank(grid_.system());
     if (gpu_count > 1U) {
-      reduce_stages::run_stage2_combine<T, Op>(grid_.system(), stream, dst, view, op_);
+      reduce_stages::run_stage2_combine<T, Op>(grid_.system(), stream, dst, view, op_,
+                                               /*broadcast=*/!cross_rank);
     }
     if (!defer_host_copy) {
       reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, view);
-      if (gpu_count > 1U) {
-        dst.broadcast_to_local_gpus(view, stream);
+      if (gpu_count > 1U && cross_rank) {
+        reduce_stages::run_broadcast_local<T>(grid_.system(), stream, dst, view);
       }
       if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
         const size_t slot = dst.active_slot();
@@ -533,10 +537,6 @@ public:
         dst.record_readback_done(view, slot, stream);
         dst.mark_fresh(view);
       }
-    } else if (gpu_count > 1U) {
-      // Deferred host copy: still broadcast so device-scalar consumers on every GPU see
-      // the merged value before the next kernel in the Skeleton.
-      dst.broadcast_to_local_gpus(view, stream);
     }
 #elif CARBON_BACKEND_IS_SYCL
     const bool block_atomic = reduce_options_.finalize == reduce::ReduceFinalize::BlockAtomic;
@@ -630,9 +630,7 @@ public:
     reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, DataView::Standard);
     // Same as Full reduce: non-root GPUs need the merged Standard scalar before any
     // device-side read_scalar consumer (UpdateP / UpdateXandR under TwoWay OCC).
-    if (dst.gpu_count() > 1U) {
-      dst.broadcast_to_local_gpus(DataView::Standard, stream);
-    }
+    reduce_stages::run_broadcast_local<T>(grid_.system(), stream, dst, DataView::Standard);
     if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
       const size_t slot = dst.active_slot();
       grid_.system().async_copy(dst.device_allocation(DataView::Standard, slot),

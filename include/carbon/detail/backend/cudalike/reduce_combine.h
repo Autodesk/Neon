@@ -175,6 +175,107 @@ launch_combine_partials_peer(int device_id,
   }
 }
 
+/**
+ * @brief Fold @p n peer partials into @c *dst and also store the result into every
+ *        non-null @c replicas[i] (peer stores). Combine and broadcast in one launch.
+ *
+ * @p srcs is a device pointer table (any GPU that can read it); @p replicas may be
+ * @c nullptr (no broadcast).
+ */
+template <typename T,
+          typename Op>
+__global__ void
+combine_partials_peer_bcast_kernel(const T* const* srcs,
+                                   T* dst,
+                                   const std::uintptr_t* replicas,
+                                   int n,
+                                   Op op,
+                                   T init) {
+  if (blockIdx.x == 0U && threadIdx.x == 0U) {
+    T acc = init;
+    for (int i = 0; i < n; ++i) {
+      acc = op(acc, *srcs[i]);
+    }
+    *dst = acc;
+    if (replicas != nullptr) {
+      for (int i = 0; i < n; ++i) {
+        if (replicas[i] != 0U) {
+          *reinterpret_cast<T*>(replicas[i]) = acc;
+        }
+      }
+    }
+  }
+}
+
+/** @brief Copy @c *src into every non-null @c replicas[i] (peer stores), one thread. */
+template <typename T>
+__global__ void
+broadcast_scalar_kernel(const T* src,
+                        const std::uintptr_t* replicas,
+                        int n) {
+  if (blockIdx.x == 0U && threadIdx.x == 0U) {
+    const T v = *src;
+    for (int i = 0; i < n; ++i) {
+      if (replicas[i] != 0U) {
+        *reinterpret_cast<T*>(replicas[i]) = v;
+      }
+    }
+  }
+}
+
+/**
+ * @brief Host launcher for @ref combine_partials_peer_bcast_kernel on @p device_id .
+ *        Sets the current device (the @c <<<>>> launch targets the current device).
+ */
+template <typename T,
+          typename Op>
+inline auto
+launch_combine_partials_peer_bcast(int device_id,
+                                   gpu_stream_t stream,
+                                   const T* const* srcs,
+                                   T* dst,
+                                   const std::uintptr_t* replicas,
+                                   int n,
+                                   Op op) -> void {
+  if (n <= 0) {
+    return;
+  }
+  gpu_error_t err = gpu_set_device(device_id);
+  if (err == gpu_success) {
+    combine_partials_peer_bcast_kernel<T, Op>
+        <<<1, 1, 0, stream>>>(srcs, dst, replicas, n, op, op.identity());
+    err = gpu_get_last_error();
+  }
+  if (err != gpu_success) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "launch_combine_partials_peer_bcast: launch failed on device {}: {} (cudaError {})",
+        device_id, gpu_error_string(err), static_cast<int>(err));
+  }
+}
+
+/** @brief Host launcher for @ref broadcast_scalar_kernel on @p device_id . */
+template <typename T>
+inline auto
+launch_broadcast_scalar(int device_id,
+                        gpu_stream_t stream,
+                        const T* src,
+                        const std::uintptr_t* replicas,
+                        int n) -> void {
+  if (n <= 0 || replicas == nullptr) {
+    return;
+  }
+  gpu_error_t err = gpu_set_device(device_id);
+  if (err == gpu_success) {
+    broadcast_scalar_kernel<T><<<1, 1, 0, stream>>>(src, replicas, n);
+    err = gpu_get_last_error();
+  }
+  if (err != gpu_success) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "launch_broadcast_scalar: launch failed on device {}: {} (cudaError {})", device_id,
+        gpu_error_string(err), static_cast<int>(err));
+  }
+}
+
 #endif  // CARBON_CUDALIKE_DEVICE_TU
 
 #if CARBON_BACKEND_IS_CUDALIKE
@@ -266,6 +367,95 @@ sync_root_after_nonroot(const ::carbon::System& sys,
     }
   }
 
+  if (first_err != gpu_success) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "sync_root_after_nonroot: CUDA error: {} (cudaError {})", gpu_error_string(first_err),
+        static_cast<int>(first_err));
+  }
+}
+
+/**
+ * @brief Record @p events [g] on @c streams[g] (the per-GPU "stage-1 done" point).
+ *
+ * @p events [g] must have been created on GPU @c g ; recording needs no current-device
+ * switch. Throws on the first failure after attempting every GPU.
+ */
+inline auto
+record_per_gpu(const ::carbon::Stream& streams,
+               const std::vector<Event>& events,
+               size_t first,
+               size_t last) -> void {
+  gpu_error_t first_err = gpu_success;
+  for (size_t g = first; g < last; ++g) {
+    const gpu_error_t err = gpu_event_record(events[g].get(), streams[g].get());
+    if (err != gpu_success && first_err == gpu_success) {
+      first_err = err;
+    }
+  }
+  if (first_err != gpu_success) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "record_per_gpu: gpu_event_record failed: {} (cudaError {})",
+        gpu_error_string(first_err), static_cast<int>(first_err));
+  }
+}
+
+/**
+ * @brief @c streams[waiter] waits for every @p events [g] , @c g != @p waiter .
+ *
+ * Cross-device waits need no current-device switch. The events must already have been
+ * recorded on the host (a wait on a never-recorded event is a no-op).
+ */
+inline auto
+wait_all_but(const ::carbon::Stream& streams,
+             const std::vector<Event>& events,
+             size_t waiter) -> void {
+  gpu_error_t first_err = gpu_success;
+  for (size_t g = 0; g < events.size(); ++g) {
+    if (g == waiter) {
+      continue;
+    }
+    const gpu_error_t err = gpu_stream_wait_event(streams[waiter].get(), events[g].get(), 0);
+    if (err != gpu_success && first_err == gpu_success) {
+      first_err = err;
+    }
+  }
+  if (first_err != gpu_success) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "wait_all_but: gpu_stream_wait_event failed: {} (cudaError {})",
+        gpu_error_string(first_err), static_cast<int>(first_err));
+  }
+}
+
+/**
+ * @brief Persistent-event variant of the fan-in: record @p events [g] on every non-root
+ *        stream and make @c streams[root] wait on them. No event create/destroy and no
+ *        device switches per call.
+ */
+inline auto
+sync_root_after_nonroot(const ::carbon::Stream& streams,
+                        size_t root,
+                        const std::vector<Event>& events) -> void {
+  const size_t n = streams.size();
+  if (n <= 1U) {
+    return;
+  }
+  if (root >= n || events.size() != n) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "sync_root_after_nonroot: root {} / {} events for {} streams", root, events.size(), n);
+  }
+  gpu_error_t first_err = gpu_success;
+  for (size_t g = 0; g < n; ++g) {
+    if (g == root) {
+      continue;
+    }
+    gpu_error_t err = gpu_event_record(events[g].get(), streams[g].get());
+    if (err == gpu_success) {
+      err = gpu_stream_wait_event(streams[root].get(), events[g].get(), 0);
+    }
+    if (err != gpu_success && first_err == gpu_success) {
+      first_err = err;
+    }
+  }
   if (first_err != gpu_success) {
     ::carbon::log::throw_with_log<std::runtime_error>(
         "sync_root_after_nonroot: CUDA error: {} (cudaError {})", gpu_error_string(first_err),

@@ -365,6 +365,12 @@ private:
      * stage-2 can fold partials via UVA peer loads instead of N serial peer copies.
      */
     std::array<detail::Allocation<std::uintptr_t>, kViewCount> stage2_partial_ptrs_{};
+    /**
+     * Per-view device array on the root GPU mirroring @c device_replicas_ addresses
+     * ( @c slot_count × @c gpu_count entries, 0 for the root GPU). Lets one root kernel
+     * write every replica through peer stores instead of N-1 peer copies.
+     */
+    std::array<detail::Allocation<std::uintptr_t>, kViewCount> replica_ptrs_{};
     size_t gpu_count_{0U};
     std::array<std::vector<detail::Allocation<T>>, kViewCount> device_slots_{};
     /**
@@ -377,6 +383,12 @@ private:
     std::array<std::vector<detail::Event>, kViewCount> slot_done_{};
     /** Event recorded on the root stream after a multi-GPU scalar broadcast. */
     std::array<std::vector<detail::Event>, kViewCount> broadcast_done_{};
+    /**
+     * Per-view, per-GPU "stage-1 partial written" events (empty when @c gpu_count == 1),
+     * each created on its own GPU. Recorded on @c stream[g] after stage 1 and waited by
+     * the stage-2 consumer(s); reused across launches.
+     */
+    std::array<std::vector<detail::Event>, kViewCount> stage1_done_{};
     std::array<bool, kViewCount> fresh_{};
     int root_local_gpu{0};
     const System* sys{nullptr};
@@ -445,27 +457,45 @@ public:
       }
       state->fresh_[v] = false;
       if (gpu_count > 1U) {
+        state->stage1_done_[v].reserve(gpu_count);
+        for (size_t g = 0; g < gpu_count; ++g) {
+          state->stage1_done_[v].push_back(gpu_group.devices()[g].event());
+        }
         state->stage2_staging_[v] =
             root.template buffer<T>(gpu_count, /*relative_gpu_id=*/state->root_local_gpu);
         state->stage2_partial_ptrs_[v] = root.template buffer<std::uintptr_t>(
             gpu_count, /*relative_gpu_id=*/state->root_local_gpu);
+        state->replica_ptrs_[v] = root.template buffer<std::uintptr_t>(
+            state->slot_count * gpu_count, /*relative_gpu_id=*/state->root_local_gpu);
       }
     }
     state->sys = &sys;
     state_ = std::move(state);
 
-    // One-shot H→D of per-GPU partial pointer tables onto the root GPU (peer-combine path).
+    // One-shot H→D of the per-GPU partial and replica pointer tables onto the root GPU
+    // (peer-combine and peer-broadcast paths). Host staging stays alive until the wait.
     if (gpu_count > 1U) {
       System sys_mut = sys;  // stream() is non-const; System is a shallow handle.
       Stream upload = sys_mut.stream();
+      std::vector<detail::Allocation<std::uintptr_t>> staging;
+      staging.reserve(2U * kViewCount);
       for (size_t v = 0; v < kViewCount; ++v) {
-        auto host_ptrs = Cpu::pinned_buffer<std::uintptr_t>(gpu_count);
+        auto& host_ptrs = staging.emplace_back(Cpu::pinned_buffer<std::uintptr_t>(gpu_count));
         for (size_t g = 0; g < gpu_count; ++g) {
           host_ptrs.data()[g] =
               reinterpret_cast<std::uintptr_t>(state_->gpu_partials_[v][g].data());
         }
         sys_mut.async_copy(host_ptrs, state_->stage2_partial_ptrs_[v],
                            gpu_count * sizeof(std::uintptr_t), upload);
+
+        const size_t n_rep = state_->slot_count * gpu_count;
+        auto& host_reps = staging.emplace_back(Cpu::pinned_buffer<std::uintptr_t>(n_rep));
+        for (size_t i = 0; i < n_rep; ++i) {
+          const auto& rep = state_->device_replicas_[v][i];
+          host_reps.data()[i] = rep.data() == nullptr ? 0U : reinterpret_cast<std::uintptr_t>(rep.data());
+        }
+        sys_mut.async_copy(host_reps, state_->replica_ptrs_[v], n_rep * sizeof(std::uintptr_t),
+                           upload);
       }
       upload.wait();
     }
@@ -602,6 +632,46 @@ public:
       sys.async_copy(src, dst_alloc, sizeof(T), stream, PeerCopyMode::Get);
     }
 #endif
+  }
+
+#if CARBON_BACKEND_IS_CUDALIKE
+  /**
+   * Ordering half of a broadcast whose replica writes were already enqueued on the root
+   * stream (peer-store kernel): record the broadcast event on the root stream and make
+   * every non-root stream wait on it. No-op when @c gpu_count == 1 .
+   */
+  auto
+  signal_broadcast(DataView view,
+                   const Stream& stream) -> void {
+    if (state_->gpu_count_ <= 1U) {
+      return;
+    }
+    const size_t root = static_cast<size_t>(state_->root_local_gpu);
+    const detail::Event& bcast_evt = state_->broadcast_done_[index_(view)][active_slot()];
+    detail::gpu_error_t err = detail::gpu_event_record(bcast_evt.get(), stream[root].get());
+    for (size_t g = 0; g < state_->gpu_count_ && err == detail::gpu_success; ++g) {
+      if (g != root) {
+        err = detail::gpu_stream_wait_event(stream[g].get(), bcast_evt.get(), /*flags=*/0U);
+      }
+    }
+    if (err != detail::gpu_success) {
+      log::throw_with_log<std::runtime_error>("ReductionResult::signal_broadcast: {}",
+                                              detail::gpu_error_string(err));
+    }
+  }
+#endif
+
+  /**
+   * Root-GPU device table of replica addresses for the active slot ( @c gpu_count
+   * entries; 0 for the root GPU). Empty allocation when single-GPU.
+   */
+  [[nodiscard]] auto
+  active_replica_ptrs(DataView view) const noexcept -> const std::uintptr_t* {
+    const auto& table = state_->replica_ptrs_[index_(view)];
+    if (table.data() == nullptr) {
+      return nullptr;
+    }
+    return table.data() + active_slot() * state_->gpu_count_;
   }
 
   /** Host mirror for @p view in @p slot (default: active slot). */
@@ -833,6 +903,13 @@ public:
   stage2_partial_ptrs(DataView view = DataView::Standard) const noexcept
       -> const detail::Allocation<std::uintptr_t>& {
     return state_->stage2_partial_ptrs_[index_(view)];
+  }
+
+  /** Per-GPU "stage-1 partial written" events for @p view (empty when single-GPU). */
+  [[nodiscard]] auto
+  stage1_done_events(DataView view = DataView::Standard) const noexcept
+      -> const std::vector<detail::Event>& {
+    return state_->stage1_done_[index_(view)];
   }
 
   /** Number of local GPUs this destination spans (== @c sys.gpu_group().size() ). */
