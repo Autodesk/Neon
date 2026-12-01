@@ -1,0 +1,83 @@
+# =============================================================================
+# Carbon cg_poisson sweep — Fig.8 / OCC efficiency @ N=320 (fp64, CUDA + HIP)
+# =============================================================================
+# Driver:  ./run_sweep.sh configs/fig8_final.yaml [--count|--dry-run] \
+#            [--binary PATH] [--out-dir DIR] [--series a,b]
+#
+# Product model:
+#   For each entry in `series`, run the cartesian product of
+#     (series.nx or axes.nx or [defaults.nx])
+#     × (series.gpus or axes.gpus)
+#     × (series.overlap or axes.overlap)
+#     × (series.precision or axes.precision or [fp64])
+#     × (series.backend or axes.backend or [cuda])
+#   with knobs = merge(defaults, series[i]); cube extents nx=ny=nz.
+#
+# Output (one JSON per job):
+#   {out_dir}/{series.name}/cg-dense-occ-n{nx}-g{gpus}-{overlap}-{prec}-{backend}.json
+#
+# Built-in skip: fused_dots=true drops overlap=two-way-extended.
+# Backend binaries come from `binaries:` (HIP-on-NVIDIA vs CUDA build trees).
+# =============================================================================
+
+benchmark: cg_poisson
+out_dir: ./data/occ_n320/final
+
+binaries:
+  cuda: ./build/benchmarks/cg/carbon_benchmark_cg_poisson
+  hip: ./build-hip-nvidia/benchmarks/cg/carbon_benchmark_cg_poisson
+
+defaults:
+  grid: dense
+  nx: 320
+  ny: 320
+  nz: 320
+  max_iter: 350
+  warmup: 50
+  reps: 3
+  tol_rel: 1.0e-30
+  tol_abs: 1.0e-30
+  hp_halo: true
+
+axes:
+  gpus: [1, 2, 3, 4, 5, 6, 7, 8]
+  overlap: [none, standard, extended, two-way-extended]
+  precision: [fp64]
+  backend: [cuda, hip]
+
+# -----------------------------------------------------------------------------
+# series — named experiment families (one Fig.8 panel each)
+# -----------------------------------------------------------------------------
+# A series is NOT a single run. It is swept over nx × gpus × overlap ×
+# precision × backend. Required: name. Panel knobs: scalars, executor,
+# fused_dots, cuda_graph. Optional axis overrides: nx, gpus, overlap, …
+# -----------------------------------------------------------------------------
+series:
+  - name: host_node
+    scalars: host
+    executor: node
+
+  - name: host_graph
+    scalars: host
+    executor: graph
+
+  - name: device_node
+    scalars: device
+    executor: node
+
+  - name: device_graph
+    scalars: device
+    executor: graph
+
+  - name: device_graph_fused
+    scalars: device
+    executor: graph
+    fused_dots: true
+    overlap: [none, standard, extended]
+
+  - name: device_graph_fused_cuda
+    scalars: device
+    executor: graph
+    fused_dots: true
+    cuda_graph: true
+    overlap: [none, standard, extended]
