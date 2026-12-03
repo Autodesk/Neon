@@ -54,7 +54,7 @@ carbonpy_mgrid_delete(void** handle) -> int;
 CARBONPY_API auto
 carbonpy_mgrid_depth(void* mgrid_handle) -> int;
 
-/** @p dtype is a carbonpy::detail::CarbonDtype (0=f32, 1=f64, 2=i32, 3=i64). */
+/** @p dtype is a carbonpy::detail::CarbonDtype (0=f32, 1=f64, 2=i32, 3=i64, 4=u8). */
 CARBONPY_API auto
 carbonpy_mgrid_field_new(void** handle,
                          void* mgrid_handle,
@@ -69,7 +69,7 @@ carbonpy_mgrid_get_span(void* mgrid_handle,
                         int level,
                         int device,
                         int data_view,
-                        struct CarbonBlockSpan* out_span) -> int;
+                        CarbonBlockSpan* out_span) -> int;
 
 /** Dispatches on the field's stored dtype; the partition POD is type-erased. */
 CARBONPY_API auto
@@ -77,14 +77,14 @@ carbonpy_mgrid_field_get_partition(void* field_handle,
                                    int level,
                                    int device,
                                    int /*data_view*/,
-                                   struct CarbonBlockPartition* out_part) -> int;
+                                   CarbonBlockPartition* out_part) -> int;
 
 CARBONPY_API auto
 carbonpy_mgrid_field_get_cross_partition(void* field_handle,
                                          int level,
                                          int device,
                                          int /*data_view*/,
-                                         struct CarbonMgridPartition* out_part) -> int;
+                                         CarbonMgridPartition* out_part) -> int;
 
 #ifdef __cplusplus
 }

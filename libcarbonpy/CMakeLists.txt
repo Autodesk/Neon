@@ -6,6 +6,7 @@ add_library(carbonpy SHARED
   src/cuda_driver.cpp
   src/warp_kernel.cpp
   src/skeleton.cpp
+  src/sub_grid.cpp
   src/pod_layout.cpp)
 
 target_include_directories(carbonpy

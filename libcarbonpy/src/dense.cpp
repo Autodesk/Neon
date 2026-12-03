@@ -50,9 +50,9 @@ fill_dense_span(carbon::Dense* dense,
   }
   const auto& span = spans[static_cast<size_t>(device)];
   const auto ext = span.iter_extent(int_to_view(data_view));
-  out_span->iter_x = ext.x;
-  out_span->iter_y = ext.y;
-  out_span->iter_z = ext.z;
+  out_span->ext_x = ext.x;
+  out_span->ext_y = ext.y;
+  out_span->ext_z = ext.z;
   const auto logic = span.logic_extent();
   out_span->logic_x = logic.x;
   out_span->logic_y = logic.y;
@@ -113,20 +113,6 @@ namespace {
 using carbonpy::detail::dispatch_dtype;
 using carbonpy::detail::FieldBox;
 
-// Component counts instantiated for Dense fields. 1-4 cover the Cartesian
-// scalar/vector fields; 7/9/15/19/27 cover the LBM lattice sizes (D3Q7, D2Q9,
-// D3Q15, D3Q19, D3Q27) so XLB distribution / missing-mask fields allocate.
-#define CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(X) \
-  X(1)                                           \
-  X(2)                                           \
-  X(3)                                           \
-  X(4)                                           \
-  X(7)                                           \
-  X(9)                                           \
-  X(15)                                          \
-  X(19)                                          \
-  X(27)
-
 template <typename T>
 auto
 dense_field_new(carbon::Dense* dense,
@@ -138,7 +124,7 @@ dense_field_new(carbon::Dense* dense,
     *out_field =                                                                                \
         new carbon::Dense::Field<T, C>(dense->newField<T, C>(carbon::MemorySide::Device, "f")); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -161,7 +147,7 @@ dense_halo_new(void* field,
   case C:                                                                                 \
     *out_halo = new carbon::Halo<T, C>(*static_cast<carbon::Dense::Field<T, C>*>(field)); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -177,7 +163,7 @@ dense_halo_delete(void* halo,
   case C:                                          \
     delete static_cast<carbon::Halo<T, C>*>(halo); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -198,7 +184,7 @@ dense_halo_run(void* halo,
     stream.wait();                                    \
     return 0;                                         \
   }
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -214,7 +200,7 @@ dense_field_delete(void* field,
   case C:                                                   \
     delete static_cast<carbon::Dense::Field<T, C>*>(field); \
     return 0;
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;
@@ -308,7 +294,7 @@ dense_get_partition(void* field,
 #define CARBON_CASE(C) \
   case C:              \
     return dense_set_partition(static_cast<carbon::Dense::Field<T, C>*>(field), device, out_part);
-    CARBON_DENSE_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
 #undef CARBON_CASE
     default:
       return -1;

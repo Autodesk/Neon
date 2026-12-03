@@ -12,6 +12,18 @@
 #define CARBONPY_API __attribute__((visibility("default")))
 #endif
 
+#include "carbonpy/warp_partition_types.h"
+
+// Transport PODs filled through this interface. Partitions are type-erased: every dtype
+// variant shares the F32 layout. @c get_partition fills the embedded span per data view.
+using CarbonDenseSpan = carbon_warp::CarbonDenseSpan;
+using CarbonBlockSpan = carbon_warp::CarbonBlockSpan;
+using CarbonSubDenseSpan = carbon_warp::CarbonSubDenseSpan;
+using CarbonDensePartition = carbon_warp::CarbonDensePartition;
+using CarbonBlockPartition = carbon_warp::CarbonBlockPartition;
+using CarbonMgridPartition = carbon_warp::CarbonMgridPartition;
+using CarbonSubPartition = carbon_warp::CarbonSubPartition;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,75 +38,51 @@ carbonpy_shutdown() -> int;
 CARBONPY_API auto
 carbonpy_device_count() -> int;
 
-/** POD blittable Dense span snapshot for Warp native types. */
-struct CarbonDenseSpan {
-  int64_t iter_x;
-  int64_t iter_y;
-  int64_t iter_z;
-  int64_t logic_x;
-  int64_t logic_y;
-  int64_t logic_z;
-  int64_t pitch_xy;
-  int64_t z_offset;
-  int32_t halo_x;
-  int32_t halo_y;
-  int32_t halo_z;
-  int64_t global_x;
-  int64_t global_y;
-  int64_t global_z;
-  int32_t boundary_mode;
-  int32_t data_view;
-};
-
-/** POD blittable Dense partition snapshot (device pointer as uint64).
- *
- * The partition embeds the field's per-(device, data_view) @ref CarbonDenseSpan so that
- * Warp kernels can address memory from the partition alone (Neon-style spanless
- * @c read / @c write). @c get_partition fills @c span for the requested data view. The
- * span-carrying builtins keep working unchanged. */
-struct CarbonDensePartition {
-  uint64_t data_ptr;
-  struct CarbonDenseSpan span;
-};
-
-/** POD blittable Block span snapshot (StaticBlock<8,8,8> only in this pass). */
-struct CarbonBlockSpan {
-  uint64_t bitmask_ptr;
-  uint64_t connectivity_ptr;
-  uint64_t origins_ptr;
-  uint32_t block_count;
-  uint32_t n_internal;
-  uint32_t iter_block_count;
-  int32_t mem_x;
-  int32_t mem_y;
-  int32_t mem_z;
-};
-
-/** POD blittable Block partition snapshot. */
-struct CarbonBlockPartition {
-  uint64_t data_ptr;
-  int32_t components;
-};
-
-/** POD blittable mGrid cross-level partition snapshot (StaticBlock<8,8,8> octree). */
-struct CarbonMgridPartition {
-  uint64_t data_ptr;
-  int32_t ref_factor;
-  int32_t components;
-  struct CarbonBlockSpan own_span;
-  uint64_t parent_data_ptr;
-  uint64_t parent_block_id_ptr;
-  struct CarbonBlockSpan parent_span;
-  uint64_t child_data_ptr;
-  uint64_t child_block_id_ptr;
-  struct CarbonBlockSpan child_span;
-};
-
 CARBONPY_API auto
 carbonpy_system_new(void** handle) -> int;
 
+/** System over the CUDA devices @p device_ids (distinct, visible ordinals; @p count >= 1). GPU
+ * index @c g of the System is device @c device_ids[g]. */
+CARBONPY_API auto
+carbonpy_system_new_devices(void** handle,
+                            const int* device_ids,
+                            int count) -> int;
+
+/** Number of GPUs in the System, or -1 on a null handle. */
+CARBONPY_API auto
+carbonpy_system_gpu_count(void* handle) -> int;
+
+/** CUDA device ordinal of the System's GPU @p gpu, or -1 if out of range. */
+CARBONPY_API auto
+carbonpy_system_device_id(void* handle,
+                          int gpu) -> int;
+
 CARBONPY_API auto
 carbonpy_system_delete(void** handle) -> int;
+
+/** 1 when libcarbonpy was built with MPI + NCCL (@c CARBON_ENABLE_MPI=ON), else 0. */
+CARBONPY_API auto
+carbonpy_has_distributed() -> int;
+
+/** One-GPU System for this MPI rank: initialises MPI (unless the host application already did)
+ * and pins the rank's CUDA device. Deleting the System finalises MPI if it initialised it.
+ * Returns -2 when libcarbonpy was built without MPI. */
+CARBONPY_API auto
+carbonpy_system_new_distributed(void** handle) -> int;
+
+/** MPI rank of this process, or 0 for a single-process System; -1 on a null handle. */
+CARBONPY_API auto
+carbonpy_system_world_rank(void* handle) -> int;
+
+/** Number of MPI ranks, or 1 for a single-process System; -1 on a null handle. */
+CARBONPY_API auto
+carbonpy_system_world_size(void* handle) -> int;
+
+/** Collective over every rank: 1 iff every rank passed the same @p value, else 0; -1 on error.
+ * Always 1 for a single-process System. */
+CARBONPY_API auto
+carbonpy_system_all_ranks_equal(void* handle,
+                                uint64_t value) -> int;
 
 CARBONPY_API auto
 carbonpy_dense_new(void** handle,
@@ -107,7 +95,7 @@ carbonpy_dense_new(void** handle,
 CARBONPY_API auto
 carbonpy_dense_delete(void** handle) -> int;
 
-/** @p dtype is a carbonpy::detail::CarbonDtype (0=f32, 1=f64, 2=i32, 3=i64). */
+/** @p dtype is a carbonpy::detail::CarbonDtype (0=f32, 1=f64, 2=i32, 3=i64, 4=u8). */
 CARBONPY_API auto
 carbonpy_dense_field_new(void** handle,
                          void* dense_handle,
@@ -121,14 +109,14 @@ CARBONPY_API auto
 carbonpy_dense_get_span(void* dense_handle,
                         int device,
                         int data_view,
-                        struct CarbonDenseSpan* out_span) -> int;
+                        CarbonDenseSpan* out_span) -> int;
 
 /** Dispatches on the field's stored dtype; the partition POD is type-erased. */
 CARBONPY_API auto
 carbonpy_dense_field_get_partition(void* field_handle,
                                    int device,
                                    int data_view,
-                                   struct CarbonDensePartition* out_part) -> int;
+                                   CarbonDensePartition* out_part) -> int;
 
 CARBONPY_API auto
 carbonpy_dense_halo_new(void** handle,
@@ -151,7 +139,7 @@ carbonpy_block_new(void** handle,
 CARBONPY_API auto
 carbonpy_block_delete(void** handle) -> int;
 
-/** @p dtype is a carbonpy::detail::CarbonDtype (0=f32, 1=f64, 2=i32, 3=i64). */
+/** @p dtype is a carbonpy::detail::CarbonDtype (0=f32, 1=f64, 2=i32, 3=i64, 4=u8). */
 CARBONPY_API auto
 carbonpy_block_field_new(void** handle,
                          void* block_handle,
@@ -165,24 +153,24 @@ CARBONPY_API auto
 carbonpy_block_get_span(void* block_handle,
                         int device,
                         int data_view,
-                        struct CarbonBlockSpan* out_span) -> int;
+                        CarbonBlockSpan* out_span) -> int;
 
 /** Dispatches on the field's stored dtype; the partition POD is type-erased. */
 CARBONPY_API auto
 carbonpy_block_field_get_partition(void* field_handle,
                                    int device,
                                    int data_view,
-                                   struct CarbonBlockPartition* out_part) -> int;
+                                   CarbonBlockPartition* out_part) -> int;
 
 /** POD layout introspection for ctypes / Warp drift guards. */
 CARBONPY_API auto
 carbonpy_sizeof_dense_span() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_x() -> int;
+carbonpy_offsetof_dense_span_ext_x() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_y() -> int;
+carbonpy_offsetof_dense_span_ext_y() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_z() -> int;
+carbonpy_offsetof_dense_span_ext_z() -> int;
 CARBONPY_API auto
 carbonpy_offsetof_dense_span_logic_x() -> int;
 CARBONPY_API auto
@@ -225,6 +213,8 @@ carbonpy_offsetof_block_span_n_internal() -> int;
 CARBONPY_API auto
 carbonpy_offsetof_block_span_iter_block_count() -> int;
 CARBONPY_API auto
+carbonpy_offsetof_block_span_iter_block_offset() -> int;
+CARBONPY_API auto
 carbonpy_offsetof_block_span_mem_x() -> int;
 CARBONPY_API auto
 carbonpy_offsetof_block_span_mem_y() -> int;
@@ -253,6 +243,10 @@ CARBONPY_API auto
 carbonpy_offsetof_mgrid_partition_child_block_id_ptr() -> int;
 CARBONPY_API auto
 carbonpy_offsetof_mgrid_partition_child_span() -> int;
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level() -> int;
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level_scale() -> int;
 
 #ifdef __cplusplus
 }

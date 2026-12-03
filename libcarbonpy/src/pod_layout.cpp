@@ -3,15 +3,6 @@
 
 #include <cstddef>
 
-namespace {
-
-const auto k_layout_checked = []() {
-  carbonpy::detail::check_all_pod_layouts();
-  return 0;
-}();
-
-}  // namespace
-
 extern "C" {
 
 CARBONPY_API auto
@@ -20,16 +11,16 @@ carbonpy_sizeof_dense_span() -> int {
 }
 
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_x() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_x));
+carbonpy_offsetof_dense_span_ext_x() -> int {
+  return static_cast<int>(offsetof(CarbonDenseSpan, ext_x));
 }
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_y() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_y));
+carbonpy_offsetof_dense_span_ext_y() -> int {
+  return static_cast<int>(offsetof(CarbonDenseSpan, ext_y));
 }
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_z() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_z));
+carbonpy_offsetof_dense_span_ext_z() -> int {
+  return static_cast<int>(offsetof(CarbonDenseSpan, ext_z));
 }
 CARBONPY_API auto
 carbonpy_offsetof_dense_span_logic_x() -> int {
@@ -114,6 +105,10 @@ carbonpy_offsetof_block_span_iter_block_count() -> int {
   return static_cast<int>(offsetof(CarbonBlockSpan, iter_block_count));
 }
 CARBONPY_API auto
+carbonpy_offsetof_block_span_iter_block_offset() -> int {
+  return static_cast<int>(offsetof(CarbonBlockSpan, iter_block_offset));
+}
+CARBONPY_API auto
 carbonpy_offsetof_block_span_mem_x() -> int {
   return static_cast<int>(offsetof(CarbonBlockSpan, mem_x));
 }
@@ -169,6 +164,14 @@ carbonpy_offsetof_mgrid_partition_child_block_id_ptr() -> int {
 CARBONPY_API auto
 carbonpy_offsetof_mgrid_partition_child_span() -> int {
   return static_cast<int>(offsetof(CarbonMgridPartition, child_span));
+}
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level() -> int {
+  return static_cast<int>(offsetof(CarbonMgridPartition, level));
+}
+CARBONPY_API auto
+carbonpy_offsetof_mgrid_partition_level_scale() -> int {
+  return static_cast<int>(offsetof(CarbonMgridPartition, level_scale));
 }
 
 }  // extern "C"

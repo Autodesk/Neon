@@ -3,6 +3,20 @@
 #include <cstddef>
 #include <cstdint>
 
+// Component counts instantiated for Dense fields. 1-4 cover the Cartesian
+// scalar/vector fields; 7/9/15/19/27 cover the LBM lattice sizes (D3Q7, D2Q9,
+// D3Q15, D3Q19, D3Q27) so XLB distribution / missing-mask fields allocate.
+#define CARBON_FOR_EACH_COMPONENT_COUNT(X) \
+  X(1)                                     \
+  X(2)                                     \
+  X(3)                                     \
+  X(4)                                     \
+  X(7)                                     \
+  X(9)                                     \
+  X(15)                                    \
+  X(19)                                    \
+  X(27)
+
 namespace carbonpy::detail {
 
 enum CarbonDtype : int {
@@ -25,6 +39,7 @@ struct FieldBox {
   void* field;
   void* dense;  // owning carbon::Dense* (Dense fields only; null for Block), used to
                 // fill the partition's embedded span per (device, data_view).
+  void* block;  // owning Block grid (Block fields only), used to fill the embedded span.
 };
 
 /** mGrid field handle: carries the owning grid for cross-level partitions. */

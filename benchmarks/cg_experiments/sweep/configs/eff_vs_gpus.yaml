@@ -1,0 +1,46 @@
+# Efficiency vs GPU count at N=384, 512, 1024 (CUDA + HIP, fp32 + fp64).
+# N=1024 fp64 @ 1 GPU is ~46 GiB on A100-40GB → expect OOM (manifest fail/skip).
+#
+#   ./run_sweep.sh configs/eff_vs_gpus.yaml --count
+#   ./run_sweep.sh configs/eff_vs_gpus.yaml --binary /path/to/carbon_benchmark_cg_poisson
+#
+benchmark: cg_poisson
+out_dir: ./data/eff_vs_gpus
+
+binaries:
+  cuda: ./build/benchmarks/cg/carbon_benchmark_cg_poisson
+  hip: ./build-hip-nvidia/benchmarks/cg/carbon_benchmark_cg_poisson
+
+defaults:
+  grid: dense
+  max_iter: 350
+  warmup: 50
+  reps: 3
+  tol_rel: 1.0e-30
+  tol_abs: 1.0e-30
+  hp_halo: true
+
+axes:
+  nx: [384, 512, 1024]
+  gpus: [1, 2, 3, 4, 5, 6, 7, 8]
+  overlap: [none, standard, extended, two-way-extended]
+  precision: [fp32, fp64]
+  backend: [cuda, hip]
+
+# A series is a named family (one output subdirectory), swept over the axes above.
+series:
+  - {name: host_node, scalars: host, executor: node}
+  - {name: host_graph, scalars: host, executor: graph}
+  - {name: device_node, scalars: device, executor: node}
+  - {name: device_graph, scalars: device, executor: graph}
+  - name: device_graph_fused
+    scalars: device
+    executor: graph
+    fused_dots: true
+    overlap: [none, standard, extended]
+  - name: device_graph_fused_cuda
+    scalars: device
+    executor: graph
+    fused_dots: true
+    cuda_graph: true
+    overlap: [none, standard, extended]

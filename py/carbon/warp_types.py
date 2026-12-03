@@ -1,11 +1,31 @@
+"""ctypes mirrors of the transport PODs in libcarbonpy/include/carbonpy/warp_partition_types.h.
+
+Each partition and neighbour value has one class per field dtype, named like its
+``carbon_warp::`` counterpart so Warp resolves methods by value type. All dtype variants
+of a partition share one layout; libcarbonpy fills them type-erased.
+"""
+
 import ctypes
+
+_DTYPE_CTYPES = {
+    "f32": ctypes.c_float,
+    "f64": ctypes.c_double,
+    "i32": ctypes.c_int32,
+    "i64": ctypes.c_int64,
+    "u8": ctypes.c_uint8,
+}
+
+
+def _dtype_family(family: str, layout) -> dict:
+    """``{suffix: <family><SUFFIX>}``, one empty subclass of ``layout`` per dtype."""
+    return {suffix: type(f"{family}{suffix.upper()}", (layout,), {}) for suffix in _DTYPE_CTYPES}
 
 
 class CarbonDenseSpan(ctypes.Structure):
     _fields_ = [
-        ("iter_x", ctypes.c_int64),
-        ("iter_y", ctypes.c_int64),
-        ("iter_z", ctypes.c_int64),
+        ("ext_x", ctypes.c_int64),
+        ("ext_y", ctypes.c_int64),
+        ("ext_z", ctypes.c_int64),
         ("logic_x", ctypes.c_int64),
         ("logic_y", ctypes.c_int64),
         ("logic_z", ctypes.c_int64),
@@ -29,28 +49,6 @@ class _CarbonDensePartitionLayout(ctypes.Structure):
     ]
 
 
-class CarbonDensePartitionF32(_CarbonDensePartitionLayout):
-    pass
-
-
-class CarbonDensePartitionF64(_CarbonDensePartitionLayout):
-    pass
-
-
-class CarbonDensePartitionI32(_CarbonDensePartitionLayout):
-    pass
-
-
-class CarbonDensePartitionI64(_CarbonDensePartitionLayout):
-    pass
-
-
-class CarbonDensePartitionU8(_CarbonDensePartitionLayout):
-    pass
-
-
-CarbonDensePartition = CarbonDensePartitionF32
-
 
 class CarbonBlockSpan(ctypes.Structure):
     _fields_ = [
@@ -60,6 +58,7 @@ class CarbonBlockSpan(ctypes.Structure):
         ("block_count", ctypes.c_uint32),
         ("n_internal", ctypes.c_uint32),
         ("iter_block_count", ctypes.c_uint32),
+        ("iter_block_offset", ctypes.c_uint32),
         ("mem_x", ctypes.c_int32),
         ("mem_y", ctypes.c_int32),
         ("mem_z", ctypes.c_int32),
@@ -70,26 +69,9 @@ class _CarbonBlockPartitionLayout(ctypes.Structure):
     _fields_ = [
         ("data_ptr", ctypes.c_uint64),
         ("components", ctypes.c_int32),
+        ("span", CarbonBlockSpan),
     ]
 
-
-class CarbonBlockPartitionF32(_CarbonBlockPartitionLayout):
-    pass
-
-
-class CarbonBlockPartitionF64(_CarbonBlockPartitionLayout):
-    pass
-
-
-class CarbonBlockPartitionI32(_CarbonBlockPartitionLayout):
-    pass
-
-
-class CarbonBlockPartitionI64(_CarbonBlockPartitionLayout):
-    pass
-
-
-CarbonBlockPartition = CarbonBlockPartitionF32
 
 
 class _CarbonMgridPartitionLayout(ctypes.Structure):
@@ -104,26 +86,10 @@ class _CarbonMgridPartitionLayout(ctypes.Structure):
         ("child_data_ptr", ctypes.c_uint64),
         ("child_block_id_ptr", ctypes.c_uint64),
         ("child_span", CarbonBlockSpan),
+        ("level", ctypes.c_int32),
+        ("level_scale", ctypes.c_int32),
     ]
 
-
-class CarbonMgridPartitionF32(_CarbonMgridPartitionLayout):
-    pass
-
-
-class CarbonMgridPartitionF64(_CarbonMgridPartitionLayout):
-    pass
-
-
-class CarbonMgridPartitionI32(_CarbonMgridPartitionLayout):
-    pass
-
-
-class CarbonMgridPartitionI64(_CarbonMgridPartitionLayout):
-    pass
-
-
-CarbonMgridPartition = CarbonMgridPartitionF32
 
 
 class CarbonIndex3(ctypes.Structure):
@@ -151,117 +117,89 @@ class CarbonBlockIdx(ctypes.Structure):
     ]
 
 
-class CarbonNeighbourValueF32(ctypes.Structure):
+class CarbonSubDenseSpan(ctypes.Structure):
     _fields_ = [
-        ("value", ctypes.c_float),
-        ("valid", ctypes.c_int32),
+        ("table_ptr", ctypes.c_uint64),
+        ("lane_offset", ctypes.c_int64),
+        ("lane_count", ctypes.c_int64),
+        ("halo_z", ctypes.c_int64),
     ]
 
 
-class CarbonNeighbourValueF64(ctypes.Structure):
+class CarbonSubDenseIdx(ctypes.Structure):
     _fields_ = [
-        ("value", ctypes.c_double),
-        ("valid", ctypes.c_int32),
+        ("parent", CarbonDenseIdx),
+        ("lane", ctypes.c_int64),
     ]
 
 
-class CarbonNeighbourValueI32(ctypes.Structure):
+class _CarbonSubPartitionLayout(ctypes.Structure):
     _fields_ = [
-        ("value", ctypes.c_int32),
-        ("valid", ctypes.c_int32),
+        ("data_ptr", ctypes.c_uint64),
+        ("count", ctypes.c_int64),
     ]
 
 
-class CarbonNeighbourValueI64(ctypes.Structure):
-    _fields_ = [
-        ("value", ctypes.c_int64),
-        ("valid", ctypes.c_int32),
-    ]
+DENSE_PARTITION_BY_SUFFIX = _dtype_family("CarbonDensePartition", _CarbonDensePartitionLayout)
+BLOCK_PARTITION_BY_SUFFIX = _dtype_family("CarbonBlockPartition", _CarbonBlockPartitionLayout)
+MGRID_PARTITION_BY_SUFFIX = _dtype_family("CarbonMgridPartition", _CarbonMgridPartitionLayout)
+SUB_PARTITION_BY_SUFFIX = _dtype_family("CarbonSubPartition", _CarbonSubPartitionLayout)
+NEIGHBOUR_VALUE_BY_SUFFIX = {
+    suffix: type(
+        f"CarbonNeighbourValue{suffix.upper()}",
+        (ctypes.Structure,),
+        {"_fields_": [("value", ctype), ("valid", ctypes.c_int32)]},
+    )
+    for suffix, ctype in _DTYPE_CTYPES.items()
+}
 
+(
+    CarbonDensePartitionF32,
+    CarbonDensePartitionF64,
+    CarbonDensePartitionI32,
+    CarbonDensePartitionI64,
+    CarbonDensePartitionU8,
+) = DENSE_PARTITION_BY_SUFFIX.values()
+(
+    CarbonBlockPartitionF32,
+    CarbonBlockPartitionF64,
+    CarbonBlockPartitionI32,
+    CarbonBlockPartitionI64,
+    CarbonBlockPartitionU8,
+) = BLOCK_PARTITION_BY_SUFFIX.values()
+(
+    CarbonMgridPartitionF32,
+    CarbonMgridPartitionF64,
+    CarbonMgridPartitionI32,
+    CarbonMgridPartitionI64,
+    CarbonMgridPartitionU8,
+) = MGRID_PARTITION_BY_SUFFIX.values()
+(
+    CarbonSubPartitionF32,
+    CarbonSubPartitionF64,
+    CarbonSubPartitionI32,
+    CarbonSubPartitionI64,
+    CarbonSubPartitionU8,
+) = SUB_PARTITION_BY_SUFFIX.values()
+(
+    CarbonNeighbourValueF32,
+    CarbonNeighbourValueF64,
+    CarbonNeighbourValueI32,
+    CarbonNeighbourValueI64,
+    CarbonNeighbourValueU8,
+) = NEIGHBOUR_VALUE_BY_SUFFIX.values()
 
-class CarbonNeighbourValueU8(ctypes.Structure):
-    _fields_ = [
-        ("value", ctypes.c_uint8),
-        ("valid", ctypes.c_int32),
-    ]
-
-
+CarbonDensePartition = CarbonDensePartitionF32
+CarbonBlockPartition = CarbonBlockPartitionF32
+CarbonMgridPartition = CarbonMgridPartitionF32
 CarbonNeighbourValue = CarbonNeighbourValueF32
-
-
-# Spike scaffolding for the two-layer binding plan (phase 3): probes whether a builtin can
-# return a registered type that nests another registered type. Mirrors warp_probe.h. Delete
-# together with that header once the question is settled and the real types land.
-class CarbonProbeFatIdx(ctypes.Structure):
-    _fields_ = [
-        ("idx", CarbonDenseIdx),
-        ("span", CarbonDenseSpan),
-    ]
-
-
-class CarbonProbeValidatedIdx(ctypes.Structure):
-    _fields_ = [
-        ("idx", CarbonDenseIdx),
-        ("valid", ctypes.c_int32),
-    ]
-
-
-DENSE_PARTITION_BY_SUFFIX = {
-    "f32": CarbonDensePartitionF32,
-    "f64": CarbonDensePartitionF64,
-    "i32": CarbonDensePartitionI32,
-    "i64": CarbonDensePartitionI64,
-    "u8": CarbonDensePartitionU8,
-}
-
-BLOCK_PARTITION_BY_SUFFIX = {
-    "f32": CarbonBlockPartitionF32,
-    "f64": CarbonBlockPartitionF64,
-    "i32": CarbonBlockPartitionI32,
-    "i64": CarbonBlockPartitionI64,
-}
-
-MGRID_PARTITION_BY_SUFFIX = {
-    "f32": CarbonMgridPartitionF32,
-    "f64": CarbonMgridPartitionF64,
-    "i32": CarbonMgridPartitionI32,
-    "i64": CarbonMgridPartitionI64,
-}
 
 DENSE_PARTITION_TYPES = tuple(DENSE_PARTITION_BY_SUFFIX.values())
 BLOCK_PARTITION_TYPES = tuple(BLOCK_PARTITION_BY_SUFFIX.values())
 MGRID_PARTITION_TYPES = tuple(MGRID_PARTITION_BY_SUFFIX.values())
-
-NEIGHBOUR_VALUE_BY_SUFFIX = {
-    "f32": CarbonNeighbourValueF32,
-    "f64": CarbonNeighbourValueF64,
-    "i32": CarbonNeighbourValueI32,
-    "i64": CarbonNeighbourValueI64,
-    "u8": CarbonNeighbourValueU8,
-}
-
 NEIGHBOUR_VALUE_TYPES = tuple(NEIGHBOUR_VALUE_BY_SUFFIX.values())
 
-WARP_NEIGHBOUR_VALUE_NATIVE_NAMES = {
-    CarbonNeighbourValueF32: "CarbonNeighbourValueF32",
-    CarbonNeighbourValueF64: "CarbonNeighbourValueF64",
-    CarbonNeighbourValueI32: "CarbonNeighbourValueI32",
-    CarbonNeighbourValueI64: "CarbonNeighbourValueI64",
-    CarbonNeighbourValueU8: "CarbonNeighbourValueU8",
-}
-
 WARP_PARTITION_NATIVE_NAMES = {
-    CarbonDensePartitionF32: "CarbonDensePartitionF32",
-    CarbonDensePartitionF64: "CarbonDensePartitionF64",
-    CarbonDensePartitionI32: "CarbonDensePartitionI32",
-    CarbonDensePartitionI64: "CarbonDensePartitionI64",
-    CarbonDensePartitionU8: "CarbonDensePartitionU8",
-    CarbonBlockPartitionF32: "CarbonBlockPartitionF32",
-    CarbonBlockPartitionF64: "CarbonBlockPartitionF64",
-    CarbonBlockPartitionI32: "CarbonBlockPartitionI32",
-    CarbonBlockPartitionI64: "CarbonBlockPartitionI64",
-    CarbonMgridPartitionF32: "CarbonMgridPartitionF32",
-    CarbonMgridPartitionF64: "CarbonMgridPartitionF64",
-    CarbonMgridPartitionI32: "CarbonMgridPartitionI32",
-    CarbonMgridPartitionI64: "CarbonMgridPartitionI64",
+    cls: cls.__name__ for cls in DENSE_PARTITION_TYPES + BLOCK_PARTITION_TYPES + MGRID_PARTITION_TYPES
 }
+WARP_NEIGHBOUR_VALUE_NATIVE_NAMES = {cls: cls.__name__ for cls in NEIGHBOUR_VALUE_TYPES}

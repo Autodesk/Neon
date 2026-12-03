@@ -3,49 +3,30 @@
 #include <carbon/data_view.h>
 #include <carbon/kernel.h>
 
+#include <string>
 #include <vector>
 
 #ifdef __cplusplus
 
 namespace carbonpy {
 
+/** Wrap a @c carbonpy_kernel_new handle (a Warp-generated kernel) as a carbon::Kernel. */
 [[nodiscard]] auto
-make_warp_dense_kernel(void* dense_container_handle) -> carbon::Kernel;
-
-[[nodiscard]] auto
-make_warp_block_kernel(void* block_container_handle) -> carbon::Kernel;
-
-[[nodiscard]] auto
-make_warp_mgrid_kernel(void* mgrid_container_handle) -> carbon::Kernel;
+make_warp_kernel(void* kernel_handle) -> carbon::Kernel;
 
 namespace detail {
 
 auto
-launch_dense_container_on_carbon_stream(void* dense_container_handle,
-                                        size_t gpu,
-                                        void* native_stream,
-                                        carbon::DataView view) -> int;
-
-auto
-launch_block_container_on_carbon_stream(void* block_container_handle,
-                                        size_t gpu,
-                                        void* native_stream,
-                                        carbon::DataView view) -> int;
-
-auto
-launch_mgrid_container_on_carbon_stream(void* mgrid_container_handle,
-                                        size_t gpu,
-                                        void* native_stream,
-                                        carbon::DataView view) -> int;
+launch_warp_kernel_on_carbon_stream(void* kernel_handle,
+                                    size_t gpu,
+                                    void* native_stream,
+                                    carbon::DataView view) -> int;
 
 [[nodiscard]] auto
-dense_container_tokens(void* dense_container_handle) -> const std::vector<carbon::AccessToken>&;
+warp_kernel_tokens(void* kernel_handle) -> const std::vector<carbon::AccessToken>&;
 
 [[nodiscard]] auto
-block_container_tokens(void* block_container_handle) -> const std::vector<carbon::AccessToken>&;
-
-[[nodiscard]] auto
-mgrid_container_tokens(void* mgrid_container_handle) -> const std::vector<carbon::AccessToken>&;
+warp_kernel_name(void* kernel_handle) -> const std::string&;
 
 }  // namespace detail
 

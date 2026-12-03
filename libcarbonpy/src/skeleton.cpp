@@ -12,17 +12,6 @@
 
 namespace {
 
-enum class ContainerKind : std::uint8_t {
-  Dense = 0,
-  Block = 1,
-  Mgrid = 2,
-};
-
-struct PendingEntry {
-  ContainerKind kind{ContainerKind::Dense};
-  void* handle{};
-};
-
 auto
 int_to_view(int v) -> carbon::DataView {
   switch (v) {
@@ -69,18 +58,13 @@ public:
   }
 
   auto
-  add_dense(void* container) -> int {
-    return add_container(ContainerKind::Dense, container);
-  }
-
-  auto
-  add_block(void* container) -> int {
-    return add_container(ContainerKind::Block, container);
-  }
-
-  auto
-  add_mgrid(void* container) -> int {
-    return add_container(ContainerKind::Mgrid, container);
+  add_kernel(void* kernel) -> int {
+    if (kernel == nullptr) {
+      return -1;
+    }
+    pending_.push_back(kernel);
+    skel_.reset();
+    return 0;
   }
 
   auto
@@ -89,20 +73,8 @@ public:
       carbon::Skeleton::Options options{};
       options.overlap_mode = occ_;
       skel_.emplace(carbon::Skeleton(carbon::System(*system_), options));
-      for (const PendingEntry& entry : pending_) {
-        carbon::Kernel kernel;
-        switch (entry.kind) {
-          case ContainerKind::Dense:
-            kernel = carbonpy::make_warp_dense_kernel(entry.handle);
-            break;
-          case ContainerKind::Block:
-            kernel = carbonpy::make_warp_block_kernel(entry.handle);
-            break;
-          case ContainerKind::Mgrid:
-            kernel = carbonpy::make_warp_mgrid_kernel(entry.handle);
-            break;
-        }
-        skel_->add(std::move(kernel));
+      for (void* handle : pending_) {
+        skel_->add(carbonpy::make_warp_kernel(handle));
       }
       skel_->compile();
       return 0;
@@ -151,7 +123,7 @@ public:
     return static_cast<int>(skel_->num_streams());
   }
 
-  // Stream index assigned to the @p user_index -th user-added container. The C++
+  // Stream index assigned to the @p user_index -th user-added kernel. The C++
   // skeleton indexes kernel_streams() by effective-kernel order (user kernels +
   // auto-inserted halos), so map the user index back through effective_to_user().
   [[nodiscard]] auto
@@ -208,21 +180,10 @@ private:
     return compile();
   }
 
-  auto
-  add_container(ContainerKind kind,
-                void* container) -> int {
-    if (container == nullptr) {
-      return -1;
-    }
-    pending_.push_back(PendingEntry{kind, container});
-    skel_.reset();
-    return 0;
-  }
-
   carbon::System* system_;
   carbon::OverlapMode occ_{carbon::OverlapMode::None};
   std::optional<carbon::Skeleton> skel_;
-  std::vector<PendingEntry> pending_;
+  std::vector<void*> pending_;
 };
 
 }  // namespace
@@ -266,39 +227,13 @@ carbonpy_skeleton_clear(void* skeleton_handle) -> int {
 }
 
 extern "C" auto
-carbonpy_skeleton_add_dense_container(void* skeleton_handle,
-                                      void* container_handle) -> int {
+carbonpy_skeleton_add_kernel(void* skeleton_handle,
+                             void* kernel_handle) -> int {
   if (skeleton_handle == nullptr) {
     return -1;
   }
   try {
-    return static_cast<CarbonSkeletonBox*>(skeleton_handle)->add_dense(container_handle);
-  } catch (...) {
-    return -1;
-  }
-}
-
-extern "C" auto
-carbonpy_skeleton_add_block_container(void* skeleton_handle,
-                                      void* container_handle) -> int {
-  if (skeleton_handle == nullptr) {
-    return -1;
-  }
-  try {
-    return static_cast<CarbonSkeletonBox*>(skeleton_handle)->add_block(container_handle);
-  } catch (...) {
-    return -1;
-  }
-}
-
-extern "C" auto
-carbonpy_skeleton_add_mgrid_container(void* skeleton_handle,
-                                      void* container_handle) -> int {
-  if (skeleton_handle == nullptr) {
-    return -1;
-  }
-  try {
-    return static_cast<CarbonSkeletonBox*>(skeleton_handle)->add_mgrid(container_handle);
+    return static_cast<CarbonSkeletonBox*>(skeleton_handle)->add_kernel(kernel_handle);
   } catch (...) {
     return -1;
   }

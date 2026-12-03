@@ -4,7 +4,7 @@ Run inside the CUDA-12 container via scripts/xlb-test-cuda12.sh scripts/_xlb_gri
 Exercises the config/grid rewire (ComputeBackend.NEON -> Carbon) end to end.
 """
 
-import warp as wp
+import numpy as np
 
 import xlb
 from xlb import DefaultConfig
@@ -30,37 +30,15 @@ def main() -> None:
     u = grid.create_field(cardinality=3, dtype=store, fill_value=2.0)
     print("created fields: rho(card=1), u(card=3, fill=2.0)")
 
-    gate = DefaultConfig.carbon_gate
+    u_host = u.to_numpy()
+    assert u_host.shape == (3, 8, 8, 8)
+    assert np.allclose(u_host, 2.0), "u fill_value read-back mismatch"
 
-    @wp.kernel
-    def check(part: gate.CarbonDensePartition, expect: wp.float32, out: wp.array(dtype=wp.int32)):
-        ix, iy, iz = wp.tid()
-        idx = wp.carbon.set(part, ix, iy, iz)
-        for c in range(3):
-            if wp.neon_read(part, idx, c) != expect:
-                out[0] = 1
+    rho_host = rho.to_numpy()
+    assert rho_host.shape == (1, 8, 8, 8)
+    assert np.allclose(rho_host, 0.0), "rho zero_run read-back mismatch"
 
-    span = grid.grid.get_span(0, 0)
-    nx, ny, nz = int(span.iter_x), int(span.iter_y), int(span.iter_z)
-    bad = wp.zeros(1, dtype=wp.int32, device="cuda:0")
-    wp.launch(check, dim=(nx, ny, nz), inputs=[u.get_partition(0, 0), wp.float32(2.0), bad], device="cuda:0")
-    wp.synchronize()
-    assert int(bad.numpy()[0]) == 0, "u fill_value read-back mismatch"
-
-    bad0 = wp.zeros(1, dtype=wp.int32, device="cuda:0")
-
-    @wp.kernel
-    def check0(part: gate.CarbonDensePartition, out: wp.array(dtype=wp.int32)):
-        ix, iy, iz = wp.tid()
-        idx = wp.carbon.set(part, ix, iy, iz)
-        if wp.neon_read(part, idx, 0) != wp.float32(0.0):
-            out[0] = 1
-
-    wp.launch(check0, dim=(nx, ny, nz), inputs=[rho.get_partition(0, 0), bad0], device="cuda:0")
-    wp.synchronize()
-    assert int(bad0.numpy()[0]) == 0, "rho zero_run read-back mismatch"
-
-    print("XLB single-res grid on Carbon: create_field + zero/fill + neon_read OK")
+    print("XLB single-res grid on Carbon: create_field + zero/fill + to_numpy OK")
 
 
 if __name__ == "__main__":

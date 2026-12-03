@@ -1,11 +1,12 @@
 """Scalar dtype mapping shared by the object-oriented grid bindings.
 
 Each Carbon field is specialized on a scalar type at creation. A Warp dtype
-(``wp.float32`` / ``wp.float64`` / ``wp.int32`` / ``wp.int64``) maps to:
+(``wp.float32`` / ``wp.float64`` / ``wp.int32`` / ``wp.int64`` / ``wp.uint8``) maps to:
 
 * a C-ABI code (``carbonpy::detail::CarbonDtype``) stored in the field box, and
-* a Warp partition class name suffix (``f32`` / ``f64`` / ``i32`` / ``i64``) returned
-  by ``field.get_partition()`` for ``wp.carbon.read`` / ``write`` overload resolution.
+* a partition class name suffix (``f32`` / ``f64`` / ``i32`` / ``i64`` / ``u8``) for the
+  per-dtype partition that ``field.get_partition()`` returns. Warp resolves the
+  partition methods (``part.read`` / ``part.write`` / ...) on that class.
 """
 
 from __future__ import annotations

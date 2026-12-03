@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-/** Ordered sequence of Warp Driver containers (Dense and/or Block). */
+/** Ordered sequence of Warp-generated carbon::Kernels scheduled by carbon::Skeleton. */
 CARBONPY_API auto
 carbonpy_skeleton_new(void** handle,
                       void* system_handle) -> int;
@@ -17,17 +17,10 @@ carbonpy_skeleton_delete(void** handle) -> int;
 CARBONPY_API auto
 carbonpy_skeleton_clear(void* skeleton_handle) -> int;
 
+/** Add a Warp-generated kernel created with @c carbonpy_kernel_new. */
 CARBONPY_API auto
-carbonpy_skeleton_add_dense_container(void* skeleton_handle,
-                                      void* container_handle) -> int;
-
-CARBONPY_API auto
-carbonpy_skeleton_add_block_container(void* skeleton_handle,
-                                      void* container_handle) -> int;
-
-CARBONPY_API auto
-carbonpy_skeleton_add_mgrid_container(void* skeleton_handle,
-                                      void* container_handle) -> int;
+carbonpy_skeleton_add_kernel(void* skeleton_handle,
+                             void* kernel_handle) -> int;
 
 CARBONPY_API auto
 carbonpy_skeleton_compile(void* skeleton_handle,

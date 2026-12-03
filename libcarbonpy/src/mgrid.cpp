@@ -38,18 +38,12 @@ mgrid_field_new(const MGrid* mgrid,
                 int components,
                 void** out_field) -> int {
   switch (components) {
-    case 1:
-      *out_field = new MGrid::Field<T, 1>(mgrid->newField<T, 1>(carbon::MemorySide::Device, "f"));
-      return 0;
-    case 2:
-      *out_field = new MGrid::Field<T, 2>(mgrid->newField<T, 2>(carbon::MemorySide::Device, "f"));
-      return 0;
-    case 3:
-      *out_field = new MGrid::Field<T, 3>(mgrid->newField<T, 3>(carbon::MemorySide::Device, "f"));
-      return 0;
-    case 4:
-      *out_field = new MGrid::Field<T, 4>(mgrid->newField<T, 4>(carbon::MemorySide::Device, "f"));
-      return 0;
+#define CARBON_CASE(C)                                                                           \
+  case C:                                                                                        \
+    *out_field = new MGrid::Field<T, C>(mgrid->newField<T, C>(carbon::MemorySide::Device, "f")); \
+    return 0;
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#undef CARBON_CASE
     default:
       return -1;
   }
@@ -60,18 +54,12 @@ auto
 mgrid_field_delete(void* field,
                    int components) -> int {
   switch (components) {
-    case 1:
-      delete static_cast<MGrid::Field<T, 1>*>(field);
-      return 0;
-    case 2:
-      delete static_cast<MGrid::Field<T, 2>*>(field);
-      return 0;
-    case 3:
-      delete static_cast<MGrid::Field<T, 3>*>(field);
-      return 0;
-    case 4:
-      delete static_cast<MGrid::Field<T, 4>*>(field);
-      return 0;
+#define CARBON_CASE(C)                              \
+  case C:                                           \
+    delete static_cast<MGrid::Field<T, C>*>(field); \
+    return 0;
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#undef CARBON_CASE
     default:
       return -1;
   }
@@ -93,6 +81,7 @@ blit_block_span(const typename MGrid::BlockGrid& grid,
   out->block_count = span.block_count();
   out->n_internal = span.n_internal();
   out->iter_block_count = span.iter_block_count(view);
+  out->iter_block_offset = span.view_block_idx(view, 0U);
   out->mem_x = SBlock::MemX;
   out->mem_y = SBlock::MemY;
   out->mem_z = SBlock::MemZ;
@@ -134,6 +123,11 @@ fill_cross_partition(Field* field,
   out->data_ptr = level_uid(field->level_field(level), gpu_id);
   out->ref_factor = mgrid->ref_factor();
   out->components = components;
+  out->level = level;
+  out->level_scale = 1;
+  for (int l = 0; l < level; ++l) {
+    out->level_scale *= out->ref_factor;
+  }
   if (blit_block_span(mgrid->grid(level), device, carbon::DataView::Standard, &out->own_span) !=
       0) {
     return -1;
@@ -372,18 +366,12 @@ mgrid_get_partition(void* field,
                     int device,
                     CarbonBlockPartition* out_part) -> int {
   switch (components) {
-    case 1:
-      return mgrid_set_partition(static_cast<MGrid::Field<T, 1>*>(field), level, device, components,
-                                 out_part);
-    case 2:
-      return mgrid_set_partition(static_cast<MGrid::Field<T, 2>*>(field), level, device, components,
-                                 out_part);
-    case 3:
-      return mgrid_set_partition(static_cast<MGrid::Field<T, 3>*>(field), level, device, components,
-                                 out_part);
-    case 4:
-      return mgrid_set_partition(static_cast<MGrid::Field<T, 4>*>(field), level, device, components,
-                                 out_part);
+#define CARBON_CASE(C)                                                                             \
+  case C:                                                                                          \
+    return mgrid_set_partition(static_cast<MGrid::Field<T, C>*>(field), level, device, components, \
+                               out_part);
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#undef CARBON_CASE
     default:
       return -1;
   }
@@ -398,18 +386,12 @@ mgrid_get_cross_partition(void* field,
                           int device,
                           CarbonMgridPartition* out_part) -> int {
   switch (components) {
-    case 1:
-      return fill_cross_partition(static_cast<MGrid::Field<T, 1>*>(field), mgrid, level, device,
-                                  components, out_part);
-    case 2:
-      return fill_cross_partition(static_cast<MGrid::Field<T, 2>*>(field), mgrid, level, device,
-                                  components, out_part);
-    case 3:
-      return fill_cross_partition(static_cast<MGrid::Field<T, 3>*>(field), mgrid, level, device,
-                                  components, out_part);
-    case 4:
-      return fill_cross_partition(static_cast<MGrid::Field<T, 4>*>(field), mgrid, level, device,
-                                  components, out_part);
+#define CARBON_CASE(C)                                                                         \
+  case C:                                                                                      \
+    return fill_cross_partition(static_cast<MGrid::Field<T, C>*>(field), mgrid, level, device, \
+                                components, out_part);
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#undef CARBON_CASE
     default:
       return -1;
   }
@@ -431,9 +413,14 @@ carbonpy_mgrid_field_get_partition(void* field_handle,
     if (box->field == nullptr) {
       return -1;
     }
-    return dispatch_dtype(box->dtype, [&]<typename T>() -> int {
+    const int rc = dispatch_dtype(box->dtype, [&]<typename T>() -> int {
       return mgrid_get_partition<T>(box->field, box->components, level, device, out_part);
     });
+    if (rc != 0 || box->mgrid == nullptr) {
+      return rc;
+    }
+    return fill_span(*static_cast<MGrid*>(box->mgrid), level, device, carbon::DataView::Standard,
+                     &out_part->span);
   } catch (...) {
     return -1;
   }

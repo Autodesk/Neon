@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Python port of examples/salt_pepper_filter.cu (Dense grid, single GPU).
+"""Python port of examples/salt_pepper_filter.cu (Dense grid, one or more GPUs).
 
 Loads a grayscale PGM, corrupts it with salt-and-pepper noise, applies a 3×3
-median filter in the x/z plane via Carbon partition builtins, and
-reports PSNR before/after denoising. Optional PGM output mirrors the C++ CLI.
+median filter in the x/z plane with ``@carbon.kernel``, and reports PSNR
+before/after denoising. Optional PGM output mirrors the C++ CLI.
 
 Layout matches the C++ example: the image is stored as a Dense grid with extent
-(width, 1, height) so multi-GPU runs would split along image rows (z).
+(width, 1, height), so multi-GPU runs split along image rows (z) and the skeleton
+exchanges the one-row halo the median stencil needs.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import argparse
 import math
 import os
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -22,7 +24,6 @@ from _carbon_env import require_libcarbonpy, require_warp, repo_root, setup_path
 from pgm_io import load_pgm, save_pgm
 
 setup_paths()
-from carbon.warp_types import CarbonDensePartition, CarbonDenseSpan  # noqa: E402
 
 
 @dataclass
@@ -55,10 +56,8 @@ def parse_args(argv: list[str] | None = None) -> CliOptions:
         default=default_input,
         help=f"PGM (P5) input image (default: {default_input})",
     )
-    parser.add_argument("--output", default=None, help="Write filtered PGM (single GPU only)")
-    parser.add_argument(
-        "--noisy-output", default=None, help="Write noisy PGM (single GPU only)"
-    )
+    parser.add_argument("--output", default=None, help="Write filtered PGM")
+    parser.add_argument("--noisy-output", default=None, help="Write noisy PGM")
     parser.add_argument("--salt-prob", type=float, default=0.05, help="White pixel fraction")
     parser.add_argument(
         "--pepper-prob", type=float, default=0.05, help="Black pixel fraction"
@@ -116,378 +115,80 @@ def main(argv: list[str] | None = None) -> int:
     width, height = img.width, img.height
 
     gate = carbon.init(enable_warp=True)
-    n_gpus = gate.lib.carbonpy_device_count()
-    if n_gpus <= 0:
+    if gate.lib.carbonpy_device_count() <= 0:
         print("salt_pepper_filter: no CUDA devices visible")
         return 1
-    if n_gpus > 1:
-        print(
-            f"salt_pepper_filter: using GPU 0 of {n_gpus} "
-            "(PGM output requires a single visible GPU)"
-        )
+
+    vec9 = wp.types.vector(length=9, dtype=wp.float32)
+
+    @carbon.kernel
+    def upload(loader, f, src, img_width: int):
+        fh = loader.write(f)
+        pixels = loader.array(src)
+
+        @loader.compute
+        def body(idx: Any):
+            g = fh.global_idx(idx)
+            fh.write(idx, 0, pixels[carbon.ops.get_z(g) * img_width + carbon.ops.get_x(g)])
+
+    @carbon.kernel
+    def median_filter(loader, noisy, out):
+        nh = loader.read_stencil(noisy)
+        oh = loader.write(out)
+
+        @loader.compute
+        def body(idx: Any):
+            vals = vec9()
+            n = int(0)
+            # 3x3 window in the x/z plane. Pixels lie in [0, 1]; the -1 alternative marks
+            # neighbours outside the image.
+            for d in range(9):
+                v = nh.read_ngh(idx, d % 3 - 1, 0, d // 3 - 1, 0, wp.float32(-1.0))
+                if v >= wp.float32(0.0):
+                    vals[n] = v
+                    n += 1
+            for i in range(1, 9):
+                if i < n:
+                    j = i
+                    while j > 0 and vals[j] < vals[j - 1]:
+                        t = vals[j]
+                        vals[j] = vals[j - 1]
+                        vals[j - 1] = t
+                        j -= 1
+            oh.write(idx, 0, vals[n // 2])
 
     system = carbon.System(gate)
-    dense = carbon.Dense(system, width, 1, height)
+    devices = system.devices
+    dense = carbon.Dense(system, width, 1, height, halo_radius=1)
     clean_field = dense.new_field(1, dtype=wp.float32)
     noisy_field = dense.new_field(1, dtype=wp.float32)
     out_field = dense.new_field(1, dtype=wp.float32)
 
-    clean_span = dense.get_span()
-    noisy_span = dense.get_span()
-    out_span = dense.get_span()
-    clean_part = clean_field.get_partition()
-    noisy_part = noisy_field.get_partition()
-    out_part = out_field.get_partition()
-
-    nx = int(clean_span.iter_x)
-    ny = int(clean_span.iter_y)
-    nz = int(clean_span.iter_z)
-
-    clean_wp = wp.array(np.asarray(img.pixels, dtype=np.float32), device="cuda:0")
-    noisy_wp = wp.array(np.asarray(noisy_pixels, dtype=np.float32), device="cuda:0")
-
-    @wp.kernel
-    def upload_row_image(
-        src: wp.array(dtype=wp.float32),
-        part: CarbonDensePartition,
-        span: CarbonDenseSpan,
-        img_width: int,
-    ):
-        ix, iy, iz = wp.tid()
-        pixel = src[iz * img_width + ix]
-        cell = wp.carbon.set(span, ix, iy, iz)
-        wp.carbon.write(part, span, cell, 0, pixel)
-
-    wp.launch(
-        upload_row_image,
-        dim=(nx, ny, nz),
-        inputs=[clean_wp, clean_part, clean_span, width],
-        device="cuda:0",
-    )
-    wp.launch(
-        upload_row_image,
-        dim=(nx, ny, nz),
-        inputs=[noisy_wp, noisy_part, noisy_span, width],
-        device="cuda:0",
-    )
+    kernels = []
+    for field, pixels in ((clean_field, img.pixels), (noisy_field, noisy_pixels)):
+        host = np.asarray(pixels, dtype=np.float32)
+        per_gpu = [wp.array(host, device=f"cuda:{d}") for d in devices]
+        with upload(field, per_gpu if len(devices) > 1 else per_gpu[0], width) as k:
+            k.run()
     wp.synchronize()
 
-    @wp.func
-    def read_neighbour(
-        part: CarbonDensePartition,
-        span: CarbonDenseSpan,
-        ix: int,
-        iy: int,
-        iz: int,
-        dx: int,
-        dz: int,
-        img_width: int,
-        img_height: int,
-    ) -> float:
-        x = ix + dx
-        z = iz + dz
-        if x < 0 or x >= img_width or z < 0 or z >= img_height:
-            return wp.float32(-1.0)
-        cell = wp.carbon.set(span, x, iy, z)
-        return wp.carbon.read(part, span, cell, 0)
+    median = median_filter(noisy_field, out_field)
+    kernels.append(median)
+    skeleton = carbon.Skeleton(system)
+    skeleton.sequence("median", [median], occ=carbon.OCC.standard())
+    skeleton.run()
 
-    @wp.kernel
-    def median_filter(
-        in_part: CarbonDensePartition,
-        in_span: CarbonDenseSpan,
-        out_part: CarbonDensePartition,
-        out_span: CarbonDenseSpan,
-        img_width: int,
-        img_height: int,
-    ):
-        ix, iy, iz = wp.tid()
-        cell = wp.carbon.set(in_span, ix, iy, iz)
-        b0 = wp.carbon.read(in_part, in_span, cell, 0)
-        n = int(1)
-        b1 = b0
-        b2 = b0
-        b3 = b0
-        b4 = b0
-        b5 = b0
-        b6 = b0
-        b7 = b0
-        b8 = b0
+    def as_image(field) -> np.ndarray:
+        return field.to_numpy()[0][:, 0, :].T.reshape(-1)
 
-        v = read_neighbour(in_part, in_span, ix, iy, iz, 1, 0, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-        v = read_neighbour(in_part, in_span, ix, iy, iz, -1, 0, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-        v = read_neighbour(in_part, in_span, ix, iy, iz, 0, 1, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-        v = read_neighbour(in_part, in_span, ix, iy, iz, 0, -1, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-        v = read_neighbour(in_part, in_span, ix, iy, iz, 1, 1, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-        v = read_neighbour(in_part, in_span, ix, iy, iz, 1, -1, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-        v = read_neighbour(in_part, in_span, ix, iy, iz, -1, 1, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-        v = read_neighbour(in_part, in_span, ix, iy, iz, -1, -1, img_width, img_height)
-        if v >= wp.float32(0.0):
-            if n == 1:
-                b1 = v
-            elif n == 2:
-                b2 = v
-            elif n == 3:
-                b3 = v
-            elif n == 4:
-                b4 = v
-            elif n == 5:
-                b5 = v
-            elif n == 6:
-                b6 = v
-            elif n == 7:
-                b7 = v
-            elif n == 8:
-                b8 = v
-            n = n + 1
-
-        if n > 1 and b1 < b0:
-            t = b0
-            b0 = b1
-            b1 = t
-        if n > 2 and b2 < b1:
-            t = b1
-            b1 = b2
-            b2 = t
-            if b1 < b0:
-                t = b0
-                b0 = b1
-                b1 = t
-        if n > 3 and b3 < b2:
-            t = b2
-            b2 = b3
-            b3 = t
-            if b2 < b1:
-                t = b1
-                b1 = b2
-                b2 = t
-                if b1 < b0:
-                    t = b0
-                    b0 = b1
-                    b1 = t
-        if n > 4 and b4 < b3:
-            t = b3
-            b3 = b4
-            b4 = t
-            if b3 < b2:
-                t = b2
-                b2 = b3
-                b3 = t
-                if b2 < b1:
-                    t = b1
-                    b1 = b2
-                    b2 = t
-                    if b1 < b0:
-                        t = b0
-                        b0 = b1
-                        b1 = t
-        if n > 5 and b5 < b4:
-            t = b4
-            b4 = b5
-            b5 = t
-        if n > 6 and b6 < b5:
-            t = b5
-            b5 = b6
-            b6 = t
-        if n > 7 and b7 < b6:
-            t = b6
-            b6 = b7
-            b7 = t
-        if n > 8 and b8 < b7:
-            t = b7
-            b7 = b8
-            b8 = t
-
-        mid = n // 2
-        median = b0
-        if mid == 1:
-            median = b1
-        if mid == 2:
-            median = b2
-        if mid == 3:
-            median = b3
-        if mid == 4:
-            median = b4
-        out_cell = wp.carbon.set(out_span, ix, iy, iz)
-        wp.carbon.write(out_part, out_span, out_cell, 0, median)
-
-    wp.launch(
-        median_filter,
-        dim=(nx, ny, nz),
-        inputs=[noisy_part, noisy_span, out_part, out_span, width, height],
-        device="cuda:0",
-    )
-    wp.synchronize()
-
-    @wp.kernel
-    def copy_field(
-        part: CarbonDensePartition,
-        span: CarbonDenseSpan,
-        img_width: int,
-        out: wp.array(dtype=wp.float32),
-    ):
-        ix, iy, iz = wp.tid()
-        cell = wp.carbon.set(span, ix, iy, iz)
-        out[iz * img_width + ix] = wp.carbon.read(part, span, cell, 0)
-
-    flat_count = width * height
-    clean_gpu = wp.zeros(flat_count, dtype=wp.float32, device="cuda:0")
-    noisy_gpu = wp.zeros(flat_count, dtype=wp.float32, device="cuda:0")
-    filt_gpu = wp.zeros(flat_count, dtype=wp.float32, device="cuda:0")
-
-    wp.launch(
-        copy_field,
-        dim=(nx, ny, nz),
-        inputs=[clean_part, clean_span, width, clean_gpu],
-        device="cuda:0",
-    )
-    wp.launch(
-        copy_field,
-        dim=(nx, ny, nz),
-        inputs=[noisy_part, noisy_span, width, noisy_gpu],
-        device="cuda:0",
-    )
-    wp.launch(
-        copy_field,
-        dim=(nx, ny, nz),
-        inputs=[out_part, out_span, width, filt_gpu],
-        device="cuda:0",
-    )
-    wp.synchronize()
-
-    clean_np = clean_gpu.numpy()
-    noisy_np = noisy_gpu.numpy()
-    filt_np = filt_gpu.numpy()
+    clean_np = as_image(clean_field)
+    noisy_np = as_image(noisy_field)
+    filt_np = as_image(out_field)
 
     mse_noisy = float(np.mean((noisy_np - clean_np) ** 2))
     mse_filtered = float(np.mean((filt_np - clean_np) ** 2))
 
-    print(f"salt_pepper_filter: loaded {opts.input_path} ({width} x {height})")
+    print(f"salt_pepper_filter: loaded {opts.input_path} ({width} x {height}) on {len(devices)} GPU(s)")
     print(
         f"salt_pepper_filter: seed=0x{opts.seed:08x} pepper={pepper_count} salt={salt_count}"
     )
@@ -507,19 +208,18 @@ def main(argv: list[str] | None = None) -> int:
             f"({mse_filtered:.4e} >= {mse_noisy:.4e})"
         )
 
-    if n_gpus == 1:
-        if opts.noisy_output_path:
-            save_pgm(opts.noisy_output_path, width, height, noisy_pixels)
-            print(f"salt_pepper_filter: wrote noisy image to {opts.noisy_output_path}")
-        if opts.output_path:
-            save_pgm(opts.output_path, width, height, filt_np.tolist())
-            print(f"salt_pepper_filter: wrote filtered image to {opts.output_path}")
+    if opts.noisy_output_path:
+        save_pgm(opts.noisy_output_path, width, height, noisy_pixels)
+        print(f"salt_pepper_filter: wrote noisy image to {opts.noisy_output_path}")
+    if opts.output_path:
+        save_pgm(opts.output_path, width, height, filt_np.tolist())
+        print(f"salt_pepper_filter: wrote filtered image to {opts.output_path}")
 
-    clean_field.delete()
-    noisy_field.delete()
-    out_field.delete()
-    dense.delete()
-    system.delete()
+    skeleton.delete()
+    for k in kernels:
+        k.delete()
+    for obj in (out_field, noisy_field, clean_field, dense, system):
+        obj.delete()
 
     return 0 if ok else 1
 

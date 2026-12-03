@@ -43,6 +43,12 @@ class BlockField:
             raise RuntimeError("carbonpy_block_field_get_partition failed")
         return part
 
+    def to_numpy(self):
+        """Gather every active cell from all devices into a ``(components, x, y, z)`` host array."""
+        from .._fieldops import block_to_numpy
+
+        return block_to_numpy(self)
+
     def delete(self) -> None:
         if self.handle.value:
             self.gate.lib.carbonpy_block_field_delete(ctypes.byref(self.handle))
@@ -64,6 +70,7 @@ class Block:
     ) -> None:
         self.system = system
         self.gate = system.gate
+        self.extent = (int(extent_x), int(extent_y), int(extent_z))
         self.handle = self.gate.handle_type()
         rc = self.gate.lib.carbonpy_block_new(
             ctypes.byref(self.handle),
@@ -90,18 +97,6 @@ class Block:
         if rc != 0:
             raise RuntimeError("carbonpy_block_get_span failed")
         return span
-
-    def kernel(
-        self,
-        driver,
-        field,
-        *,
-        name: str = "carbon_kernel",
-        access=None,
-    ):
-        from ..kernel import block_kernel
-
-        return block_kernel(driver, self, field, name=name, access=access)
 
     def delete(self) -> None:
         if self.handle.value:

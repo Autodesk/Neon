@@ -29,28 +29,42 @@ int_to_view(int v) -> carbon::DataView {
 using carbonpy::detail::dispatch_dtype;
 using carbonpy::detail::FieldBox;
 
+auto
+fill_block_span(const BlockGrid& block,
+                int device,
+                carbon::DataView view,
+                CarbonBlockSpan* out_span) -> int {
+  const auto& spans = block.spans();
+  if (device < 0 || static_cast<size_t>(device) >= spans.size()) {
+    return -1;
+  }
+  const auto& span = spans[static_cast<size_t>(device)];
+  out_span->bitmask_ptr = reinterpret_cast<uint64_t>(span.bitmask());
+  out_span->connectivity_ptr = reinterpret_cast<uint64_t>(span.connectivity());
+  out_span->origins_ptr = reinterpret_cast<uint64_t>(span.origins());
+  out_span->block_count = span.block_count();
+  out_span->n_internal = span.n_internal();
+  out_span->iter_block_count = span.iter_block_count(view);
+  out_span->iter_block_offset = span.view_block_idx(view, 0U);
+  out_span->mem_x = SBlock::MemX;
+  out_span->mem_y = SBlock::MemY;
+  out_span->mem_z = SBlock::MemZ;
+  return 0;
+}
+
 template <typename T>
 auto
 block_field_new(BlockGrid* block,
                 int components,
                 void** out_field) -> int {
   switch (components) {
-    case 1:
-      *out_field =
-          new BlockGrid::Field<T, 1>(block->newField<T, 1>(carbon::MemorySide::Device, "f"));
-      return 0;
-    case 2:
-      *out_field =
-          new BlockGrid::Field<T, 2>(block->newField<T, 2>(carbon::MemorySide::Device, "f"));
-      return 0;
-    case 3:
-      *out_field =
-          new BlockGrid::Field<T, 3>(block->newField<T, 3>(carbon::MemorySide::Device, "f"));
-      return 0;
-    case 4:
-      *out_field =
-          new BlockGrid::Field<T, 4>(block->newField<T, 4>(carbon::MemorySide::Device, "f"));
-      return 0;
+#define CARBON_CASE(C)                                                                      \
+  case C:                                                                                   \
+    *out_field =                                                                            \
+        new BlockGrid::Field<T, C>(block->newField<T, C>(carbon::MemorySide::Device, "f")); \
+    return 0;
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#undef CARBON_CASE
     default:
       return -1;
   }
@@ -61,18 +75,12 @@ auto
 block_field_delete(void* field,
                    int components) -> int {
   switch (components) {
-    case 1:
-      delete static_cast<BlockGrid::Field<T, 1>*>(field);
-      return 0;
-    case 2:
-      delete static_cast<BlockGrid::Field<T, 2>*>(field);
-      return 0;
-    case 3:
-      delete static_cast<BlockGrid::Field<T, 3>*>(field);
-      return 0;
-    case 4:
-      delete static_cast<BlockGrid::Field<T, 4>*>(field);
-      return 0;
+#define CARBON_CASE(C)                                  \
+  case C:                                               \
+    delete static_cast<BlockGrid::Field<T, C>*>(field); \
+    return 0;
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#undef CARBON_CASE
     default:
       return -1;
   }
@@ -100,18 +108,12 @@ block_get_partition(void* field,
                     int device,
                     CarbonBlockPartition* out_part) -> int {
   switch (components) {
-    case 1:
-      return block_set_partition(static_cast<BlockGrid::Field<T, 1>*>(field), device, components,
-                                 out_part);
-    case 2:
-      return block_set_partition(static_cast<BlockGrid::Field<T, 2>*>(field), device, components,
-                                 out_part);
-    case 3:
-      return block_set_partition(static_cast<BlockGrid::Field<T, 3>*>(field), device, components,
-                                 out_part);
-    case 4:
-      return block_set_partition(static_cast<BlockGrid::Field<T, 4>*>(field), device, components,
-                                 out_part);
+#define CARBON_CASE(C)                                                                          \
+  case C:                                                                                       \
+    return block_set_partition(static_cast<BlockGrid::Field<T, C>*>(field), device, components, \
+                               out_part);
+    CARBON_FOR_EACH_COMPONENT_COUNT(CARBON_CASE)
+#undef CARBON_CASE
     default:
       return -1;
   }
@@ -165,6 +167,7 @@ carbonpy_block_field_new(void** handle,
     auto* box = new FieldBox{};
     box->dtype = dtype;
     box->components = components;
+    box->block = block;
     const int rc = dispatch_dtype(dtype, [&]<typename T>() -> int {
       return block_field_new<T>(block, components, &box->field);
     });
@@ -204,23 +207,8 @@ carbonpy_block_get_span(void* block_handle,
     return -1;
   }
   try {
-    auto* block = static_cast<BlockGrid*>(block_handle);
-    const auto& spans = block->spans();
-    if (device < 0 || static_cast<size_t>(device) >= spans.size()) {
-      return -1;
-    }
-    const auto& span = spans[static_cast<size_t>(device)];
-    const auto view = int_to_view(data_view);
-    out_span->bitmask_ptr = reinterpret_cast<uint64_t>(span.bitmask());
-    out_span->connectivity_ptr = reinterpret_cast<uint64_t>(span.connectivity());
-    out_span->origins_ptr = reinterpret_cast<uint64_t>(span.origins());
-    out_span->block_count = span.block_count();
-    out_span->n_internal = span.n_internal();
-    out_span->iter_block_count = span.iter_block_count(view);
-    out_span->mem_x = carbon::detail::block::DefaultStaticBlock::MemX;
-    out_span->mem_y = carbon::detail::block::DefaultStaticBlock::MemY;
-    out_span->mem_z = carbon::detail::block::DefaultStaticBlock::MemZ;
-    return 0;
+    return fill_block_span(*static_cast<BlockGrid*>(block_handle), device, int_to_view(data_view),
+                           out_span);
   } catch (...) {
     return -1;
   }
@@ -239,9 +227,14 @@ carbonpy_block_field_get_partition(void* field_handle,
     if (box->field == nullptr) {
       return -1;
     }
-    return dispatch_dtype(box->dtype, [&]<typename T>() -> int {
+    const int rc = dispatch_dtype(box->dtype, [&]<typename T>() -> int {
       return block_get_partition<T>(box->field, box->components, device, out_part);
     });
+    if (rc != 0 || box->block == nullptr) {
+      return rc;
+    }
+    return fill_block_span(*static_cast<BlockGrid*>(box->block), device, carbon::DataView::Standard,
+                           &out_part->span);
   } catch (...) {
     return -1;
   }
