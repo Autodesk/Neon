@@ -24,9 +24,9 @@ namespace carbonpy::detail {
 inline auto
 check_dense_span_layout() -> void {
   CARBONPY_CHECK_SIZE(carbon_warp::CarbonDenseSpan, CarbonDenseSpan);
-  CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, iter_x);
-  CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, iter_y);
-  CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, iter_z);
+  CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, ext_x);
+  CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, ext_y);
+  CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, ext_z);
   CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, logic_x);
   CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, logic_y);
   CARBONPY_CHECK_FIELD(carbon_warp::CarbonDenseSpan, CarbonDenseSpan, logic_z);

@@ -228,6 +228,11 @@ class Loader:
             if field.get_grid() is not self.grid.parent:
                 raise ValueError("a SubGrid kernel can only load its own fields and fields of its parent grid")
             return GridKind.Dense
+        if field.get_grid() is not self.grid:
+            raise ValueError(
+                f"field belongs to a different {type(field.get_grid()).__name__}; "
+                f"this kernel runs over {type(self.grid).__name__}"
+            )
         return grid_kind_of(self.grid)
 
     def _access(self, field, mode: AccessMode, stencil: bool, parent: bool, child: bool) -> Handle:

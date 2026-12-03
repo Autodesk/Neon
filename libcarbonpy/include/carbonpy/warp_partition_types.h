@@ -22,9 +22,9 @@ namespace carbon_warp {
 // Defined here (ahead of the partitions) so the dense partitions can embed it; the
 // spanless read/write helpers in warp_dense.h address memory from part.span alone.
 struct CarbonDenseSpan {
-  int64_t iter_x;
-  int64_t iter_y;
-  int64_t iter_z;
+  int64_t ext_x;
+  int64_t ext_y;
+  int64_t ext_z;
   int64_t logic_x;
   int64_t logic_y;
   int64_t logic_z;

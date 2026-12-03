@@ -49,7 +49,7 @@ def _span_type(kind: GridKind) -> type:
 
 def _thread_count(span, kind: GridKind) -> int:
     if kind == GridKind.Dense:
-        return int(span.iter_x) * int(span.iter_y) * int(span.iter_z)
+        return int(span.ext_x) * int(span.ext_y) * int(span.ext_z)
     if kind == GridKind.Sub:
         return int(span.lane_count)
     return int(span.iter_block_count) * int(span.mem_x) * int(span.mem_y) * int(span.mem_z)

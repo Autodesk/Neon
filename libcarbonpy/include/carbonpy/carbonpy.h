@@ -28,9 +28,9 @@ carbonpy_device_count() -> int;
 
 /** POD blittable Dense span snapshot for Warp native types. */
 struct CarbonDenseSpan {
-  int64_t iter_x;
-  int64_t iter_y;
-  int64_t iter_z;
+  int64_t ext_x;
+  int64_t ext_y;
+  int64_t ext_z;
   int64_t logic_x;
   int64_t logic_y;
   int64_t logic_z;
@@ -201,11 +201,11 @@ carbonpy_block_field_get_partition(void* field_handle,
 CARBONPY_API auto
 carbonpy_sizeof_dense_span() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_x() -> int;
+carbonpy_offsetof_dense_span_ext_x() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_y() -> int;
+carbonpy_offsetof_dense_span_ext_y() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_z() -> int;
+carbonpy_offsetof_dense_span_ext_z() -> int;
 CARBONPY_API auto
 carbonpy_offsetof_dense_span_logic_x() -> int;
 CARBONPY_API auto

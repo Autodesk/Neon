@@ -50,9 +50,9 @@ fill_dense_span(carbon::Dense* dense,
   }
   const auto& span = spans[static_cast<size_t>(device)];
   const auto ext = span.iter_extent(int_to_view(data_view));
-  out_span->iter_x = ext.x;
-  out_span->iter_y = ext.y;
-  out_span->iter_z = ext.z;
+  out_span->ext_x = ext.x;
+  out_span->ext_y = ext.y;
+  out_span->ext_z = ext.z;
   const auto logic = span.logic_extent();
   out_span->logic_x = logic.x;
   out_span->logic_y = logic.y;

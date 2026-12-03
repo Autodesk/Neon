@@ -601,7 +601,14 @@ if(CARBON_ENABLE_PYTHON)
   # PYTHONPATH is replaced, not prepended, deliberately: these tests must run against the
   # fork whose external-type support they exercise. Path separator is POSIX-only, matching
   # the rest of this layer (the tests hardcode `linux_${machine}` library paths).
-  set(CARBON_WARP_PYTHONPATH "${CMAKE_SOURCE_DIR}/warp:${CMAKE_SOURCE_DIR}/py")
+  # When carbon is a submodule the fork is a sibling checkout (`../warp`).
+  if(EXISTS "${CMAKE_SOURCE_DIR}/../warp/warp/__init__.py")
+    set(_carbon_warp_default "${CMAKE_SOURCE_DIR}/../warp")
+  else()
+    set(_carbon_warp_default "${CMAKE_SOURCE_DIR}/warp")
+  endif()
+  set(CARBON_WARP_SOURCE_DIR "${_carbon_warp_default}" CACHE PATH "Warp checkout used by the Python tests")
+  set(CARBON_WARP_PYTHONPATH "${CARBON_WARP_SOURCE_DIR}:${CMAKE_SOURCE_DIR}/py")
 
   # One registration helper for the Python layer. Labels: `warp` selects the group
   # (`ctest -L warp`); `gpu` / `cpu` follow the semantics above. CPU tests need no device.

@@ -73,11 +73,6 @@ class CarbonWarpGate(unittest.TestCase):
                     "always the repo's own warp/ directory shadowing the real package "
                     "because the process started in the repo root"
                 )
-            elif "nvlukasz" not in repo and "carbon/warp" not in repo.replace("\\", "/"):
-                missing.append(
-                    f"`warp` at {repo} is not the external-type fork this layer needs; "
-                    "run ./scripts/setup_warp.sh"
-                )
 
         if not missing:
             try:

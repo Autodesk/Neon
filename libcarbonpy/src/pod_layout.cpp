@@ -20,16 +20,16 @@ carbonpy_sizeof_dense_span() -> int {
 }
 
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_x() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_x));
+carbonpy_offsetof_dense_span_ext_x() -> int {
+  return static_cast<int>(offsetof(CarbonDenseSpan, ext_x));
 }
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_y() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_y));
+carbonpy_offsetof_dense_span_ext_y() -> int {
+  return static_cast<int>(offsetof(CarbonDenseSpan, ext_y));
 }
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_iter_z() -> int {
-  return static_cast<int>(offsetof(CarbonDenseSpan, iter_z));
+carbonpy_offsetof_dense_span_ext_z() -> int {
+  return static_cast<int>(offsetof(CarbonDenseSpan, ext_z));
 }
 CARBONPY_API auto
 carbonpy_offsetof_dense_span_logic_x() -> int {

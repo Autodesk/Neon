@@ -69,6 +69,25 @@ class CarbonFields(CarbonCase):
         with self.assertRaises(ValueError):
             a.copy_from_run(other)
 
+    def test_fields_of_another_grid_are_rejected(self) -> None:
+        carbon, wp = self.carbon, self.wp
+        dense_a = self.keep(carbon.Dense(self.system, NX, NY, NZ))
+        dense_b = self.keep(carbon.Dense(self.system, NX, NY, NZ))
+        a = self.keep(dense_a.new_field(1, dtype=wp.float32))
+        b = self.keep(dense_b.new_field(1, dtype=wp.float32))
+
+        @carbon.kernel
+        def copy(loader, dst, src):
+            dh = loader.write(dst)
+            sh = loader.read(src)
+
+            @loader.compute
+            def body(idx: Any):
+                dh.write(idx, 0, sh.read(idx, 0))
+
+        with self.assertRaisesRegex(ValueError, "different Dense"):
+            copy(a, b)
+
     def test_block_fill_and_readback(self) -> None:
         carbon, wp, np = self.carbon, self.wp, self.np
         block = self.keep(carbon.Block(self.system, BX, BY, BZ))

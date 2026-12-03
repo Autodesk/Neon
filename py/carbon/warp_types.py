@@ -3,9 +3,9 @@ import ctypes
 
 class CarbonDenseSpan(ctypes.Structure):
     _fields_ = [
-        ("iter_x", ctypes.c_int64),
-        ("iter_y", ctypes.c_int64),
-        ("iter_z", ctypes.c_int64),
+        ("ext_x", ctypes.c_int64),
+        ("ext_y", ctypes.c_int64),
+        ("ext_z", ctypes.c_int64),
         ("logic_x", ctypes.c_int64),
         ("logic_y", ctypes.c_int64),
         ("logic_z", ctypes.c_int64),

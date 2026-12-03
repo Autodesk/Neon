@@ -46,13 +46,11 @@ class CarbonKernelDense(CarbonCase):
                     np.testing.assert_array_equal(got[c], base + np_dtype(c))
 
     def test_neighbour_offset_forms(self) -> None:
-        # Dense's packed-offset read_ngh currently stubs is_valid=true; boundary
-        # behaviour is observed through the alternative value. Real validity out-params
-        # are covered on Block (test_kernel_block.test_offset_read_ngh_validity).
         carbon, wp, np = self.carbon, self.wp, self.np
         dense = self.keep(carbon.Dense(self.system, NX, NY, NZ, halo_radius=1))
         field = self.keep(dense.new_field(1, dtype=wp.float32))
         nbr = self.keep(dense.new_field(1, dtype=wp.float32))
+        valid = self.keep(dense.new_field(1, dtype=wp.int32))
 
         @carbon.kernel
         def seed(loader, f):
@@ -64,9 +62,10 @@ class CarbonKernelDense(CarbonCase):
                 fh.write(idx, 0, wp.float32(carbon.ops.get_x(g)))
 
         @carbon.kernel
-        def plus_x(loader, f, out):
+        def plus_x(loader, f, out, ok_out):
             fh = loader.read_stencil(f)
             oh = loader.write(out)
+            vh = loader.write(ok_out)
 
             @loader.compute
             def body(idx: Any):
@@ -76,10 +75,11 @@ class CarbonKernelDense(CarbonCase):
                 ok = bool(False)
                 b = fh.read_ngh(idx, ngh, 0, wp.float32(-1.0), ok)
                 oh.write(idx, 0, wp.where(a == b, a, wp.float32(-99.0)))
+                vh.write(idx, 0, wp.where(ok, 1, 0))
 
         with seed(field) as k:
             k.run()
-        k = self.keep(plus_x(field, nbr))
+        k = self.keep(plus_x(field, nbr, valid))
         skeleton = carbon.Skeleton(self.system)
         skeleton.sequence("plus_x", [k], occ=carbon.OCC.standard())
         skeleton.run()
@@ -88,6 +88,39 @@ class CarbonKernelDense(CarbonCase):
         x = np.broadcast_to(np.arange(NX, dtype=np.float32)[:, None, None], (NX, NY, NZ))
         np.testing.assert_array_equal(got[:-1], x[:-1] + 1.0)
         np.testing.assert_array_equal(got[-1], np.full((NY, NZ), -1.0, dtype=np.float32))
+        ok = valid.to_numpy()[0]
+        np.testing.assert_array_equal(ok[:-1], np.ones((NX - 1, NY, NZ), dtype=np.int32))
+        np.testing.assert_array_equal(ok[-1], np.zeros((NY, NZ), dtype=np.int32))
+
+    def test_neighbour_validity_on_z_ends(self) -> None:
+        carbon, wp, np = self.carbon, self.wp, self.np
+        dense = self.keep(carbon.Dense(self.system, NX, NY, NZ, halo_radius=1))
+        field = self.keep(dense.new_field(1, dtype=wp.float32))
+        valid = self.keep(dense.new_field(1, dtype=wp.int32))
+        field.fill_run(1.0)
+
+        @carbon.kernel
+        def z_validity(loader, f, ok_out):
+            fh = loader.read_stencil(f)
+            vh = loader.write(ok_out)
+
+            @loader.compute
+            def body(idx: Any):
+                up = bool(False)
+                down = bool(False)
+                fh.read_ngh(idx, carbon.ops.ngh_idx(wp.int8(0), wp.int8(0), wp.int8(1)), 0, wp.float32(0.0), up)
+                fh.read_ngh(idx, carbon.ops.ngh_idx(wp.int8(0), wp.int8(0), wp.int8(-1)), 0, wp.float32(0.0), down)
+                vh.write(idx, 0, wp.where(up, 1, 0) + wp.where(down, 2, 0))
+
+        k = self.keep(z_validity(field, valid))
+        skeleton = carbon.Skeleton(self.system)
+        skeleton.sequence("z_validity", [k], occ=carbon.OCC.standard())
+        skeleton.run()
+        skeleton.delete()
+        ok = valid.to_numpy()[0]
+        np.testing.assert_array_equal(ok[:, :, 1:-1], np.full((NX, NY, NZ - 2), 3, dtype=np.int32))
+        np.testing.assert_array_equal(ok[:, :, 0], np.full((NX, NY), 1, dtype=np.int32))
+        np.testing.assert_array_equal(ok[:, :, -1], np.full((NX, NY), 2, dtype=np.int32))
 
 
 if __name__ == "__main__":

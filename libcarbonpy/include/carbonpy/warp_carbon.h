@@ -430,16 +430,16 @@ ngh_idx(int8_t dx,
 }
 
 // read_ngh taking a packed offset + trailing is_valid (Neon's wp.neon_read_ngh shape).
-// is_valid is currently ignored (single-res callers pass an unused flag); the multires
-// pass will wire it to the neighbour's validity.
 #define CARBON_WARP_DENSE_READ_NGH_OFFSET(TypeName, ValueType)                          \
   CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,              \
                                const CarbonDenseIdx& idx, const CarbonIndex3& ngh,      \
                                int component_id, ValueType alternative, bool& is_valid) \
       -> ValueType {                                                                    \
-    is_valid = true;                                                                    \
-    return read_ngh(part, idx, static_cast<int>(ngh.x), static_cast<int>(ngh.y),        \
-                    static_cast<int>(ngh.z), component_id, alternative);                \
+    const auto nv = carbon_dense_neighbour_##TypeName(                                  \
+        part, part.span, idx, static_cast<int>(ngh.x), static_cast<int>(ngh.y),         \
+        static_cast<int>(ngh.z), component_id);                                         \
+    is_valid = carbon_neighbour_valid_##TypeName(nv);                                   \
+    return carbon_neighbour_value_or_##TypeName(nv, alternative);                       \
   }
 
 CARBON_WARP_DENSE_READ_NGH_OFFSET(F32,
@@ -681,9 +681,9 @@ thread_coords(const CarbonDenseSpan& span,
               int32_t& iz) -> bool {
   const uint64_t i = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
                      static_cast<uint64_t>(threadIdx.x);
-  const uint64_t nx = static_cast<uint64_t>(span.iter_x);
-  const uint64_t ny = static_cast<uint64_t>(span.iter_y);
-  const uint64_t nz = static_cast<uint64_t>(span.iter_z);
+  const uint64_t nx = static_cast<uint64_t>(span.ext_x);
+  const uint64_t ny = static_cast<uint64_t>(span.ext_y);
+  const uint64_t nz = static_cast<uint64_t>(span.ext_z);
   const uint64_t size = nx * ny * nz;
   if (i >= size) {
     ix = iy = iz = 0;
@@ -726,9 +726,9 @@ set_from_thread(const CarbonDenseSpan& span,
                 bool& active) -> CarbonDenseIdx {
   const uint64_t i = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
                      static_cast<uint64_t>(threadIdx.x);
-  const uint64_t nx = static_cast<uint64_t>(span.iter_x);
-  const uint64_t ny = static_cast<uint64_t>(span.iter_y);
-  const uint64_t nz = static_cast<uint64_t>(span.iter_z);
+  const uint64_t nx = static_cast<uint64_t>(span.ext_x);
+  const uint64_t ny = static_cast<uint64_t>(span.ext_y);
+  const uint64_t nz = static_cast<uint64_t>(span.ext_z);
   active = i < nx * ny * nz;
   if (!active) {
     return CarbonDenseIdx{};

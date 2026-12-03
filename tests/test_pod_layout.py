@@ -22,9 +22,9 @@ def _load_lib():
     lib = ctypes.CDLL(lib_path)
     for name in (
         "carbonpy_sizeof_dense_span",
-        "carbonpy_offsetof_dense_span_iter_x",
-        "carbonpy_offsetof_dense_span_iter_y",
-        "carbonpy_offsetof_dense_span_iter_z",
+        "carbonpy_offsetof_dense_span_ext_x",
+        "carbonpy_offsetof_dense_span_ext_y",
+        "carbonpy_offsetof_dense_span_ext_z",
         "carbonpy_offsetof_dense_span_logic_x",
         "carbonpy_offsetof_dense_span_logic_y",
         "carbonpy_offsetof_dense_span_logic_z",
@@ -87,9 +87,9 @@ class TestPodLayout(unittest.TestCase):
         span = self.CarbonDenseSpan
         self.assertEqual(ctypes.sizeof(span), self.lib.carbonpy_sizeof_dense_span())
         pairs = (
-            ("iter_x", self.lib.carbonpy_offsetof_dense_span_iter_x),
-            ("iter_y", self.lib.carbonpy_offsetof_dense_span_iter_y),
-            ("iter_z", self.lib.carbonpy_offsetof_dense_span_iter_z),
+            ("ext_x", self.lib.carbonpy_offsetof_dense_span_ext_x),
+            ("ext_y", self.lib.carbonpy_offsetof_dense_span_ext_y),
+            ("ext_z", self.lib.carbonpy_offsetof_dense_span_ext_z),
             ("logic_x", self.lib.carbonpy_offsetof_dense_span_logic_x),
             ("logic_y", self.lib.carbonpy_offsetof_dense_span_logic_y),
             ("logic_z", self.lib.carbonpy_offsetof_dense_span_logic_z),
