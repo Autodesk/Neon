@@ -597,7 +597,12 @@ gpu_graph_add_dependencies(gpu_graph_t graph,
 #if CARBON_GRAPH_USE_HIP_ENTRY_POINTS
   return hipGraphAddDependencies(graph, from, to, num_deps);
 #else
+  // CUDA 13+ adds an optional edgeData parameter; pass nullptr for untyped edges.
+#if CUDART_VERSION >= 13000
+  return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, nullptr, num_deps));
+#else
   return CARBON_GRAPH_STATUS(cudaGraphAddDependencies(graph, from, to, num_deps));
+#endif
 #endif
 }
 
