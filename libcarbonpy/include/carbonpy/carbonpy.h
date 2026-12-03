@@ -111,6 +111,13 @@ carbonpy_dense_get_span(void* dense_handle,
                         int data_view,
                         CarbonDenseSpan* out_span) -> int;
 
+/** Native carbon::Dense compute block for (@p device, @p data_view), written to @p out_block[3]. */
+CARBONPY_API auto
+carbonpy_dense_get_launch_block(void* dense_handle,
+                                int device,
+                                int data_view,
+                                uint32_t* out_block) -> int;
+
 /** Dispatches on the field's stored dtype; the partition POD is type-erased. */
 CARBONPY_API auto
 carbonpy_dense_field_get_partition(void* field_handle,

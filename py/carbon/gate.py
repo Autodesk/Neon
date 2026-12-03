@@ -120,6 +120,13 @@ class Gate:
             ctypes.POINTER(CarbonDenseSpan),
         ]
         self.lib.carbonpy_dense_get_span.restype = ctypes.c_int
+        self.lib.carbonpy_dense_get_launch_block.argtypes = [
+            self.handle_type,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        self.lib.carbonpy_dense_get_launch_block.restype = ctypes.c_int
         self.lib.carbonpy_dense_field_get_partition.argtypes = [
             self.handle_type,
             ctypes.c_int,

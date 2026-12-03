@@ -122,6 +122,53 @@ class CarbonKernelDense(CarbonCase):
         np.testing.assert_array_equal(ok[:, :, 0], np.full((NX, NY), 1, dtype=np.int32))
         np.testing.assert_array_equal(ok[:, :, -1], np.full((NX, NY), 2, dtype=np.int32))
 
+    def test_odd_extent_3d_launch(self) -> None:
+        # Extents that are not multiples of any block edge: every cell is visited exactly once
+        # per view split, and padding threads of the 3D launch stay inactive.
+        carbon, wp, np = self.carbon, self.wp, self.np
+        nx, ny, nz = 70, 9, 13
+        dense = self.keep(carbon.Dense(self.system, nx, ny, nz, halo_radius=1))
+        field = self.keep(dense.new_field(1, dtype=wp.int32))
+        stamp_out = self.keep(dense.new_field(1, dtype=wp.int32))
+
+        @carbon.kernel
+        def bump(loader, f):
+            fh = loader.read_write(f)
+
+            @loader.compute
+            def body(idx: Any):
+                fh.write(idx, 0, fh.read(idx, 0) + 1)
+
+        @carbon.kernel
+        def stamp(loader, f):
+            fh = loader.write(f)
+
+            @loader.compute
+            def body(idx: Any):
+                g = fh.global_idx(idx)
+                fh.write(idx, 0, carbon.ops.get_x(g) + 10 * carbon.ops.get_y(g) + 100 * carbon.ops.get_z(g))
+
+        ones = np.ones((nx, ny, nz), dtype=np.int32)
+        k = self.keep(bump(field))
+        # GPUs split z into slabs; x and y are covered whole on every GPU.
+        shapes = [k.launch_shape(gpu, 0) for gpu in range(self.n_gpus)]
+        for grid, block in shapes:
+            self.assertGreater(grid[1], 1)
+            self.assertGreaterEqual(grid[0] * block[0], nx)
+            self.assertGreaterEqual(grid[1] * block[1], ny)
+        self.assertGreaterEqual(sum(grid[2] * block[2] for grid, block in shapes), nz)
+        for views in ((0,), (1, 2)):
+            with self.subTest(views=views):
+                field.fill_run(0)
+                for view in views:
+                    k.run(data_view=view)
+                np.testing.assert_array_equal(field.to_numpy()[0], ones)
+
+        with stamp(stamp_out) as ks:
+            ks.run()
+        x, y, z = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+        np.testing.assert_array_equal(stamp_out.to_numpy()[0], (x + 10 * y + 100 * z).astype(np.int32))
+
 
 if __name__ == "__main__":
     unittest.main()

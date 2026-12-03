@@ -11,6 +11,7 @@
 #include <carbon/dense.h>
 #include <carbon/detail/block/static_block.h>
 #include <carbon/kernel.h>
+#include <carbon/launch_shape.h>
 #include <carbon/mgrid.h>
 #include <carbon/system.h>
 
@@ -159,25 +160,75 @@ public:
     }
   }
 
-  /** 1-D launch of @p threads threads (Warp's external entry-point ABI). */
   auto
   launch(size_t gpu,
          CUfunction function,
-         uint64_t threads,
-         unsigned block_dim,
+         carbon::LaunchShape grid,
+         carbon::LaunchShape block,
          void** kernel_params,
          cudaStream_t stream) const -> int {
-    const uint64_t blocks = (threads + block_dim - 1U) / block_dim;
-    if (blocks > 2147483647U) {
-      return -1;
+    if (!grid.is_nonzero() || !block.is_nonzero()) {
+      return 0;
     }
     const int rc = set_device(gpu);
     if (rc != 0) {
       return rc;
     }
-    return check_cu(cuLaunchKernel(function, static_cast<unsigned>(blocks), 1, 1, block_dim, 1, 1,
-                                   0, static_cast<CUstream>(stream), kernel_params, nullptr),
+    return check_cu(cuLaunchKernel(function, grid.x, grid.y, grid.z, block.x, block.y, block.z, 0,
+                                   static_cast<CUstream>(stream), kernel_params, nullptr),
                     "cuLaunchKernel");
+  }
+
+  /**
+   * Shrink @p block (halving y, then z, then x down to a warp) to the candidate that keeps the most
+   * warps resident per SM for @p function; ties keep the larger block. Register-heavy
+   * generated kernels otherwise lose occupancy, or cannot launch at all, at 512 threads.
+   */
+  auto
+  fit_block(size_t gpu,
+            CUfunction function,
+            carbon::LaunchShape block,
+            carbon::LaunchShape* out) const -> int {
+    int rc = set_device(gpu);
+    if (rc != 0) {
+      return rc;
+    }
+    int max_threads = 0;
+    rc = check_cu(
+        cuFuncGetAttribute(&max_threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, function),
+        "cuFuncGetAttribute");
+    if (rc != 0) {
+      return rc;
+    }
+    int best_warps = -1;
+    carbon::LaunchShape candidate = block;
+    while (true) {
+      const auto threads = static_cast<int>(candidate.volume());
+      if (threads <= max_threads) {
+        int blocks_per_sm = 0;
+        rc = check_cu(
+            cuOccupancyMaxActiveBlocksPerMultiprocessor(&blocks_per_sm, function, threads, 0),
+            "cuOccupancyMaxActiveBlocksPerMultiprocessor");
+        if (rc != 0) {
+          return rc;
+        }
+        const int warps = blocks_per_sm * ((threads + 31) / 32);
+        if (warps > best_warps) {
+          best_warps = warps;
+          *out = candidate;
+        }
+      }
+      if (candidate.y > 1U) {
+        candidate.y /= 2U;
+      } else if (candidate.z > 1U) {
+        candidate.z /= 2U;
+      } else if (candidate.x > 32U) {
+        candidate.x /= 2U;
+      } else {
+        break;
+      }
+    }
+    return best_warps > 0 ? 0 : -1;
   }
 
 private:
@@ -400,7 +451,8 @@ struct WarpKernel {
   // Indexed by (gpu * kDataViews + view) * arg_count + slot.
   std::vector<std::vector<unsigned char>> args;
   // Indexed by gpu * kDataViews + view.
-  std::vector<uint64_t> launch_sizes;
+  std::vector<carbon::LaunchShape> grids;
+  std::vector<carbon::LaunchShape> blocks;
   std::vector<CUfunction> functions;
   KernelModules modules;
   std::vector<carbon::AccessToken> tokens;
@@ -413,7 +465,8 @@ struct WarpKernel {
         arg_count(n_args) {
     const size_t n_gpus = driver->gpu_count();
     args.resize(n_gpus * kDataViews * static_cast<size_t>(arg_count));
-    launch_sizes.assign(n_gpus * kDataViews, 0U);
+    grids.assign(n_gpus * kDataViews, carbon::LaunchShape{});
+    blocks.assign(n_gpus * kDataViews, carbon::LaunchShape{});
     functions.assign(n_gpus, nullptr);
   }
 
@@ -441,16 +494,15 @@ launch_warp_kernel_gpu(WarpKernel* kernel,
     return -1;
   }
   const size_t vi = kernel->view_index(gpu, view);
-  const uint64_t threads = kernel->launch_sizes[vi];
   CUfunction function = kernel->functions[gpu];
-  if (threads == 0U || function == nullptr) {
+  if (function == nullptr) {
     return 0;
   }
   std::vector<void*> params(static_cast<size_t>(kernel->arg_count));
   for (size_t slot = 0; slot < params.size(); ++slot) {
     params[slot] = kernel->args[vi * static_cast<size_t>(kernel->arg_count) + slot].data();
   }
-  return kernel->driver->launch(gpu, function, threads, WarpKernel::kBlockDim,
+  return kernel->driver->launch(gpu, function, kernel->grids[vi], kernel->blocks[vi],
                                 params.empty() ? nullptr : params.data(), stream);
 }
 
@@ -523,8 +575,82 @@ carbonpy_kernel_set_launch_size(void* kernel_handle,
       data_view >= WarpKernel::kDataViews) {
     return -1;
   }
-  kernel->launch_sizes[kernel->view_index(static_cast<size_t>(gpu), int_to_view(data_view))] =
-      threads;
+  const uint64_t grid_x = (threads + WarpKernel::kBlockDim - 1U) / WarpKernel::kBlockDim;
+  if (grid_x > 2147483647U) {
+    return -1;
+  }
+  const size_t vi = kernel->view_index(static_cast<size_t>(gpu), int_to_view(data_view));
+  kernel->grids[vi] = carbon::LaunchShape{static_cast<uint32_t>(grid_x), 1U, 1U};
+  kernel->blocks[vi] = carbon::LaunchShape{WarpKernel::kBlockDim, 1U, 1U};
+  return 0;
+}
+
+extern "C" auto
+carbonpy_kernel_set_launch_shape(void* kernel_handle,
+                                 int gpu,
+                                 int data_view,
+                                 int64_t extent_x,
+                                 int64_t extent_y,
+                                 int64_t extent_z,
+                                 uint32_t block_x,
+                                 uint32_t block_y,
+                                 uint32_t block_z) -> int {
+  if (kernel_handle == nullptr || extent_x < 0 || extent_y < 0 || extent_z < 0) {
+    return -1;
+  }
+  try {
+    auto* kernel = static_cast<WarpKernel*>(kernel_handle);
+    if (gpu < 0 || static_cast<size_t>(gpu) >= kernel->functions.size() || data_view < 0 ||
+        data_view >= WarpKernel::kDataViews) {
+      return -1;
+    }
+    CUfunction function = kernel->functions[static_cast<size_t>(gpu)];
+    if (function == nullptr) {
+      return -1;
+    }
+    carbon::LaunchShape block{};
+    const int rc = kernel->driver->fit_block(
+        static_cast<size_t>(gpu), function, carbon::LaunchShape{block_x, block_y, block_z}, &block);
+    if (rc != 0) {
+      return rc;
+    }
+    auto ceil_div = [](int64_t n, uint32_t d) -> int64_t {
+      return n <= 0 ? 0 : (n + static_cast<int64_t>(d) - 1) / static_cast<int64_t>(d);
+    };
+    const int64_t gx = ceil_div(extent_x, block.x);
+    const int64_t gy = ceil_div(extent_y, block.y);
+    const int64_t gz = ceil_div(extent_z, block.z);
+    if (gx > 2147483647 || gy > 65535 || gz > 65535) {
+      return -1;
+    }
+    const size_t vi = kernel->view_index(static_cast<size_t>(gpu), int_to_view(data_view));
+    kernel->grids[vi] = carbon::LaunchShape{static_cast<uint32_t>(gx), static_cast<uint32_t>(gy),
+                                            static_cast<uint32_t>(gz)};
+    kernel->blocks[vi] = block;
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+extern "C" auto
+carbonpy_kernel_get_launch_shape(void* kernel_handle,
+                                 int gpu,
+                                 int data_view,
+                                 uint32_t* out_shape) -> int {
+  if (kernel_handle == nullptr || out_shape == nullptr) {
+    return -1;
+  }
+  auto* kernel = static_cast<WarpKernel*>(kernel_handle);
+  if (gpu < 0 || static_cast<size_t>(gpu) >= kernel->functions.size() || data_view < 0 ||
+      data_view >= WarpKernel::kDataViews) {
+    return -1;
+  }
+  const size_t vi = kernel->view_index(static_cast<size_t>(gpu), int_to_view(data_view));
+  const carbon::LaunchShape grid = kernel->grids[vi];
+  const carbon::LaunchShape block = kernel->blocks[vi];
+  const uint32_t shape[6] = {grid.x, grid.y, grid.z, block.x, block.y, block.z};
+  std::copy(shape, shape + 6, out_shape);
   return 0;
 }
 

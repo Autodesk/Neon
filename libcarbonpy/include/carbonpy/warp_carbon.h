@@ -312,30 +312,9 @@ CARBON_WARP_MGRID_LBM(I64,
 
 #undef CARBON_WARP_MGRID_LBM
 
-// External-ABI thread indexing: reproduce Warp's launch_coord (last dim fastest)
-// from a flat 1-D CUDA launch. Padding threads beyond the span size are inactive.
+// Block kernels use a flat 1-D CUDA launch: reproduce Warp's launch_coord (last dim
+// fastest). Padding threads beyond the span size are inactive.
 #if defined(__CUDA_ARCH__)
-CARBON_WARP_HD auto
-thread_coords(const CarbonDenseSpan& span,
-              int32_t& ix,
-              int32_t& iy,
-              int32_t& iz) -> bool {
-  const uint64_t i = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
-                     static_cast<uint64_t>(threadIdx.x);
-  const uint64_t nx = static_cast<uint64_t>(span.ext_x);
-  const uint64_t ny = static_cast<uint64_t>(span.ext_y);
-  const uint64_t nz = static_cast<uint64_t>(span.ext_z);
-  const uint64_t size = nx * ny * nz;
-  if (i >= size) {
-    ix = iy = iz = 0;
-    return false;
-  }
-  iz = static_cast<int32_t>(i % nz);
-  iy = static_cast<int32_t>((i / nz) % ny);
-  ix = static_cast<int32_t>(i / (ny * nz));
-  return true;
-}
-
 CARBON_WARP_HD auto
 thread_coords(const CarbonBlockSpan& span,
               int32_t& it,
@@ -360,22 +339,22 @@ thread_coords(const CarbonBlockSpan& span,
   return true;
 }
 
-// Capture kernels never expose their thread coordinates, so walk x fastest to match
-// the x-fastest field layout; z-fastest (thread_coords) leaves warps uncoalesced.
+// Dense kernels are launched on a 3D grid covering span.ext_* (libcarbonpy's
+// carbonpy_kernel_set_launch_shape), the same mapping as carbon::detail::dense::dense_grid_kernel.
 CARBON_WARP_HD auto
 set_from_thread(const CarbonDenseSpan& span,
                 bool& active) -> CarbonDenseIdx {
-  const uint64_t i = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
-                     static_cast<uint64_t>(threadIdx.x);
-  const uint64_t nx = static_cast<uint64_t>(span.ext_x);
-  const uint64_t ny = static_cast<uint64_t>(span.ext_y);
-  const uint64_t nz = static_cast<uint64_t>(span.ext_z);
-  active = i < nx * ny * nz;
+  const int64_t ix = static_cast<int64_t>(blockIdx.x) * static_cast<int64_t>(blockDim.x) +
+                     static_cast<int64_t>(threadIdx.x);
+  const int64_t iy = static_cast<int64_t>(blockIdx.y) * static_cast<int64_t>(blockDim.y) +
+                     static_cast<int64_t>(threadIdx.y);
+  const int64_t iz = static_cast<int64_t>(blockIdx.z) * static_cast<int64_t>(blockDim.z) +
+                     static_cast<int64_t>(threadIdx.z);
+  active = ix < span.ext_x && iy < span.ext_y && iz < span.ext_z;
   if (!active) {
     return CarbonDenseIdx{};
   }
-  return carbon_dense_set(span, static_cast<int64_t>(i % nx), static_cast<int64_t>((i / nx) % ny),
-                          static_cast<int64_t>(i / (nx * ny)));
+  return carbon_dense_set(span, ix, iy, iz);
 }
 
 CARBON_WARP_HD auto

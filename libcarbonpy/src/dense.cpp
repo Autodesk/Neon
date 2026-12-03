@@ -269,6 +269,30 @@ carbonpy_dense_get_span(void* dense_handle,
   }
 }
 
+extern "C" auto
+carbonpy_dense_get_launch_block(void* dense_handle,
+                                int device,
+                                int data_view,
+                                uint32_t* out_block) -> int {
+  if (dense_handle == nullptr || out_block == nullptr) {
+    return -1;
+  }
+  try {
+    auto* dense = static_cast<carbon::Dense*>(dense_handle);
+    const auto& blocks = dense->gpu_block(int_to_view(data_view));
+    if (device < 0 || static_cast<size_t>(device) >= blocks.size()) {
+      return -1;
+    }
+    const carbon::LaunchShape block = blocks[static_cast<size_t>(device)];
+    out_block[0] = block.x;
+    out_block[1] = block.y;
+    out_block[2] = block.z;
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
 namespace {
 
 auto
