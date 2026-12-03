@@ -1,16 +1,7 @@
 #pragma once
 
-#include <stdint.h>
-#include <string.h>
-
-#include "carbonpy/warp_dense.h"
 #include "carbonpy/warp_partition_types.h"
-
-#if defined(__CUDACC__)
-#define CARBON_WARP_HD __device__ __host__ __forceinline__
-#else
-#define CARBON_WARP_HD inline
-#endif
+#include "carbonpy/warp_values.h"
 
 namespace carbon_warp {
 
@@ -18,8 +9,6 @@ static constexpr int kBlockMemX = 8;
 static constexpr int kBlockMemY = 8;
 static constexpr int kBlockMemZ = 8;
 static constexpr int kBlockVoxelCount = kBlockMemX * kBlockMemY * kBlockMemZ;
-
-// CarbonBlockSpan is defined in warp_partition_types.h so block partitions can embed it.
 
 CARBON_WARP_HD auto
 carbon_block_voxel_pitch(int x,
@@ -260,17 +249,7 @@ struct CarbonBlockIdx {
   int32_t x;
   int32_t y;
   int32_t z;
-
-  CARBON_WARP_HD
-  CarbonBlockIdx() = default;
-
-  CARBON_WARP_HD
-  CarbonBlockIdx(const char* bytes,
-                 size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
+  CARBON_WARP_POD_CTOR(CarbonBlockIdx)
 };
 
 CARBON_WARP_HD auto
@@ -291,6 +270,16 @@ CARBON_WARP_HD auto
 carbon_block_idx_is_valid(const CarbonBlockSpan& span,
                           const CarbonBlockIdx& idx) -> bool {
   return carbon_block_is_active(span, idx.block_idx, idx.x, idx.y, idx.z);
+}
+
+CARBON_WARP_HD auto
+carbon_block_global_idx(const CarbonBlockSpan& span,
+                        const CarbonBlockIdx& idx) -> CarbonIndex3 {
+  CarbonIndex3 out{};
+  out.x = carbon_block_global_x(span, idx.block_idx, idx.x, idx.y, idx.z);
+  out.y = carbon_block_global_y(span, idx.block_idx, idx.x, idx.y, idx.z);
+  out.z = carbon_block_global_z(span, idx.block_idx, idx.x, idx.y, idx.z);
+  return out;
 }
 
 CARBON_WARP_HD auto
@@ -513,7 +502,3 @@ CARBON_DEFINE_BLOCK_NEIGHBOUR(U8,
 #undef CARBON_DEFINE_BLOCK_NEIGHBOUR
 
 }  // namespace carbon_warp
-
-#if !defined(__CUDA_ARCH__)
-#include "carbonpy/pod_layout_checks.h"
-#endif

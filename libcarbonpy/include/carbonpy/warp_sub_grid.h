@@ -4,46 +4,12 @@
 
 namespace carbon_warp {
 
-#define CARBON_SUB_POD_BINARY_CTOR(TypeName)             \
-  CARBON_WARP_HD TypeName() = default;                   \
-  CARBON_WARP_HD TypeName(const char* bytes, size_t n) { \
-    if (n == sizeof(*this)) {                            \
-      memcpy(this, bytes, n);                            \
-    }                                                    \
-  }
-
-// Per-(GPU, data view) span of a carbon::SubGrid<Dense>. The lane table holds
-// carbon::Dense::Idx entries (int64 x, y, buffer-relative z) on the device.
-struct CarbonSubDenseSpan {
-  uint64_t table_ptr;
-  int64_t lane_offset;
-  int64_t lane_count;
-  int64_t halo_z;
-  CARBON_SUB_POD_BINARY_CTOR(CarbonSubDenseSpan)
-};
-
 // SubGrid cell: the parent dense cell plus its lane in the packed SubGrid storage.
 struct CarbonSubDenseIdx {
   CarbonDenseIdx parent;
   int64_t lane;
-  CARBON_SUB_POD_BINARY_CTOR(CarbonSubDenseIdx)
+  CARBON_WARP_POD_CTOR(CarbonSubDenseIdx)
 };
-
-#define CARBON_SUB_PARTITION(Suffix)                       \
-  struct CarbonSubPartition##Suffix {                      \
-    uint64_t data_ptr;                                     \
-    int64_t count;                                         \
-    CARBON_SUB_POD_BINARY_CTOR(CarbonSubPartition##Suffix) \
-  };
-
-CARBON_SUB_PARTITION(F32)
-CARBON_SUB_PARTITION(F64)
-CARBON_SUB_PARTITION(I32)
-CARBON_SUB_PARTITION(I64)
-CARBON_SUB_PARTITION(U8)
-
-#undef CARBON_SUB_PARTITION
-#undef CARBON_SUB_POD_BINARY_CTOR
 
 namespace ops {
 

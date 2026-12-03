@@ -3,15 +3,6 @@
 
 #include <cstddef>
 
-namespace {
-
-const auto k_layout_checked = []() {
-  carbonpy::detail::check_all_pod_layouts();
-  return 0;
-}();
-
-}  // namespace
-
 extern "C" {
 
 CARBONPY_API auto

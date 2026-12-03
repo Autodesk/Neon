@@ -2,52 +2,11 @@
 
 #include "carbonpy/warp_block.h"
 
-#if defined(__CUDACC__)
-#define CARBON_MGRID_WARP_HD __device__ __host__ __forceinline__
-#else
-#define CARBON_MGRID_WARP_HD inline
-#endif
-
 namespace carbon_warp {
 
 static constexpr uint32_t kMgridInvalidBlockIdx = 0xFFFFFFFFU;
 
-#define CARBON_DEFINE_MGRID_PARTITION(TypeName) \
-  struct TypeName {                             \
-    uint64_t data_ptr;                          \
-    int32_t ref_factor;                         \
-    int32_t components;                         \
-    CarbonBlockSpan own_span;                   \
-    uint64_t parent_data_ptr;                   \
-    uint64_t parent_block_id_ptr;               \
-    CarbonBlockSpan parent_span;                \
-    uint64_t child_data_ptr;                    \
-    uint64_t child_block_id_ptr;                \
-    CarbonBlockSpan child_span;                 \
-    int32_t level;                              \
-    int32_t level_scale;                        \
-    CARBON_MGRID_WARP_HD                        \
-    TypeName() = default;                       \
-    CARBON_MGRID_WARP_HD                        \
-    TypeName(const char* bytes,                 \
-             size_t n) {                        \
-      if (n == sizeof(*this)) {                 \
-        memcpy(this, bytes, n);                 \
-      }                                         \
-    }                                           \
-  };
-
-CARBON_DEFINE_MGRID_PARTITION(CarbonMgridPartitionF32)
-CARBON_DEFINE_MGRID_PARTITION(CarbonMgridPartitionF64)
-CARBON_DEFINE_MGRID_PARTITION(CarbonMgridPartitionI32)
-CARBON_DEFINE_MGRID_PARTITION(CarbonMgridPartitionI64)
-CARBON_DEFINE_MGRID_PARTITION(CarbonMgridPartitionU8)
-
-using CarbonMgridPartition = CarbonMgridPartitionF32;
-
-#undef CARBON_DEFINE_MGRID_PARTITION
-
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_pitch(uint32_t block_idx,
                          int x,
                          int y,
@@ -59,7 +18,7 @@ carbon_mgrid_child_pitch(uint32_t block_idx,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_has_parent(const Part& part,
                         uint32_t block_idx) -> bool {
   if (part.parent_data_ptr == 0U || part.parent_block_id_ptr == 0U ||
@@ -72,7 +31,7 @@ carbon_mgrid_has_parent(const Part& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_has_children(const Part& part,
                           uint32_t block_idx,
                           int x,
@@ -88,7 +47,7 @@ carbon_mgrid_has_children(const Part& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_valid(const Part& part,
                           const CarbonBlockSpan& own_span,
                           uint32_t block_idx,
@@ -110,7 +69,7 @@ carbon_mgrid_parent_valid(const Part& part,
   return carbon_block_is_active(part.parent_span, parent_block, px, py, pz);
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_read_f32(const CarbonMgridPartitionF32& part,
                              const CarbonBlockSpan& own_span,
                              uint32_t block_idx,
@@ -132,7 +91,7 @@ carbon_mgrid_parent_read_f32(const CarbonMgridPartitionF32& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_read_f64(const CarbonMgridPartitionF64& part,
                              const CarbonBlockSpan& own_span,
                              uint32_t block_idx,
@@ -154,7 +113,7 @@ carbon_mgrid_parent_read_f64(const CarbonMgridPartitionF64& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_read_i32(const CarbonMgridPartitionI32& part,
                              const CarbonBlockSpan& own_span,
                              uint32_t block_idx,
@@ -176,7 +135,7 @@ carbon_mgrid_parent_read_i32(const CarbonMgridPartitionI32& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_read_i64(const CarbonMgridPartitionI64& part,
                              const CarbonBlockSpan& own_span,
                              uint32_t block_idx,
@@ -198,7 +157,7 @@ carbon_mgrid_parent_read_i64(const CarbonMgridPartitionI64& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_read_u8(const CarbonMgridPartitionU8& part,
                             const CarbonBlockSpan& own_span,
                             uint32_t block_idx,
@@ -221,7 +180,7 @@ carbon_mgrid_parent_read_u8(const CarbonMgridPartitionU8& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_valid(const Part& part,
                          uint32_t block_idx,
                          int x,
@@ -242,7 +201,7 @@ carbon_mgrid_child_valid(const Part& part,
   return carbon_block_is_active(part.child_span, child_block, cx, cy, cz);
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_read_f32(const CarbonMgridPartitionF32& part,
                             uint32_t block_idx,
                             int x,
@@ -263,7 +222,7 @@ carbon_mgrid_child_read_f32(const CarbonMgridPartitionF32& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_read_f64(const CarbonMgridPartitionF64& part,
                             uint32_t block_idx,
                             int x,
@@ -284,7 +243,7 @@ carbon_mgrid_child_read_f64(const CarbonMgridPartitionF64& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_read_i32(const CarbonMgridPartitionI32& part,
                             uint32_t block_idx,
                             int x,
@@ -305,7 +264,7 @@ carbon_mgrid_child_read_i32(const CarbonMgridPartitionI32& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_read_i64(const CarbonMgridPartitionI64& part,
                             uint32_t block_idx,
                             int x,
@@ -326,7 +285,7 @@ carbon_mgrid_child_read_i64(const CarbonMgridPartitionI64& part,
                                         component_id)];
 }
 
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_read_u8(const CarbonMgridPartitionU8& part,
                            uint32_t block_idx,
                            int x,
@@ -348,7 +307,7 @@ carbon_mgrid_child_read_u8(const CarbonMgridPartitionU8& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_global_x(const Part& part,
                              const CarbonBlockSpan& own_span,
                              uint32_t block_idx,
@@ -368,7 +327,7 @@ carbon_mgrid_parent_global_x(const Part& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_global_y(const Part& part,
                              const CarbonBlockSpan& own_span,
                              uint32_t block_idx,
@@ -388,7 +347,7 @@ carbon_mgrid_parent_global_y(const Part& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_global_z(const Part& part,
                              const CarbonBlockSpan& own_span,
                              uint32_t block_idx,
@@ -408,7 +367,7 @@ carbon_mgrid_parent_global_z(const Part& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_global_x(const Part& part,
                             uint32_t block_idx,
                             int x,
@@ -427,7 +386,7 @@ carbon_mgrid_child_global_x(const Part& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_global_y(const Part& part,
                             uint32_t block_idx,
                             int x,
@@ -446,7 +405,7 @@ carbon_mgrid_child_global_y(const Part& part,
 }
 
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_child_global_z(const Part& part,
                             uint32_t block_idx,
                             int x,
@@ -465,7 +424,7 @@ carbon_mgrid_child_global_z(const Part& part,
 }
 
 #define CARBON_DEFINE_MGRID_OWN_READ(Suffix, ValueType)                                          \
-  CARBON_MGRID_WARP_HD auto carbon_mgrid_own_read_##Suffix(                                      \
+  CARBON_WARP_HD auto carbon_mgrid_own_read_##Suffix(                                            \
       const CarbonMgridPartition##Suffix& part, const CarbonBlockSpan& span, uint32_t block_idx, \
       int x, int y, int z, int component_id) -> ValueType {                                      \
     auto* mem = reinterpret_cast<ValueType*>(static_cast<uintptr_t>(part.data_ptr));             \
@@ -487,7 +446,7 @@ CARBON_DEFINE_MGRID_OWN_READ(U8,
 #undef CARBON_DEFINE_MGRID_OWN_READ
 
 #define CARBON_DEFINE_MGRID_OWN_WRITE(Suffix, ValueType)                                         \
-  CARBON_MGRID_WARP_HD auto carbon_mgrid_own_write_##Suffix(                                     \
+  CARBON_WARP_HD auto carbon_mgrid_own_write_##Suffix(                                           \
       const CarbonMgridPartition##Suffix& part, const CarbonBlockSpan& span, uint32_t block_idx, \
       int x, int y, int z, int component_id, ValueType value) -> void {                          \
     auto* mem = reinterpret_cast<ValueType*>(static_cast<uintptr_t>(part.data_ptr));             \
@@ -509,7 +468,7 @@ CARBON_DEFINE_MGRID_OWN_WRITE(U8,
 #undef CARBON_DEFINE_MGRID_OWN_WRITE
 
 #define CARBON_DEFINE_MGRID_NEIGHBOUR(Suffix, ValueType, ReadFn)                                  \
-  CARBON_MGRID_WARP_HD auto carbon_mgrid_neighbour_##Suffix(                                      \
+  CARBON_WARP_HD auto carbon_mgrid_neighbour_##Suffix(                                            \
       const CarbonMgridPartition##Suffix& part, const CarbonBlockSpan& span,                      \
       const CarbonBlockIdx& idx, int ox, int oy, int oz, int component_id)                        \
       -> CarbonNeighbourValue##Suffix {                                                           \
@@ -526,7 +485,7 @@ CARBON_DEFINE_MGRID_OWN_WRITE(U8,
     out.valid = 1;                                                                                \
     return out;                                                                                   \
   }                                                                                               \
-  CARBON_MGRID_WARP_HD auto carbon_mgrid_read_ngh_##Suffix(                                       \
+  CARBON_WARP_HD auto carbon_mgrid_read_ngh_##Suffix(                                             \
       const CarbonMgridPartition##Suffix& part, const CarbonBlockSpan& span,                      \
       const CarbonBlockIdx& idx, int ox, int oy, int oz, int component_id, ValueType alternative) \
       -> ValueType {                                                                              \
@@ -558,7 +517,7 @@ CARBON_DEFINE_MGRID_NEIGHBOUR(U8,
 
 // hasChildren(cell): this cell is a coarse placeholder with a finer child block.
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_has_child_idx(const Part& part,
                            const CarbonBlockIdx& idx) -> bool {
   return carbon_mgrid_has_children(part, idx.block_idx, idx.x, idx.y, idx.z);
@@ -566,7 +525,7 @@ carbon_mgrid_has_child_idx(const Part& part,
 
 // hasParent(cell): the parent block of this cell is active.
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_has_parent_idx(const Part& part,
                             const CarbonBlockIdx& idx) -> bool {
   return carbon_mgrid_has_parent(part, idx.block_idx);
@@ -574,7 +533,7 @@ carbon_mgrid_has_parent_idx(const Part& part,
 
 // hasChildren(cell, nghDir): the active same-level neighbour in nghDir is itself refined.
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_has_finer_ngh(const Part& part,
                            const CarbonBlockIdx& idx,
                            int ox,
@@ -592,7 +551,7 @@ carbon_mgrid_has_finer_ngh(const Part& part,
 }
 
 // Neon uncleOffset scalar: off(i, j) = (i + j <= 0) ? i + j : i + j - 1.
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_uncle_off(int i,
                        int j) -> int {
   const int s = i + j;
@@ -601,7 +560,7 @@ carbon_mgrid_uncle_off(int i,
 
 // Parent voxel (block + in-block x,y,z) of a fine cell; false if no active parent block.
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_parent_voxel(const Part& part,
                           uint32_t block_idx,
                           int x,
@@ -629,7 +588,7 @@ carbon_mgrid_parent_voxel(const Part& part,
 // getUncle(cell, dir): parent of cell, then its active neighbour in dir on the parent span.
 // dir == (0,0,0) resolves to the direct parent. Returns false if unreachable/inactive.
 template <typename Part>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_get_uncle(const Part& part,
                        uint32_t block_idx,
                        int x,
@@ -656,19 +615,19 @@ carbon_mgrid_get_uncle(const Part& part,
 // Device/host atomic accumulate into parent-level storage (coalescence fan-in).
 #if defined(__CUDA_ARCH__)
 template <typename T>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_atomic_add(T* ptr,
                         T value) -> void {
   atomicAdd(ptr, value);
 }
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_atomic_add(int64_t* ptr,
                         int64_t value) -> void {
   atomicAdd(reinterpret_cast<unsigned long long*>(ptr), static_cast<unsigned long long>(value));
 }
 #else
 template <typename T>
-CARBON_MGRID_WARP_HD auto
+CARBON_WARP_HD auto
 carbon_mgrid_atomic_add(T* ptr,
                         T value) -> void {
   *ptr += value;
@@ -677,7 +636,7 @@ carbon_mgrid_atomic_add(T* ptr,
 
 #define CARBON_DEFINE_MGRID_LBM(Suffix, ValueType)                                                \
   /* Explosion read: raw parent-level uncle population toward pull dir (ngh). */                  \
-  CARBON_MGRID_WARP_HD auto carbon_mgrid_lbm_read_coarser_ngh_##Suffix(                           \
+  CARBON_WARP_HD auto carbon_mgrid_lbm_read_coarser_ngh_##Suffix(                                 \
       const CarbonMgridPartition##Suffix& part, const CarbonBlockIdx& idx,                        \
       const CarbonIndex3& ngh, int card, ValueType alternative, bool& valid) -> ValueType {       \
     const int ox = carbon_mgrid_uncle_off(idx.x % part.ref_factor, static_cast<int>(ngh.x));      \
@@ -698,7 +657,7 @@ carbon_mgrid_atomic_add(T* ptr,
                                           card)];                                                 \
   }                                                                                               \
   /* Coalescence store: atomic fan-in of a fine population into the coarse uncle slot. */         \
-  CARBON_MGRID_WARP_HD auto carbon_mgrid_mres_lbm_store_op_##Suffix(                              \
+  CARBON_WARP_HD auto carbon_mgrid_mres_lbm_store_op_##Suffix(                                    \
       const CarbonMgridPartition##Suffix& part, const CarbonBlockIdx& idx, int card,              \
       const CarbonIndex3& ngh, ValueType value) -> void {                                         \
     const int qx = static_cast<int>(ngh.x);                                                       \
@@ -762,7 +721,3 @@ CARBON_DEFINE_MGRID_LBM(I64,
 #undef CARBON_DEFINE_MGRID_LBM
 
 }  // namespace carbon_warp
-
-#if !defined(__CUDA_ARCH__)
-#include "carbonpy/pod_layout_checks.h"
-#endif

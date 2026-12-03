@@ -9,20 +9,6 @@
 extern "C" {
 #endif
 
-/** POD span of a carbon::SubGrid<Dense> for one (GPU, data view): the lanes of that view. */
-struct CarbonSubDenseSpan {
-  uint64_t table_ptr;
-  int64_t lane_offset;
-  int64_t lane_count;
-  int64_t halo_z;
-};
-
-/** POD partition of a SubGrid field: packed SoA planes of @c count lanes. */
-struct CarbonSubPartition {
-  uint64_t data_ptr;
-  int64_t count;
-};
-
 /**
  * Builds a carbon::SubGrid<Dense> from a one-component uint8 label field of the same Dense
  * grid: the owned cells whose label is one of @p labels . The region mask is the union of
@@ -49,7 +35,7 @@ CARBONPY_API auto
 carbonpy_sub_grid_get_span(void* handle,
                            int gpu,
                            int data_view,
-                           struct CarbonSubDenseSpan* out_span) -> int;
+                           CarbonSubDenseSpan* out_span) -> int;
 
 /** Writes the global (x, y, z) of every lane on @p gpu into @p out (3 * count values). */
 CARBONPY_API auto
@@ -70,7 +56,7 @@ carbonpy_sub_grid_field_delete(void** handle) -> int;
 CARBONPY_API auto
 carbonpy_sub_grid_field_get_partition(void* field_handle,
                                       int gpu,
-                                      struct CarbonSubPartition* out_part) -> int;
+                                      CarbonSubPartition* out_part) -> int;
 
 /** Presets the SubGrid's region mask on every Map token recorded so far on a kernel. */
 CARBONPY_API auto

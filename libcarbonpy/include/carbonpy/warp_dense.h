@@ -1,20 +1,9 @@
 #pragma once
 
-#include <stdint.h>
-#include <string.h>
-
 #include "carbonpy/warp_partition_types.h"
-
-#if defined(__CUDACC__)
-#define CARBON_WARP_HD __device__ __host__ __forceinline__
-#else
-#define CARBON_WARP_HD inline
-#endif
+#include "carbonpy/warp_values.h"
 
 namespace carbon_warp {
-
-// CarbonDenseSpan is defined in warp_partition_types.h (included above) so the dense
-// partitions can embed it; the spanless helpers below address memory from part.span.
 
 CARBON_WARP_HD auto
 carbon_dense_haloed_z(const CarbonDenseSpan& span) -> int64_t {
@@ -152,38 +141,11 @@ carbon_dense_partition_write_u8(const CarbonDensePartitionU8& part,
   mem[carbon_dense_linear_offset(span, ix, iy, iz, component_id)] = value;
 }
 
-struct CarbonIndex3 {
-  int64_t x;
-  int64_t y;
-  int64_t z;
-
-  CARBON_WARP_HD
-  CarbonIndex3() = default;
-
-  CARBON_WARP_HD
-  CarbonIndex3(const char* bytes,
-               size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
-};
-
 struct CarbonDenseIdx {
   int64_t ix;
   int64_t iy;
   int64_t iz;
-
-  CARBON_WARP_HD
-  CarbonDenseIdx() = default;
-
-  CARBON_WARP_HD
-  CarbonDenseIdx(const char* bytes,
-                 size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
+  CARBON_WARP_POD_CTOR(CarbonDenseIdx)
 };
 
 // Map a launch-grid thread (ix, iy, iz) into a buffer-relative owned-cell Idx for the
@@ -316,86 +278,6 @@ carbon_dense_partition_write_u8(const CarbonDensePartitionU8& part,
 static constexpr int32_t kCarbonBoundaryOpen = 0;
 static constexpr int32_t kCarbonBoundaryPeriodicZ = 1;
 
-struct CarbonNeighbourValueF32 {
-  float value;
-  int32_t valid;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueF32() = default;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueF32(const char* bytes,
-                          size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
-};
-
-struct CarbonNeighbourValueF64 {
-  double value;
-  int32_t valid;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueF64() = default;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueF64(const char* bytes,
-                          size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
-};
-
-struct CarbonNeighbourValueI32 {
-  int32_t value;
-  int32_t valid;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueI32() = default;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueI32(const char* bytes,
-                          size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
-};
-
-struct CarbonNeighbourValueI64 {
-  int64_t value;
-  int32_t valid;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueI64() = default;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueI64(const char* bytes,
-                          size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
-};
-
-struct CarbonNeighbourValueU8 {
-  uint8_t value;
-  int32_t valid;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueU8() = default;
-
-  CARBON_WARP_HD
-  CarbonNeighbourValueU8(const char* bytes,
-                         size_t n) {
-    if (n == sizeof(*this)) {
-      memcpy(this, bytes, n);
-    }
-  }
-};
-
 CARBON_WARP_HD auto
 carbon_dense_neighbour_idx_valid(const CarbonDenseSpan& span,
                                  const CarbonDenseIdx& idx,
@@ -431,18 +313,6 @@ carbon_dense_neighbour_idx_valid(const CarbonDenseSpan& span,
     out.valid = 1;                                                                                \
     return out;                                                                                   \
   }                                                                                               \
-  CARBON_WARP_HD auto carbon_neighbour_value_or_##TypeName(                                       \
-      const CarbonNeighbourValue##TypeName& nv, ValueType alternative) -> ValueType {             \
-    return nv.valid ? nv.value : alternative;                                                     \
-  }                                                                                               \
-  CARBON_WARP_HD auto carbon_neighbour_value_##TypeName(const CarbonNeighbourValue##TypeName& nv) \
-      -> ValueType {                                                                              \
-    return nv.value;                                                                              \
-  }                                                                                               \
-  CARBON_WARP_HD auto carbon_neighbour_valid_##TypeName(const CarbonNeighbourValue##TypeName& nv) \
-      -> bool {                                                                                   \
-    return nv.valid != 0;                                                                         \
-  }                                                                                               \
   CARBON_WARP_HD auto carbon_dense_read_ngh_##TypeName(                                           \
       const CarbonDensePartition##TypeName& part, const CarbonDenseSpan& span,                    \
       const CarbonDenseIdx& idx, int ox, int oy, int oz, int component_id, ValueType alternative) \
@@ -470,23 +340,4 @@ CARBON_DEFINE_DENSE_NEIGHBOUR(U8,
 
 #undef CARBON_DEFINE_DENSE_NEIGHBOUR
 
-CARBON_WARP_HD auto
-carbon_index3_get_x(const CarbonIndex3& idx) -> int64_t {
-  return idx.x;
-}
-
-CARBON_WARP_HD auto
-carbon_index3_get_y(const CarbonIndex3& idx) -> int64_t {
-  return idx.y;
-}
-
-CARBON_WARP_HD auto
-carbon_index3_get_z(const CarbonIndex3& idx) -> int64_t {
-  return idx.z;
-}
-
 }  // namespace carbon_warp
-
-#if !defined(__CUDA_ARCH__)
-#include "carbonpy/pod_layout_checks.h"
-#endif

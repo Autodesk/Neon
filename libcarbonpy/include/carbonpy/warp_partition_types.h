@@ -1,26 +1,14 @@
 #pragma once
 
-#include <stdint.h>
-#include <string.h>
+// The transport PODs shared by libcarbonpy (host, C ABI) and Warp-compiled kernels (device).
+// libcarbonpy fills them; Python mirrors them in py/carbon/warp_types.py and Warp passes
+// them to kernels as byte snapshots. carbonpy.h aliases them into the global namespace.
 
-#if defined(__CUDACC__)
-#define CARBON_PART_WARP_HD __device__ __host__ __forceinline__
-#else
-#define CARBON_PART_WARP_HD inline
-#endif
+#include "carbonpy/warp_common.h"
 
 namespace carbon_warp {
 
-#define CARBON_DEFINE_POD_BINARY_CTOR(TypeName)               \
-  CARBON_PART_WARP_HD TypeName() = default;                   \
-  CARBON_PART_WARP_HD TypeName(const char* bytes, size_t n) { \
-    if (n == sizeof(*this)) {                                 \
-      memcpy(this, bytes, n);                                 \
-    }                                                         \
-  }
-
-// Defined here (ahead of the partitions) so the dense partitions can embed it; the
-// spanless read/write helpers in warp_dense.h address memory from part.span alone.
+/** Dense span for one (GPU, data view). @c ext_* is the view's launch extent. */
 struct CarbonDenseSpan {
   int64_t ext_x;
   int64_t ext_y;
@@ -38,41 +26,10 @@ struct CarbonDenseSpan {
   int64_t global_z;
   int32_t boundary_mode;
   int32_t data_view;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonDenseSpan)
+  CARBON_WARP_POD_CTOR(CarbonDenseSpan)
 };
 
-struct CarbonDensePartitionF32 {
-  uint64_t data_ptr;
-  CarbonDenseSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonDensePartitionF32)
-};
-
-struct CarbonDensePartitionF64 {
-  uint64_t data_ptr;
-  CarbonDenseSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonDensePartitionF64)
-};
-
-struct CarbonDensePartitionI32 {
-  uint64_t data_ptr;
-  CarbonDenseSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonDensePartitionI32)
-};
-
-struct CarbonDensePartitionI64 {
-  uint64_t data_ptr;
-  CarbonDenseSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonDensePartitionI64)
-};
-
-struct CarbonDensePartitionU8 {
-  uint64_t data_ptr;
-  CarbonDenseSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonDensePartitionU8)
-};
-
-using CarbonDensePartition = CarbonDensePartitionF32;
-
+/** Block span (StaticBlock<8,8,8>) for one (GPU, data view). */
 struct CarbonBlockSpan {
   uint64_t bitmask_ptr;
   uint64_t connectivity_ptr;
@@ -80,52 +37,82 @@ struct CarbonBlockSpan {
   uint32_t block_count;
   uint32_t n_internal;
   uint32_t iter_block_count;
+  /** Storage index of the view's first block: @c n_internal for Boundary, else 0. */
   uint32_t iter_block_offset;
   int32_t mem_x;
   int32_t mem_y;
   int32_t mem_z;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockSpan)
+  CARBON_WARP_POD_CTOR(CarbonBlockSpan)
 };
 
-// The embedded span is the GPU's Standard-view span: the spanless read / write / neighbour
-// helpers in warp_carbon.h address memory and topology from part.span alone.
-struct CarbonBlockPartitionF32 {
-  uint64_t data_ptr;
-  int32_t components;
-  CarbonBlockSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionF32)
+/** Span of a carbon::SubGrid<Dense> for one (GPU, data view). The lane table holds
+ * carbon::Dense::Idx entries (int64 x, y, buffer-relative z) on the device. */
+struct CarbonSubDenseSpan {
+  uint64_t table_ptr;
+  int64_t lane_offset;
+  int64_t lane_count;
+  int64_t halo_z;
+  CARBON_WARP_POD_CTOR(CarbonSubDenseSpan)
 };
 
-struct CarbonBlockPartitionF64 {
-  uint64_t data_ptr;
-  int32_t components;
-  CarbonBlockSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionF64)
-};
+// One struct per field dtype: the layouts are identical, the distinct types let Warp
+// resolve partition methods by value type. The C ABI uses the F32 variant type-erased.
+#define CARBON_WARP_DTYPE_FAMILY(Family, Fields) \
+  struct Family##F32 {                           \
+    Fields                                       \
+    CARBON_WARP_POD_CTOR(Family##F32)            \
+  };                                             \
+  struct Family##F64 {                           \
+    Fields                                       \
+    CARBON_WARP_POD_CTOR(Family##F64)            \
+  };                                             \
+  struct Family##I32 {                           \
+    Fields                                       \
+    CARBON_WARP_POD_CTOR(Family##I32)            \
+  };                                             \
+  struct Family##I64 {                           \
+    Fields                                       \
+    CARBON_WARP_POD_CTOR(Family##I64)            \
+  };                                             \
+  struct Family##U8 {                            \
+    Fields                                       \
+    CARBON_WARP_POD_CTOR(Family##U8)             \
+  };                                             \
+  using Family = Family##F32;
 
-struct CarbonBlockPartitionI32 {
-  uint64_t data_ptr;
-  int32_t components;
-  CarbonBlockSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionI32)
-};
+// The embedded span lets partition methods address memory from the partition alone.
+CARBON_WARP_DTYPE_FAMILY(CarbonDensePartition,
+                         uint64_t data_ptr;
+                         CarbonDenseSpan span;)
 
-struct CarbonBlockPartitionI64 {
-  uint64_t data_ptr;
-  int32_t components;
-  CarbonBlockSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionI64)
-};
+// The embedded span is the GPU's Standard-view span.
+CARBON_WARP_DTYPE_FAMILY(CarbonBlockPartition,
+                         uint64_t data_ptr;
+                         int32_t components;
+                         CarbonBlockSpan span;)
 
-struct CarbonBlockPartitionU8 {
-  uint64_t data_ptr;
-  int32_t components;
-  CarbonBlockSpan span;
-  CARBON_DEFINE_POD_BINARY_CTOR(CarbonBlockPartitionU8)
-};
+/** mGrid cross-level partition (StaticBlock<8,8,8> octree). @c level_scale is
+ * @c ref_factor^level: @c global_idx scales level-local voxel coordinates by it into
+ * finest-level coordinates (the Neon convention). */
+CARBON_WARP_DTYPE_FAMILY(CarbonMgridPartition,
+                         uint64_t data_ptr;
+                         int32_t ref_factor;
+                         int32_t components;
+                         CarbonBlockSpan own_span;
+                         uint64_t parent_data_ptr;
+                         uint64_t parent_block_id_ptr;
+                         CarbonBlockSpan parent_span;
+                         uint64_t child_data_ptr;
+                         uint64_t child_block_id_ptr;
+                         CarbonBlockSpan child_span;
+                         int32_t level;
+                         int32_t level_scale;)
 
-using CarbonBlockPartition = CarbonBlockPartitionF32;
+/** SubGrid field partition: packed SoA planes of @c count lanes. */
+CARBON_WARP_DTYPE_FAMILY(CarbonSubPartition,
+                         uint64_t data_ptr;
+                         int64_t count;)
 
-#undef CARBON_DEFINE_POD_BINARY_CTOR
+#undef CARBON_WARP_DTYPE_FAMILY
 
 }  // namespace carbon_warp

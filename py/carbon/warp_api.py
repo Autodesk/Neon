@@ -16,6 +16,8 @@ from . import ops
 
 _INCLUDE_DIR = Path(__file__).resolve().parents[2] / "libcarbonpy" / "include"
 _HEADERS = (
+    "carbonpy/warp_common.h",
+    "carbonpy/warp_values.h",
     "carbonpy/warp_partition_types.h",
     "carbonpy/warp_dense.h",
     "carbonpy/warp_block.h",
