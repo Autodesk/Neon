@@ -121,6 +121,66 @@ class CarbonKernelBlock(CarbonCase):
                 ref[tuple(sl)] -= 1.0
         self.assertEqual(float(abs(n.to_numpy()[0] - ref).max()), 0.0)
 
+    def test_dtype_roundtrip(self) -> None:
+        carbon, wp, np = self.carbon, self.wp, self.np
+        cases = (
+            (wp.float32, np.float32, 1),
+            (wp.float64, np.float64, 1),
+            (wp.int32, np.int32, 1),
+            (wp.int64, np.int64, 1),
+            (wp.uint8, np.uint8, 1),
+            (wp.float32, np.float32, 3),
+            (wp.uint8, np.uint8, 3),
+        )
+        x, y, z = np.meshgrid(np.arange(BX), np.arange(BY), np.arange(BZ), indexing="ij")
+        base = x + 10 * y + 100 * z
+        for dtype, np_dtype, ncomp in cases:
+            with self.subTest(dtype=dtype, ncomp=ncomp):
+                field = self.keep(self.block.new_field(ncomp, dtype=dtype))
+
+                @carbon.kernel
+                def stamp(loader, f, components: int):
+                    fh = loader.write(f)
+
+                    @loader.compute
+                    def body(idx: Any):
+                        g = fh.global_idx(idx)
+                        b = carbon.ops.get_x(g) + 10 * carbon.ops.get_y(g) + 100 * carbon.ops.get_z(g)
+                        for c in range(components):
+                            fh.write(idx, c, dtype(b + c))
+
+                with stamp(field, ncomp) as k:
+                    k.run()
+                got = field.to_numpy()
+                for c in range(ncomp):
+                    np.testing.assert_array_equal(got[c], (base + c).astype(np_dtype))
+
+    def test_internal_and_boundary_views_cover_standard(self) -> None:
+        carbon, wp, np = self.carbon, self.wp, self.np
+        out = self.keep(self.block.new_field(1, dtype=wp.float32))
+
+        @carbon.kernel
+        def stamp(loader, f, value: float):
+            fh = loader.write(f)
+
+            @loader.compute
+            def body(idx: Any):
+                g = fh.global_idx(idx)
+                fh.write(idx, 0, value + wp.float32(carbon.ops.get_x(g) + 32 * carbon.ops.get_y(g) + 1024 * carbon.ops.get_z(g)))
+
+        # Baseline without the offset, so cells a view skipped are detectable.
+        with stamp(out, 0.0) as baseline:
+            baseline.run()
+        with stamp(out, 5.0) as k:
+            k.run(data_view=1)
+            internal = out.to_numpy()[0]
+            k.run(data_view=2)
+            both = out.to_numpy()[0]
+        expected = self._u_reference()[0] + np.float32(5.0)
+        np.testing.assert_array_equal(both, expected)
+        if self.n_gpus > 1:
+            self.assertGreater(int((internal != expected).sum()), 0)
+
     def test_generated_module(self) -> None:
         k = self.keep(self.laplace(self.u, self.v))
         source = k.source_path.read_text()

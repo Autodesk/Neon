@@ -283,6 +283,67 @@ class CarbonKernelMgrid(CarbonCase):
             ref = fine[c].reshape(MX // 2, 2, MY // 2, 2, MZ // 2, 2).sum(axis=(1, 3, 5))
             self.assertEqual(float(abs(out.to_numpy(1)[c] - ref).max()), 0.0)
 
+    def test_dtypes_parent_child(self) -> None:
+        carbon, wp, np = self.carbon, self.wp, self.np
+        cases = (
+            (wp.float64, np.float64),
+            (wp.int32, np.int32),
+            (wp.int64, np.int64),
+            (wp.uint8, np.uint8),
+        )
+        for dtype, np_dtype in cases:
+            with self.subTest(dtype=dtype):
+                f = self.keep(self.mgrid.new_field(1, dtype=dtype))
+                out = self.keep(self.mgrid.new_field(1, dtype=dtype))
+
+                @carbon.kernel
+                def seed_typed(loader, field, level: int):
+                    loader.set_grid(field.get_grid(), level=level)
+                    fh = loader.write(field)
+                    scale = 2**level
+
+                    @loader.compute
+                    def body(idx: Any):
+                        g = fh.global_idx(idx)
+                        x = carbon.ops.get_x(g) // scale
+                        y = carbon.ops.get_y(g) // scale
+                        z = carbon.ops.get_z(g) // scale
+                        fh.write(idx, 0, dtype(x + 100 * y + 10000 * z + 1000000 * level))
+
+                @carbon.kernel
+                def pull(loader, field, result):
+                    loader.set_grid(field.get_grid(), level=0)
+                    fh = loader.read(field, parent=True)
+                    oh = loader.write(result)
+
+                    @loader.compute
+                    def body(idx: Any):
+                        oh.write(idx, 0, fh.read_parent(idx, 0))
+
+                @carbon.kernel
+                def first_child(loader, field, result):
+                    loader.set_grid(field.get_grid(), level=1)
+                    fh = loader.read(field, child=True)
+                    oh = loader.write(result)
+
+                    @loader.compute
+                    def body(idx: Any):
+                        oh.write(idx, 0, fh.read_child(idx, 0, 0, 0, 0))
+
+                for level in range(2):
+                    with seed_typed(f, level) as k:
+                        k.run()
+                for level in range(2):
+                    np.testing.assert_array_equal(f.to_numpy(level)[0], self._level_reference(level).astype(np.int64).astype(np_dtype))
+                fine = self._level_reference(0).astype(np.int64).astype(np_dtype)
+                coarse = self._level_reference(1).astype(np.int64).astype(np_dtype)
+                with pull(f, out) as k:
+                    k.run()
+                np.testing.assert_array_equal(out.to_numpy(0)[0], coarse.repeat(2, 0).repeat(2, 1).repeat(2, 2))
+                with first_child(f, out) as k:
+                    k.run()
+                np.testing.assert_array_equal(out.to_numpy(1)[0], fine[::2, ::2, ::2])
+
     def test_sparse_construction(self) -> None:
         np, carbon, wp = self.np, self.carbon, self.wp
         n = 32
