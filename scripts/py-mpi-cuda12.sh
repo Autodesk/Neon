@@ -9,9 +9,12 @@
 #   - libcarbonpy/: the MPI libcarbonpy (tests off, so it is not copied over
 #     py/carbon/lib), selected through CARBONPY_LIB.
 # Warp's kernel cache lives in the container's /tmp so no root-owned files land in the host
-# cache.
+# cache. NCCL_P2P_DISABLE=1 is set inside the container: without it, multi-GPU NCCL
+# Send/Recv (used by distributed Dense halos) hang under this Docker+driver combo;
+# the communicator and halo path still use NCCL.
 #
 # Usage:  scripts/py-mpi-cuda12.sh [script.py [args...]]   (default: py/examples/axpy_mpi.py)
+#         scripts/py-mpi-cuda12.sh py/examples/jacobi_step_mpi.py
 #   Env:  NP=2                    number of MPI ranks
 #         CARBON_PY_IMAGE         image (default carbon-cuda:local)
 #         CARBON_MPI_REBUILD=1    rebuild Warp and libcarbonpy from scratch
@@ -73,6 +76,8 @@ cmake --build "${BUILD_DIR}" -j --target carbonpy
 export CARBONPY_LIB="/ws/carbon/${BUILD_DIR}/libcarbonpy/libcarbonpy.so"
 export PYTHONPATH="${WARP_DIR}:/ws/carbon/py"
 export WARP_CACHE_PATH=/tmp/warp-cache
+export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
 echo "=== mpirun -np ${NP} python3 ${SCRIPT} ==="
-mpirun -np "${NP}" -x CARBONPY_LIB -x PYTHONPATH -x WARP_CACHE_PATH python3 ${SCRIPT}
+mpirun -np "${NP}" -x CARBONPY_LIB -x PYTHONPATH -x WARP_CACHE_PATH -x NCCL_P2P_DISABLE \
+  python3 ${SCRIPT}
 '
