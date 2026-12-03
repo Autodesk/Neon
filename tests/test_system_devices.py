@@ -93,6 +93,17 @@ class CarbonSystemDevices(CarbonCase):
                 u.delete()
                 dense.delete()
 
+    def test_single_process_rank_queries(self) -> None:
+        with self.carbon.System(self.gate) as system:
+            self.assertEqual((system.rank, system.world_size), (0, 1))
+            self.assertTrue(system.all_ranks_equal(7))
+
+    def test_distributed_needs_mpi_build(self) -> None:
+        if self.gate.lib.carbonpy_has_distributed() == 1:
+            self.skipTest("libcarbonpy built with MPI; covered by scripts/py-mpi-cuda12.sh")
+        with self.assertRaisesRegex(RuntimeError, "CARBON_ENABLE_MPI=ON"):
+            self.carbon.System.distributed(self.gate)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,10 +31,51 @@ class System:
             rc = gate.lib.carbonpy_system_new_devices(ctypes.byref(self.handle), (ctypes.c_int * len(ids))(*ids), len(ids))
         if rc != 0:
             raise RuntimeError("carbonpy_system_new failed")
-        n = gate.lib.carbonpy_system_gpu_count(self.handle)
-        self.devices: List[int] = [gate.lib.carbonpy_system_device_id(self.handle, g) for g in range(n)]
+        self._finish_init()
+
+    @classmethod
+    def distributed(cls, gate: Gate) -> "System":
+        """One-GPU System for this MPI rank (one rank per GPU; launch with ``mpirun`` / ``srun``).
+
+        Initialises MPI unless the host application already did, and pins the rank's CUDA
+        device. Dense grids built on it split z into one slab per rank. ``delete`` finalises MPI
+        when this System initialised it.
+        """
+        if gate.lib.carbonpy_has_distributed() != 1:
+            raise RuntimeError(
+                "libcarbonpy was built without MPI; rebuild it with -DCARBON_ENABLE_MPI=ON "
+                "(see scripts/py-mpi-cuda12.sh)"
+            )
+        self = cls.__new__(cls)
+        self.gate = gate
+        self.handle = gate.handle_type()
+        if gate.lib.carbonpy_system_new_distributed(ctypes.byref(self.handle)) != 0:
+            raise RuntimeError("carbonpy_system_new_distributed failed")
+        self._finish_init()
+        return self
+
+    def _finish_init(self) -> None:
+        n = self.gate.lib.carbonpy_system_gpu_count(self.handle)
+        self.devices: List[int] = [self.gate.lib.carbonpy_system_device_id(self.handle, g) for g in range(n)]
         self._driver = None
         self._driver_kernels: weakref.WeakSet = weakref.WeakSet()
+
+    @property
+    def rank(self) -> int:
+        """MPI rank of this process (0 for a single-process System)."""
+        return self.gate.lib.carbonpy_system_world_rank(self.handle)
+
+    @property
+    def world_size(self) -> int:
+        """Number of MPI ranks (1 for a single-process System)."""
+        return self.gate.lib.carbonpy_system_world_size(self.handle)
+
+    def all_ranks_equal(self, value: int) -> bool:
+        """Collective: ``True`` on every rank iff every rank passed the same ``value``."""
+        rc = self.gate.lib.carbonpy_system_all_ranks_equal(self.handle, int(value))
+        if rc < 0:
+            raise RuntimeError("carbonpy_system_all_ranks_equal failed")
+        return rc == 1
 
     @property
     def driver(self):

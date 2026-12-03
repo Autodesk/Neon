@@ -4,8 +4,12 @@
 #include <carbon/devices.h>
 #include <carbon/logging.h>
 #include <carbon/system.h>
+#ifdef CARBON_HAVE_MPI_NCCL
+#include <carbon/distributed.h>
+#endif
 
 #include <algorithm>
+#include <exception>
 #include <memory>
 #include <mutex>
 
@@ -111,4 +115,81 @@ carbonpy_system_delete(void** handle) -> int {
   delete static_cast<carbon::System*>(*handle);
   *handle = nullptr;
   return 0;
+}
+
+extern "C" auto
+carbonpy_has_distributed() -> int {
+#ifdef CARBON_HAVE_MPI_NCCL
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+extern "C" auto
+carbonpy_system_new_distributed(void** handle) -> int {
+  if (handle == nullptr) {
+    return -1;
+  }
+#ifdef CARBON_HAVE_MPI_NCCL
+  carbonpy_init();
+  try {
+    auto sys = std::make_unique<carbon::System>(std::make_shared<const carbon::Distributed>());
+    *handle = sys.release();
+    return 0;
+  } catch (const std::exception& e) {
+    CARBON_LOG_ERROR("carbonpy_system_new_distributed: {}", e.what());
+    return -1;
+  } catch (...) {
+    return -1;
+  }
+#else
+  return -2;
+#endif
+}
+
+extern "C" auto
+carbonpy_system_world_rank(void* handle) -> int {
+  if (handle == nullptr) {
+    return -1;
+  }
+#ifdef CARBON_HAVE_MPI_NCCL
+  if (const auto* dist = static_cast<carbon::System*>(handle)->distributed(); dist != nullptr) {
+    return dist->world_rank();
+  }
+#endif
+  return 0;
+}
+
+extern "C" auto
+carbonpy_system_world_size(void* handle) -> int {
+  if (handle == nullptr) {
+    return -1;
+  }
+#ifdef CARBON_HAVE_MPI_NCCL
+  if (const auto* dist = static_cast<carbon::System*>(handle)->distributed(); dist != nullptr) {
+    return dist->world_size();
+  }
+#endif
+  return 1;
+}
+
+extern "C" auto
+carbonpy_system_all_ranks_equal(void* handle,
+                                uint64_t value) -> int {
+  if (handle == nullptr) {
+    return -1;
+  }
+#ifdef CARBON_HAVE_MPI_NCCL
+  if (const auto* dist = static_cast<carbon::System*>(handle)->distributed(); dist != nullptr) {
+    try {
+      return dist->all_ranks_equal(value) ? 1 : 0;
+    } catch (...) {
+      return -1;
+    }
+  }
+#else
+  (void)value;
+#endif
+  return 1;
 }

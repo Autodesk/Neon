@@ -4,7 +4,14 @@ import platform
 
 
 class Gate:
-    def __init__(self) -> None:
+    """Loads libcarbonpy and declares its C signatures.
+
+    ``CARBONPY_LIB`` overrides the bundled library path (e.g. an MPI build kept in its own build
+    directory). ``global_symbols`` loads it with ``RTLD_GLOBAL``: OpenMPI's plugins resolve
+    ``libmpi`` symbols globally and fail to load when it arrives ``RTLD_LOCAL`` through ctypes.
+    """
+
+    def __init__(self, global_symbols: bool = False) -> None:
         here = os.path.dirname(os.path.abspath(__file__))
         plat = platform.system().lower()
         machine = platform.machine().lower()
@@ -14,11 +21,12 @@ class Gate:
         else:
             raise RuntimeError(f"Unsupported platform for carbonpy: {plat}")
 
-        lib_path = os.path.join(here, "lib", sub, lib_name)
-        if not os.path.isfile(lib_path):
+        lib_path = os.environ.get("CARBONPY_LIB") or os.path.join(here, "lib", sub, lib_name)
+        lib_path = os.path.abspath(lib_path)
+        if os.path.basename(lib_path) != lib_name or not os.path.isfile(lib_path):
             raise RuntimeError(f"libcarbonpy not found at {lib_path}")
 
-        self.lib = ctypes.CDLL(lib_path)
+        self.lib = ctypes.CDLL(lib_path, mode=ctypes.RTLD_GLOBAL if global_symbols else ctypes.DEFAULT_MODE)
         self.handle_type = ctypes.c_void_p
 
         self.lib.carbonpy_init.argtypes = []
@@ -40,6 +48,16 @@ class Gate:
         self.lib.carbonpy_system_device_id.restype = ctypes.c_int
         self.lib.carbonpy_system_delete.argtypes = [ctypes.POINTER(self.handle_type)]
         self.lib.carbonpy_system_delete.restype = ctypes.c_int
+        self.lib.carbonpy_has_distributed.argtypes = []
+        self.lib.carbonpy_has_distributed.restype = ctypes.c_int
+        self.lib.carbonpy_system_new_distributed.argtypes = [ctypes.POINTER(self.handle_type)]
+        self.lib.carbonpy_system_new_distributed.restype = ctypes.c_int
+        self.lib.carbonpy_system_world_rank.argtypes = [self.handle_type]
+        self.lib.carbonpy_system_world_rank.restype = ctypes.c_int
+        self.lib.carbonpy_system_world_size.argtypes = [self.handle_type]
+        self.lib.carbonpy_system_world_size.restype = ctypes.c_int
+        self.lib.carbonpy_system_all_ranks_equal.argtypes = [self.handle_type, ctypes.c_uint64]
+        self.lib.carbonpy_system_all_ranks_equal.restype = ctypes.c_int
 
         self.lib.carbonpy_dense_new.argtypes = [
             ctypes.POINTER(self.handle_type),

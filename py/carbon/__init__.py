@@ -74,8 +74,9 @@ def init_warp() -> None:
     register_carbon_warp_types()
 
 
-def init(enable_warp: bool = False) -> Gate:
-    gate = Gate()
+def init(enable_warp: bool = False, distributed: bool = False) -> Gate:
+    """Load libcarbonpy. Pass ``distributed=True`` before building ``System.distributed``."""
+    gate = Gate(global_symbols=distributed)
     rc = gate.lib.carbonpy_init()
     if rc != 0:
         raise RuntimeError(f"carbonpy_init failed with code {rc}")

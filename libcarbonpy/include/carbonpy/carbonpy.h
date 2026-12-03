@@ -60,6 +60,30 @@ carbonpy_system_device_id(void* handle,
 CARBONPY_API auto
 carbonpy_system_delete(void** handle) -> int;
 
+/** 1 when libcarbonpy was built with MPI + NCCL (@c CARBON_ENABLE_MPI=ON), else 0. */
+CARBONPY_API auto
+carbonpy_has_distributed() -> int;
+
+/** One-GPU System for this MPI rank: initialises MPI (unless the host application already did)
+ * and pins the rank's CUDA device. Deleting the System finalises MPI if it initialised it.
+ * Returns -2 when libcarbonpy was built without MPI. */
+CARBONPY_API auto
+carbonpy_system_new_distributed(void** handle) -> int;
+
+/** MPI rank of this process, or 0 for a single-process System; -1 on a null handle. */
+CARBONPY_API auto
+carbonpy_system_world_rank(void* handle) -> int;
+
+/** Number of MPI ranks, or 1 for a single-process System; -1 on a null handle. */
+CARBONPY_API auto
+carbonpy_system_world_size(void* handle) -> int;
+
+/** Collective over every rank: 1 iff every rank passed the same @p value, else 0; -1 on error.
+ * Always 1 for a single-process System. */
+CARBONPY_API auto
+carbonpy_system_all_ranks_equal(void* handle,
+                                uint64_t value) -> int;
+
 CARBONPY_API auto
 carbonpy_dense_new(void** handle,
                    void* system_handle,

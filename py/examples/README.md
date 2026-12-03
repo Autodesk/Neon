@@ -34,10 +34,29 @@ image as `examples/salt_pepper_filter.cu`).
 |--------|-----------------|-------|
 | `jacobi_step.py` | Jacobi step in `examples/jacobi_unified.cu` | Ping-pong `carbon.kernel` pair under a Skeleton (auto halo, OCC) |
 | `axpy.py` | — | Smallest `carbon.kernel` example: factory, loader handles, compute function |
+| `axpy_mpi.py` | — | `axpy.py`'s kernels on a distributed System: one MPI rank per GPU, one z-slab per rank (see below) |
 | `sub_grid_walls.py` | — | `carbon.SubGrid` over the walls of a box, stencil reads of the parent grid |
 | `salt_pepper_filter.py` | `examples/salt_pepper_filter.cu` | PGM load, noise, 3×3 median filter as a `carbon.kernel` stencil under a Skeleton, PSNR |
 
 Shared helpers: `pgm_io.py` (P5 read/write), `_carbon_env.py` (path + Warp fork check).
+
+## MPI + NCCL (`axpy_mpi.py`)
+
+`axpy_mpi.py` needs a `libcarbonpy` built with `-DCARBON_ENABLE_MPI=ON`; with the default build
+it exits with a rebuild hint. No Python MPI package is needed: `carbon.System.distributed(gate)`
+starts MPI, pins this rank's GPU and opens the NCCL communicator. Launch one process per GPU:
+
+```bash
+mpirun -np 2 python3 py/examples/axpy_mpi.py
+srun -n 4 --gpus-per-task=1 python3 py/examples/axpy_mpi.py
+```
+
+`CARBONPY_LIB=/path/to/libcarbonpy.so` picks the MPI build when it is not the one in
+`py/carbon/lib`. `scripts/py-mpi-cuda12.sh` does everything in the `carbon-cuda:local` image
+(`docker/Dockerfile.cuda`): it builds Warp and the MPI `libcarbonpy` under `build-mpi-py/`,
+then runs `mpirun -np ${NP:-2}`. Each rank checks only the z-slab it owns, and the ranks
+agree on one PASS / FAIL. axpy reads only the local cell, so no field data crosses ranks; halo
+exchanges over NCCL start once a kernel uses `loader.read_stencil`.
 
 ## Limitations vs C++
 
