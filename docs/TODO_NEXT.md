@@ -1,13 +1,14 @@
 # Warp bindings: deferred work
 
 Items from the 2026-12 review of the Python/Warp binding layer that were not fixed in that
-pass. Paths are relative to `carbon/`; line numbers are as of the review.
+pass. Paths are relative to `carbon/`; line numbers are as of the structure refactor that
+followed the review.
 
 ## Correctness
 
 - **Mgrid cross-level reads are unguarded.** `carbon_mgrid_parent_read_*` and
   `carbon_mgrid_child_read_*` in `libcarbonpy/include/carbonpy/warp_mgrid.h` (parent read
-  from line ~114, child read from ~246, one copy per dtype) index
+  from line ~73, child read from ~205, one copy per dtype) index
   `parent_block_id_ptr[block_idx]` / `child_block_id_ptr[...]` without checking for
   `kMgridInvalidBlockIdx`. Calling `read_parent` on a voxel with no parent (or `read_child`
   where no child exists) reads out of bounds. XLB guards with `has_parent` / `has_child`,
@@ -31,7 +32,7 @@ pass. Paths are relative to `carbon/`; line numbers are as of the review.
   `data_view` but always embed the Standard-view span. Harmless now because only
   `set_from_thread` reads the per-view fields (`iter_block_count`, `iter_block_offset`), and
   it uses the per-view span passed as kernel argument 0. Fix: pass `int_to_view(data_view)`
-  to the span fill, and update the "Standard-view span" comments in `carbonpy.h` and
+  to the span fill, and update the "Standard-view span" comment on the Block partition in
   `warp_partition_types.h`.
 - **Block brick size is hardcoded twice.** `kBlockMemX/Y/Z = 8` and the 16-word bitmask in
   `warp_block.h` ignore `span.mem_*`, which `block.cpp` fills from `SBlock::MemX/Y/Z`.

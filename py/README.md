@@ -115,8 +115,8 @@ Loader calls:
 | `loader.array([a0, a1, ...])` | A `wp.array` per GPU (a single array on one GPU) as a kernel argument; no skeleton dependency. |
 | `loader.value(x, dtype=None)` | A scalar or vector as a runtime argument; `kernel.set(name=v)` updates it (by its compute-body name) without recompiling. |
 
-Handles are partitions; their operations are methods (also available as free functions in
-`carbon.ops`, which bind to `carbon_warp::ops` in the native headers):
+Handles are partitions, and their operations are methods only. The methods bind to
+`carbon_warp::ops` in the native headers:
 
 - all grids: `read(idx, c)`, `write(idx, c, v)`, `global_idx(idx)`, `neighbour(idx, dx, dy, dz, c)`,
   `read_ngh(idx, dx, dy, dz, c, alt)`, `read_ngh(idx, carbon.ops.ngh_idx(dx, dy, dz), c, alt, valid)`
@@ -125,7 +125,10 @@ Handles are partitions; their operations are methods (also available as free fun
   `has_finer_ngh(idx, ngh)`, `lbm_read_coarser_ngh(idx, ngh, c, alt, valid)`, `mres_lbm_store_op(idx, c, ngh, v)`
   (the last two are not available on `uint8` fields). On a multires level `L`, `global_idx` is in
   finest-level coordinates: the level-local coordinate times `ref_factor**L`.
-- `carbon.ops.get_x/get_y/get_z(global_idx)` return `int32` coordinates.
+- The free functions in `carbon.ops` are `get_x/get_y/get_z(global_idx)`, which return `int32`
+  coordinates, `ngh_idx(dx, dy, dz)`, and `value(nv)` / `value_or(nv, alt)` / `valid(nv)` on the
+  result of `neighbour`. `carbon.ops.set_from_thread` exists for generated code; compute bodies
+  receive `idx` already set.
 - Every grid stores `float32`, `float64`, `int32`, `int64` and `uint8` fields with 1, 2, 3, 4, 7,
   9, 15, 19 or 27 components.
 

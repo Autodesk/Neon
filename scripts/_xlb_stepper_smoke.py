@@ -1,7 +1,7 @@
 """Single-res IncompressibleNavierStokesStepper on the Carbon backend.
 
 Drives the ported ``_construct_neon`` / ``prepare_skeleton`` / ``neon_launch``
-path (carbon.kernel + carbon.Skeleton + carbon.ops + uint8 masks) end to
+path (carbon.kernel + carbon.Skeleton + partition methods + uint8 masks) end to
 end. Uses a uniform distribution init (BGK-stable: relaxes to equilibrium and
 stays finite) so the check is a strict "no NaN/Inf, populations in range" gate
 over every device's owned cells.
