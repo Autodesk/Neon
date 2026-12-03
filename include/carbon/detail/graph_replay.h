@@ -34,6 +34,12 @@
  * @ref carbon::Skeleton only builds the stream list for the intra-process path
  * and otherwise falls back to eager launch.
  *
+ * Capture freezes host-side issue state (kernel args, reduction slot indices /
+ * @c view_cursor , etc.). Values that must change every replay — notably
+ * replicated-combine inbox epochs — belong on the device (see
+ * @c publish_combine_kernel 's epoch counter), not as host integers captured
+ * into the graph.
+ *
  * Under the SYCL backend the whole type degrades to a no-op stub whose
  * @ref supported() returns @c false, so callers can reference it unconditionally
  * and branch on @ref supported() at runtime.
@@ -42,6 +48,7 @@
 #include <carbon/detail/backend/cuda_like.h>
 #include <carbon/detail/backend/select.h>
 
+#include <cstddef>
 #include <utility>
 #include <vector>
 
@@ -254,6 +261,206 @@ public:
     (void)streams;
     (void)device_ids;
     (void)enqueue;
+    return false;
+#endif
+  }
+
+  /**
+   * @brief Explicit launch-order graph: one child graph per Launch, dependency
+   *        edges from @p deps_per_launch (indices into the launch list).
+   *
+   * @p capture_streams_per_launch[i] / @p device_ids_per_launch[i] are the
+   * per-GPU streams used to capture launch @p i (fork/join when size > 1).
+   * @p issue_launch(i) must enqueue only that launch's device work (no waits).
+   */
+  template <typename IssueLaunchFn>
+  [[nodiscard]] auto
+  build_stitched(int origin_device,
+                 const std::vector<std::vector<stream_handle>>& capture_streams_per_launch,
+                 const std::vector<std::vector<int>>& device_ids_per_launch,
+                 const std::vector<std::vector<size_t>>& deps_per_launch,
+                 IssueLaunchFn&& issue_launch) -> bool {
+#if CARBON_BACKEND_IS_CUDALIKE
+    reset();
+    const size_t n = capture_streams_per_launch.size();
+    if (n == 0U || device_ids_per_launch.size() != n || deps_per_launch.size() != n) {
+      return false;
+    }
+    if (gpu_set_device(origin_device) != gpu_success) {
+      (void)gpu_get_last_error();
+      return false;
+    }
+
+    auto capture_one = [&](const std::vector<stream_handle>& streams,
+                           const std::vector<int>& device_ids, auto&& enqueue,
+                           gpu_graph_t* out) -> bool {
+      *out = gpu_graph_t{};
+      const size_t ns = streams.size();
+      if (ns == 0U || device_ids.size() != ns) {
+        return false;
+      }
+      const gpu_stream_t origin = streams[0];
+      const int origin_dev = device_ids[0];
+      const bool multi = ns > 1U;
+      gpu_event_t fork_event{};
+      std::vector<gpu_event_t> join_events;
+      auto destroy_events = [&]() noexcept {
+        if (multi) {
+          (void)gpu_event_destroy(fork_event);
+          for (gpu_event_t e : join_events) {
+            (void)gpu_event_destroy(e);
+          }
+        }
+      };
+      if (multi) {
+        if (gpu_set_device(origin_dev) != gpu_success ||
+            gpu_event_create_with_flags(&fork_event, gpu_event_disable_timing) != gpu_success) {
+          (void)gpu_get_last_error();
+          return false;
+        }
+        join_events.reserve(ns - 1U);
+        for (size_t i = 1; i < ns; ++i) {
+          gpu_event_t e{};
+          if (gpu_set_device(device_ids[i]) != gpu_success ||
+              gpu_event_create_with_flags(&e, gpu_event_disable_timing) != gpu_success) {
+            (void)gpu_get_last_error();
+            (void)gpu_event_destroy(fork_event);
+            for (gpu_event_t done : join_events) {
+              (void)gpu_event_destroy(done);
+            }
+            return false;
+          }
+          join_events.push_back(e);
+        }
+      }
+      const gpu_stream_capture_mode_t mode =
+          multi ? gpu_stream_capture_mode_global : gpu_stream_capture_mode_thread_local;
+      if (gpu_set_device(origin_dev) != gpu_success ||
+          gpu_stream_begin_capture(origin, mode) != gpu_success) {
+        (void)gpu_get_last_error();
+        destroy_events();
+        return false;
+      }
+      if (multi) {
+        (void)gpu_event_record(fork_event, origin);
+        for (size_t i = 1; i < ns; ++i) {
+          (void)gpu_set_device(device_ids[i]);
+          (void)gpu_stream_wait_event(streams[i], fork_event, 0U);
+        }
+        (void)gpu_set_device(origin_dev);
+      }
+      gpu_graph_t graph{};
+      try {
+        enqueue();
+      } catch (...) {
+        (void)gpu_stream_end_capture(origin, &graph);
+        (void)gpu_get_last_error();
+        destroy_events();
+        throw;
+      }
+      if (multi) {
+        for (size_t i = 1; i < ns; ++i) {
+          (void)gpu_set_device(device_ids[i]);
+          (void)gpu_event_record(join_events[i - 1U], streams[i]);
+        }
+        (void)gpu_set_device(origin_dev);
+        for (gpu_event_t e : join_events) {
+          (void)gpu_stream_wait_event(origin, e, 0U);
+        }
+      }
+      const gpu_error_t end_err = gpu_stream_end_capture(origin, &graph);
+      destroy_events();
+      if (end_err != gpu_success) {
+        (void)gpu_get_last_error();
+        return false;
+      }
+      *out = graph;
+      return true;
+    };
+
+    gpu_graph_t parent{};
+    if (gpu_graph_create(&parent, 0U) != gpu_success) {
+      (void)gpu_get_last_error();
+      return false;
+    }
+    std::vector<gpu_graph_node_t> nodes(n);
+    std::vector<gpu_graph_t> children;
+    children.reserve(n);
+    bool ok = true;
+    for (size_t i = 0; i < n; ++i) {
+      gpu_graph_t child{};
+      try {
+        ok = capture_one(capture_streams_per_launch[i], device_ids_per_launch[i],
+                         [&] { issue_launch(i); }, &child);
+      } catch (...) {
+        for (gpu_graph_t g : children) {
+          (void)gpu_graph_destroy(g);
+        }
+        (void)gpu_graph_destroy(parent);
+        throw;
+      }
+      if (!ok) {
+        for (gpu_graph_t g : children) {
+          (void)gpu_graph_destroy(g);
+        }
+        (void)gpu_graph_destroy(parent);
+        (void)gpu_get_last_error();
+        return false;
+      }
+      children.push_back(child);
+      std::vector<gpu_graph_node_t> deps;
+      deps.reserve(deps_per_launch[i].size());
+      for (size_t d : deps_per_launch[i]) {
+        if (d >= i) {
+          ok = false;
+          break;
+        }
+        deps.push_back(nodes[d]);
+      }
+      if (!ok ||
+          gpu_graph_add_child_graph_node(&nodes[i], parent, deps.empty() ? nullptr : deps.data(),
+                                         deps.size(), child) != gpu_success) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) {
+      for (gpu_graph_t g : children) {
+        (void)gpu_graph_destroy(g);
+      }
+      (void)gpu_graph_destroy(parent);
+      (void)gpu_get_last_error();
+      return false;
+    }
+    gpu_graph_node_t sink{};
+    if (gpu_graph_add_empty_node(&sink, parent, nodes.data(), nodes.size()) != gpu_success) {
+      for (gpu_graph_t g : children) {
+        (void)gpu_graph_destroy(g);
+      }
+      (void)gpu_graph_destroy(parent);
+      (void)gpu_get_last_error();
+      return false;
+    }
+    gpu_graph_exec_t exec{};
+    const gpu_error_t inst_err = gpu_graph_instantiate(&exec, parent);
+    for (gpu_graph_t g : children) {
+      (void)gpu_graph_destroy(g);
+    }
+    (void)gpu_graph_destroy(parent);
+    if (inst_err != gpu_success) {
+      (void)gpu_get_last_error();
+      return false;
+    }
+    exec_ = exec;
+    device_id_ = origin_device;
+    ready_ = true;
+    return true;
+#else
+    (void)origin_device;
+    (void)capture_streams_per_launch;
+    (void)device_ids_per_launch;
+    (void)deps_per_launch;
+    (void)issue_launch;
     return false;
 #endif
   }

@@ -214,15 +214,15 @@ main() {
     return EXIT_FAILURE;
   }
   const double expected_double = host_reference_sum_double(kWidth, kHeight, kDepth);
-  const double rel_dev = std::fabs(d_dev.host_value() - expected_double) /
-                         std::fmax(1.0, std::fabs(expected_double));
+  const double rel_dev =
+      std::fabs(d_dev.host_value() - expected_double) / std::fmax(1.0, std::fabs(expected_double));
   const double rel_atomic = std::fabs(d_atomic.host_value() - expected_double) /
                             std::fmax(1.0, std::fabs(expected_double));
   if (rel_dev > 1.0e-9 || rel_atomic > 1.0e-9) {
-    CARBON_LOG_ERROR("test_reduce_atomic: double mismatch dev={} atomic={} expected={} "
-                     "(rel dev={}, atomic={})",
-                     d_dev.host_value(), d_atomic.host_value(), expected_double, rel_dev,
-                     rel_atomic);
+    CARBON_LOG_ERROR(
+        "test_reduce_atomic: double mismatch dev={} atomic={} expected={} "
+        "(rel dev={}, atomic={})",
+        d_dev.host_value(), d_atomic.host_value(), expected_double, rel_dev, rel_atomic);
     return EXIT_FAILURE;
   }
 

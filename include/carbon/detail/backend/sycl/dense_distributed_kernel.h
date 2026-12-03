@@ -31,9 +31,8 @@ template <typename F>
 concept dense_kernel_fn = dense_kernel_fn_for<F, Span>;
 
 template <typename F>
-concept dense_distributed_kernel_fn =
-    dense_kernel_fn_for<F, TypedSpan<StorageKind::Slab>> &&
-    dense_kernel_fn_for<F, TypedSpan<StorageKind::Pencil>> &&
-    dense_kernel_fn_for<F, TypedSpan<StorageKind::Brick>>;
+concept dense_distributed_kernel_fn = dense_kernel_fn_for<F, TypedSpan<StorageKind::Slab>> &&
+                                      dense_kernel_fn_for<F, TypedSpan<StorageKind::Pencil>> &&
+                                      dense_kernel_fn_for<F, TypedSpan<StorageKind::Brick>>;
 
 }  // namespace carbon::detail::dense_distributed

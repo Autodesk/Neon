@@ -74,7 +74,7 @@
 //                                DOT on stdout (one block per Skeleton).
 //   --dot-out prefix             Write launch-matrix DOT + launch-order listings
 //                                for init / iter_pre / iter_post as
-//                                prefix_<tag>.dot / .txt (plus _streams.dot).
+//                                prefix_<tag>.dot / .txt.
 //   --dot-matrix                 With --dot-out, also write kernel-list DOT
 //                                (prefix_<tag>_kernels.dot).
 //   --help                       Print this help and exit.
@@ -183,7 +183,7 @@ build_cli(Options& opts) -> clipp::group {
        "Dump inferred main-loop Skeleton DAGs as GraphViz DOT on stdout"),
       (option("--dot-out") & value("prefix", opts.dot_out_prefix)) %
           "Write launch-matrix DOT + launch-order files as prefix_<tag>.dot / .txt "
-          "(plus _streams.dot; tag = init | iter_pre | iter_post)",
+          "(tag = init | iter_pre | iter_post)",
       (option("--dot-matrix").set(opts.dot_matrix) %
        "With --dot-out, also write kernel-list DOT files"));
 }
@@ -656,9 +656,6 @@ run_cg(Grid& grid,
         const std::string base = opts.dot_out_prefix + "_" + tag;
         if (!sk.export_launch_matrix_dot_file(base + ".dot", std::string{"cg_"} + tag)) {
           CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}.dot", base);
-        }
-        if (!sk.export_streams_dot_file(base + "_streams.dot", std::string{"cg_"} + tag)) {
-          CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}_streams.dot", base);
         }
         if (!sk.export_launch_order_file(base + ".txt")) {
           CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}.txt", base);

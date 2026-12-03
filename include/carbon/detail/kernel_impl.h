@@ -93,6 +93,50 @@ namespace detail {
 class KernelImpl;
 
 /**
+ * Host-side rendezvous between the per-GPU threads of the graph-level executor
+ * (@ref SkeletonExecutor::GraphLevel ) for one schedule step.
+ *
+ * Each GPU's thread issues only its own GPU's work. Before a thread issues a
+ * @c cudaStreamWaitEvent on an event recorded by another GPU's thread, the record must
+ * already have happened on the host (a wait on a not-yet-recorded event is a silent
+ * no-op). A kernel therefore calls @ref arrive after recording the events of a phase and
+ * @ref wait before waiting on another GPU's events of that phase.
+ */
+class GpuRendezvous {
+public:
+  /** Phases available per step. */
+  static constexpr size_t kPhases = 2U;
+
+  virtual ~GpuRendezvous() = default;
+
+  /** Mark @p phase reached by @p gpu (release). */
+  virtual auto
+  arrive(size_t phase,
+         size_t gpu) const noexcept -> void = 0;
+
+  /**
+   * Block until @p gpu has reached @p phase (acquire). Throws if another thread aborted
+   * the run.
+   */
+  virtual auto
+  wait(size_t phase,
+       size_t gpu) const -> void = 0;
+
+  /**
+   * True when the step must also synchronise every GPU's host thread, because a later
+   * step relies on it to order host-side work (see @c Skeleton::compile_graph_level_plan_ ).
+   */
+  [[nodiscard]] virtual auto
+  host_fan_in() const noexcept -> bool = 0;
+
+protected:
+  GpuRendezvous() = default;
+  GpuRendezvous(const GpuRendezvous&) = default;
+  auto
+  operator=(const GpuRendezvous&) -> GpuRendezvous& = default;
+};
+
+/**
  * Child kernels of a composite kernel (@ref KernelImpl::expand ) and the order between them.
  *
  * Node ids: @ref kHead and @ref kTail are the dummy start and end, child @c i (as returned by
@@ -184,6 +228,33 @@ public:
     log::throw_with_log<std::logic_error>(
         "KernelImpl::launch_reduction_phase: kernel '{}' does not support ReduceLaunchMode",
         name());
+  }
+
+  /**
+   * @brief Whether @ref launch_gpu supports @p mode . Default @c false : the graph-level
+   *        executor then issues the whole launch from one thread between host barriers.
+   */
+  [[nodiscard]] virtual auto
+  per_gpu_capable(reduce::ReduceLaunchMode /*mode*/) const noexcept -> bool {
+    return false;
+  }
+
+  /**
+   * @brief Issue GPU @p gpu 's share of one launch (graph-level executor).
+   *
+   * Called concurrently from one host thread per GPU, each with its device current; the
+   * union over every GPU must be equivalent to @ref launch / @ref launch_reduction_phase .
+   * Work that orders against another GPU synchronises through @p rendezvous . Only
+   * called when @ref per_gpu_capable returns @c true for @p mode .
+   */
+  virtual auto
+  launch_gpu(const ::carbon::Stream& /*stream*/,
+             DataView /*view*/,
+             reduce::ReduceLaunchMode /*mode*/,
+             size_t /*gpu*/,
+             const GpuRendezvous& /*rendezvous*/) -> void {
+    log::throw_with_log<std::logic_error>(
+        "KernelImpl::launch_gpu: kernel '{}' has no per-GPU launch", name_);
   }
 
   /**
@@ -339,6 +410,17 @@ public:
   auto
   launch_on_host(const ::carbon::Stream& /*stream*/,
                  DataView /*view*/) -> void override {}
+
+  [[nodiscard]] auto
+  per_gpu_capable(reduce::ReduceLaunchMode /*mode*/) const noexcept -> bool override {
+    return true;
+  }
+  auto
+  launch_gpu(const ::carbon::Stream& /*stream*/,
+             DataView /*view*/,
+             reduce::ReduceLaunchMode /*mode*/,
+             size_t /*gpu*/,
+             const GpuRendezvous& /*rendezvous*/) -> void override {}
 
   [[nodiscard]] auto
   runs_on_device() const noexcept -> bool override {

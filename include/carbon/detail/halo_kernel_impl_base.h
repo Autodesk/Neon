@@ -38,6 +38,7 @@
 #include <carbon/detail/kernel_impl.h>
 #include <carbon/system.h>
 
+#include <concepts>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -149,6 +150,31 @@ public:
     halo_(stream);
   }
 
+  /** Per-GPU issue when the halo family provides @c issue_gpu and has no cross-rank entries. */
+  [[nodiscard]] auto
+  per_gpu_capable(reduce::ReduceLaunchMode /*mode*/) const noexcept -> bool override {
+    if constexpr (has_issue_gpu_) {
+      return halo_.dist_entry_count() == 0U;
+    } else {
+      return false;
+    }
+  }
+
+  auto
+  launch_gpu(const ::carbon::Stream& stream,
+             DataView view,
+             reduce::ReduceLaunchMode mode,
+             size_t gpu,
+             const GpuRendezvous& rendezvous) -> void override {
+    if constexpr (has_issue_gpu_) {
+      (void)view;
+      (void)mode;
+      halo_.issue_gpu(stream, gpu, rendezvous);
+    } else {
+      KernelImpl::launch_gpu(stream, view, mode, gpu, rendezvous);
+    }
+  }
+
   /**
    * @brief CPU-side halo exchange — @c std::memcpy between adjacent slabs' /
    *        bricks' host mirrors. See the wrapped halo's @c launch_on_host
@@ -190,6 +216,14 @@ public:
   }
 
 private:
+  // clang-format off
+  static constexpr bool has_issue_gpu_ =
+      requires(const HaloT& h, const ::carbon::Stream& s, const GpuRendezvous& r) {
+        h.issue_gpu(s, size_t{0}, r);
+        { h.dist_entry_count() } -> std::convertible_to<size_t>;
+      };
+  // clang-format on
+
   HaloT halo_{};
   std::vector<AccessToken> tokens_{};
 };

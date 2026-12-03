@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -413,34 +414,28 @@ run_parallel_sibling_subtest(carbon::System& sys,
     return false;
   }
 
-  // ---------- DOT export ----------
+  // ---------- DOT export (launch matrix) ----------
   //
   // The exporter is an inspection / diagnostics surface, not a perf path, so we
   // assert on substring presence rather than parse the full GraphViz syntax. We
   // want to see:
   //   - the digraph header with the user-supplied graph name;
-  //   - per-stream cluster scopes (subgraph cluster_stream_0 / 1);
-  //   - all three kernel labels (uv, xy, combine) with DataView tags;
-  //   - schedule execution-order edges and cross-stream wait styling.
-  const std::string dot = sk.export_streams_dot("sibling_pipeline");
+  //   - stream 0 / stream 1 columns;
+  //   - all three kernel labels (uv, xy, combine);
+  //   - cross-stream event sync arrows (constraint=false).
+  const std::string dot = sk.export_launch_matrix_dot("sibling_pipeline");
   auto contains = [&dot](std::string_view needle) -> bool {
     return dot.find(needle) != std::string::npos;
   };
 
   for (std::string_view needle :
-       {"digraph sibling_pipeline {", "subgraph cluster_stream_0", "subgraph cluster_stream_1",
-        " uv\\n[compute/standard]", " xy\\n[compute/standard]", " combine\\n[compute/standard]",
-        "label=\"order\"", "s0 -> s1", "s1 -> s2"}) {
+       {"digraph sibling_pipeline {", "<B>stream 0</B>", "<B>stream 1</B>", "<B>uv</B>",
+        "<B>xy</B>", "<B>combine</B>", "compute &#183; standard", "constraint=false"}) {
     if (!contains(needle)) {
       CARBON_LOG_ERROR("test_skeleton: DOT export missing expected substring [{}]; got:\n{}",
                        needle, dot);
       return false;
     }
-  }
-  if (dot.find("style=dashed") == std::string::npos || !contains("-> wait #")) {
-    CARBON_LOG_ERROR("test_skeleton: DOT export missing cross-stream wait edge styling; got:\n{}",
-                     dot);
-    return false;
   }
 
   for (int it = 0; it < kSiblingIters; ++it) {
@@ -522,17 +517,15 @@ run_profile_subtest(carbon::System& sys,
   }
   if (phases[0].steps.size() != 1U || phases[1].steps.size() != 2U ||
       phases[2].steps.size() != 1U) {
-    CARBON_LOG_ERROR(
-        "test_skeleton: profile expected phase sizes [1, 2, 1], got [{}, {}, {}]",
-        phases[0].steps.size(), phases[1].steps.size(), phases[2].steps.size());
+    CARBON_LOG_ERROR("test_skeleton: profile expected phase sizes [1, 2, 1], got [{}, {}, {}]",
+                     phases[0].steps.size(), phases[1].steps.size(), phases[2].steps.size());
     return false;
   }
   if (phases[0].steps[0].name != "seed" || phases[1].steps[0].name != "left" ||
       phases[1].steps[1].name != "right" || phases[2].steps[0].name != "join") {
-    CARBON_LOG_ERROR(
-        "test_skeleton: profile phase labels mismatch: [{}, {}+{}, {}]",
-        phases[0].steps[0].name, phases[1].steps[0].name, phases[1].steps[1].name,
-        phases[2].steps[0].name);
+    CARBON_LOG_ERROR("test_skeleton: profile phase labels mismatch: [{}, {}+{}, {}]",
+                     phases[0].steps[0].name, phases[1].steps[0].name, phases[1].steps[1].name,
+                     phases[2].steps[0].name);
     return false;
   }
   for (const auto& phase : phases) {
@@ -1135,6 +1128,140 @@ run_auto_halo_subtest(carbon::System& sys,
       CARBON_LOG_ERROR("test_skeleton: TwoWayExtended OCC parity vs None failed");
       return false;
     }
+
+    // Neon Two-way scheduling hint: the Internal map-forward half (twe_post) must
+    // be issued before auto_halo so it can overlap the exchange.
+    {
+      carbon::Skeleton::Options twe_opts{carbon::OverlapMode::TwoWayExtended};
+      carbon::Skeleton sk_order(sys, sys.stream(), twe_opts);
+      sk_order.add(build_copy_kernel(dense, seed_b, work_b, "twe_pre_order"));
+      sk_order.add(build_stencil_avg(work_b, mid_b, "twe_stencil_order"));
+      sk_order.add(build_copy_kernel(dense, mid_b, out_b, "twe_post_order"));
+      sk_order.compile();
+      const std::string order = sk_order.export_launch_order();
+      const auto pos_post_i = order.find("twe_post_order [compute/internal]");
+      const auto pos_halo = order.find("auto_halo_");
+      if (pos_post_i == std::string::npos || pos_halo == std::string::npos ||
+          pos_post_i > pos_halo) {
+        CARBON_LOG_ERROR(
+            "test_skeleton: TwoWayExtended Internal map-forward must launch before halo\n{}",
+            order);
+        return false;
+      }
+    }
+  }
+
+  // ----- H. NeonBfs parity vs OverlapMode::None for Standard / Extended / TwoWay -----
+  {
+    auto run_bfs_parity = [&](carbon::OverlapMode mode, const char* tag) -> bool {
+      auto seed_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_seed_a_") + tag);
+      auto seed_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_seed_b_") + tag);
+      auto work_a = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_work_a_") + tag);
+      auto work_b = dense.newField<float, 1>(carbon::MemorySide::HostDevice,
+                                             std::string("bfs_work_b_") + tag);
+      auto mid_a =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_mid_a_") + tag);
+      auto mid_b =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_mid_b_") + tag);
+      auto out_a =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_out_a_") + tag);
+      auto out_b =
+          dense.newField<float, 1>(carbon::MemorySide::HostDevice, std::string("bfs_out_b_") + tag);
+      init_with_sentinel_halo(dense, seed_a);
+      init_with_sentinel_halo(dense, seed_b);
+      for (auto* f : {&work_a, &work_b, &mid_a, &mid_b, &out_a, &out_b}) {
+        fill_storage_host(dense, *f, [](int64_t, int64_t, int64_t) {
+          return kSentinel;
+        });
+      }
+      carbon::Stream s_a = sys.stream();
+      carbon::Stream s_b = sys.stream();
+      if (!upload_field(sys, seed_a, s_a) || !upload_field(sys, seed_b, s_b) ||
+          !upload_field(sys, work_a, s_a) || !upload_field(sys, work_b, s_b) ||
+          !upload_field(sys, mid_a, s_a) || !upload_field(sys, mid_b, s_b) ||
+          !upload_field(sys, out_a, s_a) || !upload_field(sys, out_b, s_b) ||
+          !sync_stream(s_a, "BFS parity upload a") || !sync_stream(s_b, "BFS parity upload b")) {
+        return false;
+      }
+      auto build_stencil_avg = [&](carbon::Dense::Field<float, 1>& fin,
+                                   carbon::Dense::Field<float, 1>& fout, std::string name) {
+        return carbon::Kernel::compute(
+            dense,
+            [&fin, &fout](carbon::KernelLoader& loader) {
+              const auto in = loader.read_stencil(fin);
+              const auto out = loader.write(fout);
+              return [in, out] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
+                const carbon::NeighbourValue<float> xp = in.neighbour(s, idx, {1, 0, 0}, 0);
+                const carbon::NeighbourValue<float> xm = in.neighbour(s, idx, {-1, 0, 0}, 0);
+                const carbon::NeighbourValue<float> yp = in.neighbour(s, idx, {0, 1, 0}, 0);
+                const carbon::NeighbourValue<float> ym = in.neighbour(s, idx, {0, -1, 0}, 0);
+                const carbon::NeighbourValue<float> zp = in.neighbour(s, idx, {0, 0, 1}, 0);
+                const carbon::NeighbourValue<float> zm = in.neighbour(s, idx, {0, 0, -1}, 0);
+                const float self = in.read(s, idx, 0);
+                const bool all_valid =
+                    xp.valid && xm.valid && yp.valid && ym.valid && zp.valid && zm.valid;
+                if (!all_valid) {
+                  out.write(s, idx, 0, self);
+                  return;
+                }
+                const float sum = xp.value + xm.value + yp.value + ym.value + zp.value + zm.value;
+                out.write(s, idx, 0, sum * (1.0F / 6.0F));
+              };
+            },
+            std::move(name),
+            /*shared_mem=*/0U);
+      };
+
+      carbon::Skeleton sk_a(sys, s_a, carbon::Skeleton::Options{carbon::OverlapMode::None});
+      sk_a.add(build_copy_kernel(dense, seed_a, work_a, std::string("bfs_pre_none_") + tag));
+      sk_a.add(build_stencil_avg(work_a, mid_a, std::string("bfs_stencil_none_") + tag));
+      sk_a.add(build_copy_kernel(dense, mid_a, out_a, std::string("bfs_post_none_") + tag));
+
+      carbon::Skeleton::Options bfs_opts{mode};
+      bfs_opts.scheduler = carbon::SchedulerKind::NeonBfs;
+      carbon::Skeleton sk_b(sys, s_b, bfs_opts);
+      sk_b.add(build_copy_kernel(dense, seed_b, work_b, std::string("bfs_pre_") + tag));
+      sk_b.add(build_stencil_avg(work_b, mid_b, std::string("bfs_stencil_") + tag));
+      sk_b.add(build_copy_kernel(dense, mid_b, out_b, std::string("bfs_post_") + tag));
+
+      try {
+        for (int it = 0; it < 4; ++it) {
+          sk_a.run();
+          sk_b.run();
+        }
+        sk_a.wait();
+        sk_b.wait();
+      } catch (const std::exception& e) {
+        CARBON_LOG_ERROR("test_skeleton: NeonBfs {} parity run threw: {}", tag, e.what());
+        return false;
+      }
+      if (!download_field(sys, out_a, s_a) || !download_field(sys, out_b, s_b) ||
+          !sync_stream(s_a, "BFS parity download a") ||
+          !sync_stream(s_b, "BFS parity download b")) {
+        return false;
+      }
+      if (!compare_fields(dense, out_a, out_b)) {
+        CARBON_LOG_ERROR("test_skeleton: NeonBfs {} parity vs None failed", tag);
+        return false;
+      }
+      // Widest data-level for this OCC graph is small (Internal || halo/Boundary).
+      // Allow +1 for a dedicated High-priority halo stream beyond the Normal budget.
+      if (sk_b.num_streams() > 4U) {
+        CARBON_LOG_ERROR("test_skeleton: NeonBfs {} unexpected stream count {} (expected <= 4)",
+                         tag, sk_b.num_streams());
+        return false;
+      }
+      return true;
+    };
+
+    if (!run_bfs_parity(carbon::OverlapMode::Standard, "std") ||
+        !run_bfs_parity(carbon::OverlapMode::Extended, "ext") ||
+        !run_bfs_parity(carbon::OverlapMode::TwoWayExtended, "twe")) {
+      return false;
+    }
   }
 
   return true;
@@ -1506,8 +1633,8 @@ main() {
   // time, so renaming a Field via Field::set_name AFTER add() does NOT
   // retroactively rewrite existing tokens. Two paths handle this:
   //   - The "rename then add MORE kernels" path is automatic — the new
-  //     tokens carry the new name and export_dot's uid_to_label map
-  //     prefers the most recent non-empty name.
+  //     tokens carry the new name and export_kernel_list_dot's uid_to_label
+  //     map prefers the most recent non-empty name.
   //   - The "rename AFTER all kernels are added" path goes through
   //     Skeleton::set_field_label as the explicit override.
   // This subtest covers both.
@@ -1523,7 +1650,7 @@ main() {
     fb.set_name("fb_renamed_via_set_name");
     sk_dot.add(build_copy_kernel(dense, fb, fa, "rename_swap"));
 
-    const std::string dot_path1 = sk_dot.export_streams_dot();
+    const std::string dot_path1 = sk_dot.export_kernel_list_dot();
     if (dot_path1.find("fa_renamed_via_set_name") == std::string::npos ||
         dot_path1.find("fb_renamed_via_set_name") == std::string::npos) {
       CARBON_LOG_ERROR(
@@ -1535,7 +1662,7 @@ main() {
     // Path 2: explicit override after all kernels added.
     sk_dot.set_field_label(fa.gpu_buffers().get_uid(), "fa_explicit_override");
     sk_dot.set_field_label(fb.gpu_buffers().get_uid(), "fb_explicit_override");
-    const std::string dot_path2 = sk_dot.export_streams_dot();
+    const std::string dot_path2 = sk_dot.export_kernel_list_dot();
     if (dot_path2.find("fa_explicit_override") == std::string::npos ||
         dot_path2.find("fb_explicit_override") == std::string::npos) {
       CARBON_LOG_ERROR("test_skeleton: DOT export missing set_field_label override");
@@ -1551,7 +1678,7 @@ main() {
 
     // Empty-string clears the override (back to token-snapshot path).
     sk_dot.set_field_label(fa.gpu_buffers().get_uid(), "");
-    const std::string dot_path3 = sk_dot.export_streams_dot();
+    const std::string dot_path3 = sk_dot.export_kernel_list_dot();
     if (dot_path3.find("fa_renamed_via_set_name") == std::string::npos) {
       CARBON_LOG_ERROR(
           "test_skeleton: clearing the override (empty label) did not fall back to "

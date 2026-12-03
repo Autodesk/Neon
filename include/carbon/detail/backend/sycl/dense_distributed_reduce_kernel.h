@@ -81,29 +81,28 @@ launch_dense_reduce_windows(sycl::queue& queue,
     queue.submit([&](sycl::handler& cgh) {
       auto reducer =
           sycl::reduction(out, init, op, sycl::property::reduction::initialize_to_identity{});
-      cgh.parallel_for(sycl::range<1>(static_cast<size_t>(total_cells)), reducer,
-                       [=](sycl::id<1> i, auto& red) {
-                         const int64_t flat = static_cast<int64_t>(i[0]);
-                         int window_index = 0;
-                         int64_t local = flat;
-                         for (; window_index < windows.count; ++window_index) {
-                           const int64_t volume = windows.windows[window_index].volume();
-                           if (local < volume) {
-                             break;
-                           }
-                           local -= volume;
-                         }
-                         if (window_index >= windows.count) {
-                           return;
-                         }
-                         const ViewWindow w = windows.windows[window_index];
-                         const int64_t ix = local % w.extent.x;
-                         const int64_t rest = local / w.extent.x;
-                         const int64_t iy = rest % w.extent.y;
-                         const int64_t iz = rest / w.extent.y;
-                         red.combine(fn(span, Idx(w.origin.x + ix, w.origin.y + iy,
-                                                   w.origin.z + iz)));
-                       });
+      cgh.parallel_for(
+          sycl::range<1>(static_cast<size_t>(total_cells)), reducer, [=](sycl::id<1> i, auto& red) {
+            const int64_t flat = static_cast<int64_t>(i[0]);
+            int window_index = 0;
+            int64_t local = flat;
+            for (; window_index < windows.count; ++window_index) {
+              const int64_t volume = windows.windows[window_index].volume();
+              if (local < volume) {
+                break;
+              }
+              local -= volume;
+            }
+            if (window_index >= windows.count) {
+              return;
+            }
+            const ViewWindow w = windows.windows[window_index];
+            const int64_t ix = local % w.extent.x;
+            const int64_t rest = local / w.extent.x;
+            const int64_t iy = rest % w.extent.y;
+            const int64_t iz = rest / w.extent.y;
+            red.combine(fn(span, Idx(w.origin.x + ix, w.origin.y + iy, w.origin.z + iz)));
+          });
     });
   } catch (const sycl::exception& ex) {
     ::carbon::log::throw_with_log<std::runtime_error>(

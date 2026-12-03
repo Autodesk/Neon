@@ -274,7 +274,7 @@ public:
     }
     reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, view);
     if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
-      const size_t slot = dst.active_slot();
+      const size_t slot = dst.active_slot(view);
       grid_.system().async_copy(dst.device_allocation(view, slot), dst.host_allocation(view, slot),
                                 sizeof(T), stream);
       dst.record_readback_done(view, slot, stream);
@@ -302,7 +302,7 @@ public:
     }
     reduce_stages::run_stage3_cross_rank<T, Op>(grid_.system(), stream, dst, view);
     if (reduce_options_.host_copy == reduce::ReduceHostCopy::Inline) {
-      const size_t slot = dst.active_slot();
+      const size_t slot = dst.active_slot(view);
       grid_.system().async_copy(dst.device_allocation(view, slot), dst.host_allocation(view, slot),
                                 sizeof(T), stream);
       dst.record_readback_done(view, slot, stream);

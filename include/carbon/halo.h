@@ -8,6 +8,7 @@
 #include <carbon/detail/halo_build.h>
 #include <carbon/dist_message.h>
 #include <carbon/logging.h>
+#include <carbon/peer_copy_mode.h>
 #include <carbon/stencil.h>
 #include <carbon/system.h>
 #include <carbon/transfer.h>
@@ -16,8 +17,10 @@
 #include <carbon/dist_transfer.h>
 #endif
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -217,6 +220,12 @@ public:
     return out;
   }
 
+  /** Peer DMA enqueue side for intra copies (@c Put = Neon Fig.8; @c Get = historical). */
+  [[nodiscard]] auto
+  peer_copy_mode() const noexcept -> PeerCopyMode {
+    return peer_mode_;
+  }
+
   /**
    * Issue the halo updates on @p stream. Dispatches the precomputed intra-process
    * @c Transfer<T> followed by the cross-rank @c DistTransfer<T> (the latter only in MPI
@@ -225,34 +234,62 @@ public:
    */
   auto
   operator()(const Stream& stream) const -> void {
-    // Cross-GPU producer fence (see @c StreamGroup::wait_for_all). The intra peer
-    // copies read each pair's SOURCE-GPU owned cells — written by prior compute on
-    // the source GPU's stream — but @c cudaMemcpyPeerAsync enqueued on the
-    // DESTINATION GPU's stream carries no implicit ordering against that source-side
-    // compute. Record every per-GPU stream's current tail and fan-in-wait so each
-    // copy is sequenced behind every GPU's prior writes. Without this the
-    // halo silently reads transient source bytes under cross-GPU timing pressure (a
-    // genuine but contention-masked numerical drift, not just harness contention).
+    // Neighbor-only LR fences (see @c StreamGroup::wait_for_edges), not N×N wait_for_all.
+    // peer_edges_ stores (src_rel, dst_rel) for each unique adjacency direction.
     //
-    // The trailing drain fence is the matching WAR guard: each copy reads the SOURCE
-    // GPU's owned cells from the destination GPU's stream, so the source GPU's next
-    // write to those cells must wait for the copy. A later halo's leading fence only
-    // covers that when another halo sits between the copy and the overwrite (a
-    // two-field ping-pong); a pipeline with one halo per iteration rewrites the field
-    // first. @c fence_event_ / @c drain_event_ are empty for single-GPU / no-halo
-    // layouts, where both blocks are skipped.
+    // Get (enqueue on dst): dst must wait for src's prior writes before the peer DMA;
+    //                       after the copy, src waits for dst (WAR on source cells).
+    // Put (enqueue on src): same-stream FIFO orders producer on src; after the copy,
+    //                       dst waits for src so consumers see completed DMA.
     if (!fence_event_.empty()) {
       fence_event_.record(stream);
-      stream.wait_for_all(fence_event_);
+      if (peer_mode_ == PeerCopyMode::Get) {
+        stream.wait_for_edges(fence_event_, producer_wait_edges_);
+      }
     }
     intra_(stream);
     if (!drain_event_.empty()) {
       drain_event_.record(stream);
-      stream.wait_for_all(drain_event_);
+      if (peer_mode_ == PeerCopyMode::Get) {
+        stream.wait_for_edges(drain_event_, drain_wait_edges_);
+      } else {
+        // Put: consumers on dst wait for src copy completion.
+        stream.wait_for_edges(drain_event_, producer_wait_edges_);
+      }
     }
 #ifdef CARBON_HAVE_MPI_NCCL
     dist_(stream);
 #endif
+  }
+
+  /**
+   * GPU @p gpu 's share of @ref operator() , for the graph-level executor (one host thread
+   * per GPU). @p rendezvous orders this thread's cross-GPU waits after the peer thread's
+   * records: @c Put uses phase 0 (drain), @c Get uses phase 0 (fence) and 1 (drain).
+   * Intra-process only: callers must check @ref dist_entry_count is zero.
+   */
+  template <typename Rendezvous>
+  auto
+  issue_gpu(const Stream& stream,
+            size_t gpu,
+            const Rendezvous& rendezvous) const -> void {
+    const bool fenced = !fence_event_.empty();
+    if (fenced) {
+      stream.record_one(fence_event_, gpu);
+      if (peer_mode_ == PeerCopyMode::Get) {
+        rendezvous.arrive(0U, gpu);
+        wait_edges_gpu_(stream, fence_event_, producer_wait_edges_, gpu, 0U, rendezvous);
+      }
+    }
+    intra_.issue_gpu(stream, gpu);
+    if (!drain_event_.empty()) {
+      stream.record_one(drain_event_, gpu);
+      const size_t phase = peer_mode_ == PeerCopyMode::Get ? 1U : 0U;
+      rendezvous.arrive(phase, gpu);
+      wait_edges_gpu_(stream, drain_event_,
+                      peer_mode_ == PeerCopyMode::Get ? drain_wait_edges_ : producer_wait_edges_,
+                      gpu, phase, rendezvous);
+    }
   }
 
   /**
@@ -328,6 +365,24 @@ public:
   }
 
 private:
+  /** Edges of @p edges whose waiter is @p gpu , each after the producer reached @p phase . */
+  template <typename Rendezvous>
+  static auto
+  wait_edges_gpu_(const Stream& stream,
+                  const Event& events,
+                  const std::vector<std::pair<size_t,
+                                              size_t>>& edges,
+                  size_t gpu,
+                  size_t phase,
+                  const Rendezvous& rendezvous) -> void {
+    for (const auto& [waiter, ev] : edges) {
+      if (waiter == gpu) {
+        rendezvous.wait(phase, ev);
+        stream.wait_one(waiter, events, ev);
+      }
+    }
+  }
+
   /**
    * Per-direction intra-process host halo entry: a single @c std::memcpy of @c count
    * elements of @p T from @c src_slab 's buffer at @c src_offset (in elements) into
@@ -359,6 +414,12 @@ private:
   mutable Event fence_event_{};
   // Same allocation rule as @c fence_event_ ; backs the post-copy drain fence.
   mutable Event drain_event_{};
+  // Sparse (waiter, event) edges for neighbor-only LR barriers. For Get, producer waits
+  // are (dst, src) and drain waits are (src, dst). For Put, producer_wait_edges_ is reused
+  // after the copy as (dst, src) consumer waits.
+  std::vector<std::pair<size_t, size_t>> producer_wait_edges_{};
+  std::vector<std::pair<size_t, size_t>> drain_wait_edges_{};
+  PeerCopyMode peer_mode_{PeerCopyMode::Put};
   std::vector<HostIntraEntry> host_intra_{};
   Stencil stencil_{};
   StencilSemantic semantic_{StencilSemantic::Standard};
@@ -592,12 +653,22 @@ Halo<T,
   }
 
   // ---------- Phase 5: finalise the accumulated entries into Transfer / DistTransfer ----------
-  intra_ = intra.finalise(dense.system());
+  // Default Put matches Neon Fig.8 peeraccess (enqueue on source). Override with
+  // CARBON_PEER_COPY=get to restore the historical destination-side enqueue.
+  peer_mode_ = PeerCopyMode::Put;
+  if (const char* env = std::getenv("CARBON_PEER_COPY")) {
+    if (env[0] == 'g' || env[0] == 'G') {
+      peer_mode_ = PeerCopyMode::Get;
+    } else if (env[0] == 'p' || env[0] == 'P') {
+      peer_mode_ = PeerCopyMode::Put;
+    }
+  }
+  intra_ = intra.finalise(dense.system(), peer_mode_);
 #ifdef CARBON_HAVE_MPI_NCCL
   dist_ = dist.finalise(dense.system(), gpu_buffers);
 #endif
 
-  // ---------- Phase 6: allocate the cross-GPU producer fence ----------
+  // ---------- Phase 6: allocate neighbor-only LR fences + unique peer edges ----------
   // Only multi-local-GPU layouts have intra peer copies that can race the source
   // GPU's prior compute; single-GPU / no-halo layouts leave fence_event_ empty so
   // operator() skips the fence entirely. System::event() is non-const (it appends to
@@ -607,6 +678,21 @@ Halo<T,
     System sys = dense.system();
     fence_event_ = sys.event();
     drain_event_ = sys.event();
+    // Unique (src_slab, dst_slab) adjacency directions from the host mirror table.
+    producer_wait_edges_.clear();
+    drain_wait_edges_.clear();
+    for (const auto& e : host_intra_) {
+      const auto prod = std::make_pair(e.dst_slab, e.src_slab);   // dst waits for src
+      const auto drain = std::make_pair(e.src_slab, e.dst_slab);  // src waits for dst
+      if (std::find(producer_wait_edges_.begin(), producer_wait_edges_.end(), prod) ==
+          producer_wait_edges_.end()) {
+        producer_wait_edges_.push_back(prod);
+      }
+      if (std::find(drain_wait_edges_.begin(), drain_wait_edges_.end(), drain) ==
+          drain_wait_edges_.end()) {
+        drain_wait_edges_.push_back(drain);
+      }
+    }
   }
 }
 

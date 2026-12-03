@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <exception>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace carbon {
 
@@ -179,6 +181,37 @@ public:
    */
   inline auto
   wait_for_all(const EventGroup& events) const -> void;
+
+  /**
+   * @brief Sparse cross-stream waits: only the listed (waiter, event) edges.
+   *
+   * Prefer this over @ref wait_for_all for Dense peer-halo fences: each slab only needs to
+   * wait on its neighbour producer/consumer, not on every GPU (Neon-style LR barrier).
+   * Each edge is @c (waiter_rel, event_rel) — stream[@c waiter] waits for events[@c event].
+   * Empty @p edges or an empty stream group is a no-op. Throws on out-of-range indices or
+   * when @p events.size() != this->size().
+   */
+  inline auto
+  wait_for_edges(const EventGroup& events,
+                 const std::vector<std::pair<size_t,
+                                             size_t>>& edges) const -> void;
+
+  /**
+   * @brief Record @c events[g] on @c stream[g] only (per-GPU share of
+   *        @ref EventGroup::record ). Safe to call concurrently for distinct @p g .
+   */
+  inline auto
+  record_one(EventGroup& events,
+             size_t g) const -> void;
+
+  /**
+   * @brief @c stream[waiter] waits for @c events[ev] (one edge of @ref wait_for_edges ).
+   *        Safe to call concurrently for distinct @p waiter .
+   */
+  inline auto
+  wait_one(size_t waiter,
+           const EventGroup& events,
+           size_t ev) const -> void;
 
 private:
   /** Adopting constructor used by @ref detail::GpuGroup. */
@@ -409,6 +442,142 @@ StreamGroup::wait_for_all(const EventGroup& events) const -> void {
           "StreamGroup::wait_for_all: SYCL queue threw a non-std::exception");
     }
   }
+#endif
+}
+
+inline auto
+StreamGroup::wait_for_edges(const EventGroup& events,
+                            const std::vector<std::pair<size_t,
+                                                        size_t>>& edges) const -> void {
+  if (this->empty() || edges.empty()) {
+    return;
+  }
+  if (this->size() != events.size()) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "StreamGroup::wait_for_edges: size mismatch (streams {} vs events {})", this->size(),
+        events.size());
+  }
+#if CARBON_BACKEND_IS_CUDA
+  cudaError_t first_err = cudaSuccess;
+  for (const auto& [waiter, ev] : edges) {
+    if (waiter >= this->size() || ev >= events.size()) {
+      ::carbon::log::throw_with_log<std::out_of_range>(
+          "StreamGroup::wait_for_edges: edge ({}, {}) out of range (size={})", waiter, ev,
+          this->size());
+    }
+    const cudaError_t err = cudaStreamWaitEvent((*this)[waiter].get(), events[ev].get(), 0);
+    if (err != cudaSuccess && first_err == cudaSuccess) {
+      first_err = err;
+    }
+  }
+  if (first_err != cudaSuccess) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "StreamGroup::wait_for_edges: cudaStreamWaitEvent failed: {} (cudaError {})",
+        cudaGetErrorString(first_err), static_cast<int>(first_err));
+  }
+#elif CARBON_BACKEND_IS_HIP
+  hipError_t first_err = hipSuccess;
+  for (const auto& [waiter, ev] : edges) {
+    if (waiter >= this->size() || ev >= events.size()) {
+      ::carbon::log::throw_with_log<std::out_of_range>(
+          "StreamGroup::wait_for_edges: edge ({}, {}) out of range (size={})", waiter, ev,
+          this->size());
+    }
+    const hipError_t err = hipStreamWaitEvent((*this)[waiter].get(), events[ev].get(), 0);
+    if (err != hipSuccess && first_err == hipSuccess) {
+      first_err = err;
+    }
+  }
+  if (first_err != hipSuccess) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "StreamGroup::wait_for_edges: hipStreamWaitEvent failed: {} (hipError {})",
+        hipGetErrorString(first_err), static_cast<int>(first_err));
+  }
+#elif CARBON_BACKEND_IS_SYCL
+  for (const auto& [waiter, ev] : edges) {
+    if (waiter >= this->size() || ev >= events.size()) {
+      ::carbon::log::throw_with_log<std::out_of_range>(
+          "StreamGroup::wait_for_edges: edge ({}, {}) out of range (size={})", waiter, ev,
+          this->size());
+    }
+    try {
+      std::vector<sycl::event> deps{events[ev].event()};
+      (void)(*this)[waiter].queue().AdaptiveCpp_enqueue_custom_operation(
+          [](sycl::interop_handle&) {
+          },
+          deps);
+    } catch (const std::exception& ex) {
+      ::carbon::log::throw_with_log<std::runtime_error>("StreamGroup::wait_for_edges: SYCL: {}",
+                                                        ex.what());
+    } catch (...) {
+      ::carbon::log::throw_with_log<std::runtime_error>(
+          "StreamGroup::wait_for_edges: SYCL wait threw a non-std::exception");
+    }
+  }
+#endif
+}
+
+inline auto
+StreamGroup::record_one(EventGroup& events,
+                        size_t g) const -> void {
+  if (g >= this->size() || g >= events.size()) {
+    ::carbon::log::throw_with_log<std::out_of_range>(
+        "StreamGroup::record_one: index {} out of range (streams {}, events {})", g, this->size(),
+        events.size());
+  }
+#if CARBON_BACKEND_IS_CUDA
+  const cudaError_t err = cudaEventRecord(events[g].get(), (*this)[g].get());
+  if (err != cudaSuccess) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "StreamGroup::record_one: cudaEventRecord failed: {} (cudaError {})",
+        cudaGetErrorString(err), static_cast<int>(err));
+  }
+#elif CARBON_BACKEND_IS_HIP
+  const hipError_t err = hipEventRecord(events[g].get(), (*this)[g].get());
+  if (err != hipSuccess) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "StreamGroup::record_one: hipEventRecord failed: {} (hipError {})", hipGetErrorString(err),
+        static_cast<int>(err));
+  }
+#elif CARBON_BACKEND_IS_SYCL
+  try {
+    events[g].event() =
+        (*this)[g].queue().AdaptiveCpp_enqueue_custom_operation([](sycl::interop_handle&) {
+        });
+  } catch (const std::exception& ex) {
+    ::carbon::log::throw_with_log<std::runtime_error>("StreamGroup::record_one: SYCL: {}",
+                                                      ex.what());
+  }
+#endif
+}
+
+inline auto
+StreamGroup::wait_one(size_t waiter,
+                      const EventGroup& events,
+                      size_t ev) const -> void {
+#if CARBON_BACKEND_IS_CUDA || CARBON_BACKEND_IS_HIP
+  if (waiter >= this->size() || ev >= events.size()) {
+    ::carbon::log::throw_with_log<std::out_of_range>(
+        "StreamGroup::wait_one: edge ({}, {}) out of range (streams {}, events {})", waiter, ev,
+        this->size(), events.size());
+  }
+#endif
+#if CARBON_BACKEND_IS_CUDA
+  const cudaError_t err = cudaStreamWaitEvent((*this)[waiter].get(), events[ev].get(), 0);
+  if (err != cudaSuccess) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "StreamGroup::wait_one: cudaStreamWaitEvent failed: {} (cudaError {})",
+        cudaGetErrorString(err), static_cast<int>(err));
+  }
+#elif CARBON_BACKEND_IS_HIP
+  const hipError_t err = hipStreamWaitEvent((*this)[waiter].get(), events[ev].get(), 0);
+  if (err != hipSuccess) {
+    ::carbon::log::throw_with_log<std::runtime_error>(
+        "StreamGroup::wait_one: hipStreamWaitEvent failed: {} (hipError {})",
+        hipGetErrorString(err), static_cast<int>(err));
+  }
+#elif CARBON_BACKEND_IS_SYCL
+  wait_for_edges(events, {{waiter, ev}});
 #endif
 }
 

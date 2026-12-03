@@ -4,6 +4,7 @@
 #include <carbon/detail/grid_concepts.h>
 #include <carbon/detail/kernel_impl.h>
 #include <carbon/detail/launch_traits.h>
+#include <carbon/detail/per_gpu_buffer.h>
 #include <carbon/detail/render_launch.h>
 #include <carbon/kernel.h>
 #include <carbon/logging.h>
@@ -65,7 +66,7 @@ public:
 
     const int frame_w = image_->width();
     const int frame_h = image_->height();
-    std::vector<gpu_error_t> launch_errs(n, gpu_success);
+    PerGpuBuffer<gpu_error_t> launch_errs(n, gpu_success);
 #pragma omp parallel for num_threads(static_cast<int>(n)) if (n > 1)
     for (size_t i = 0; i < n; ++i) {
       KernelLoader ctx{i, KernelTarget::Device, KernelLoaderPhase::Launch};

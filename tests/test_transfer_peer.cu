@@ -94,16 +94,15 @@ main() {
     return 1;
   }
 
-  // src(gpu0) -> dst(gpu1) -- peer copy
-  carbon::Transfer<float> peer(sys, src, dst);
-  peer(stream);
+  // src(gpu0) -> dst(gpu1) -- peer Get (historical default: enqueue on dst)
+  carbon::Transfer<float> peer_get(sys, src, dst, carbon::PeerCopyMode::Get);
+  peer_get(stream);
 
-  // dst(gpu1) -> h_dst(host). Same stream[1] as the peer copy above, so stream ordering
+  // dst(gpu1) -> h_dst(host). Same stream[1] as the peer Get above, so stream ordering
   // alone sequences it behind the copy.
   carbon::Transfer<float> download(sys, dst, h_dst_grp);
   download(stream);
 
-  // Walking the whole stream group keeps the test correct if the allocator ever changes.
   try {
     stream.wait();
   } catch (const std::exception& e) {
@@ -115,7 +114,34 @@ main() {
     const float got = h_dst_grp[0].data()[i];
     const float want = h_src_grp[0].data()[i];
     if (got != want) {
-      CARBON_LOG_ERROR("test_transfer_peer: mismatch at i={}: got {}, want {}", i, got, want);
+      CARBON_LOG_ERROR("test_transfer_peer: Get mismatch at i={}: got {}, want {}", i, got, want);
+      return 1;
+    }
+  }
+
+  // Same peer path with Put (enqueue on src) — Neon Fig.8 TransferMode.
+  for (size_t i = 0; i < kCount; ++i) {
+    h_dst_grp[0].data()[i] = -2.0F;
+  }
+  carbon::Transfer<float> peer_put(sys, src, dst, carbon::PeerCopyMode::Put);
+  peer_put(stream);
+  // Put lands on stream[0]; download is on stream[1] — fence dst behind src copy.
+  auto drain = sys.event();
+  drain.record(stream);
+  stream.wait_for_edges(drain, {std::make_pair(size_t{1}, size_t{0})});
+  carbon::Transfer<float> download_put(sys, dst, h_dst_grp);
+  download_put(stream);
+  try {
+    stream.wait();
+  } catch (const std::exception& e) {
+    CARBON_LOG_ERROR("test_transfer_peer: stream.wait after Put failed: {}", e.what());
+    return 1;
+  }
+  for (size_t i = 0; i < kCount; ++i) {
+    const float got = h_dst_grp[0].data()[i];
+    const float want = h_src_grp[0].data()[i];
+    if (got != want) {
+      CARBON_LOG_ERROR("test_transfer_peer: Put mismatch at i={}: got {}, want {}", i, got, want);
       return 1;
     }
   }

@@ -14,8 +14,7 @@
  *                      step-graph rewrite around (halo, stencil) pairs.
  *   - @c compile_allocate_anchor_events_ — start / join events for the
  *                                          per-run bracket on the anchor.
- *   - @c export_streams_dot — stream-cluster GraphViz DOT renderer for the schedule.
- *   - @c export_launch_order — text listing of one @c run iteration's ops.
+ *   - @c export_launch_matrix_dot / @c export_launch_order — schedule visualization.
  *
  * Splitting these out trims @c <carbon/skeleton.h> by ~700 lines of body
  * and removes ~thousand lines of parse work from every consumer TU.
@@ -23,6 +22,8 @@
 
 #include <carbon/access_token.h>
 #include <carbon/data_view.h>
+#include <carbon/detail/nvtx_scope.h>
+#include <carbon/detail/per_gpu_buffer.h>
 #include <carbon/detail/scalar_readback_factory.h>
 #include <carbon/distributed.h>
 #include <carbon/kernel.h>
@@ -30,13 +31,17 @@
 #include <carbon/skeleton.h>
 #include <carbon/system.h>
 
+#include <omp.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -46,6 +51,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -199,29 +205,6 @@ overlap_mode_label(carbon::OverlapMode mode) -> std::string_view {
   return "?";
 }
 
-// Compact Options line for DOT titles (launch matrix / kernel list).
-[[nodiscard]] auto
-skeleton_options_summary(const carbon::Skeleton::Options& opts,
-                         bool region_masks_honoured) -> std::string {
-  std::string out = "overlap=" + std::string{overlap_mode_label(opts.overlap_mode)};
-  if (!region_masks_honoured) {
-    out += " &#183; region_masks=ignored";
-  }
-  if (opts.halo_stream_priority == carbon::StreamPriority::High) {
-    out += " &#183; halo_priority=high";
-  }
-  if (opts.max_streams != 0U) {
-    out += " &#183; max_streams=" + std::to_string(opts.max_streams);
-  }
-  if (opts.use_cuda_graph) {
-    out += " &#183; cuda_graph=on";
-  }
-  if (opts.strict_halo) {
-    out += " &#183; strict_halo";
-  }
-  return out;
-}
-
 // On/off value of a boolean environment switch, or std::nullopt when unset or unrecognised.
 [[nodiscard]] auto
 env_switch(const char* name) -> std::optional<bool> {
@@ -253,6 +236,163 @@ ignore_region_masks_from_env() -> bool {
 [[nodiscard]] auto
 expand_kernel_graphs_from_env() -> bool {
   return env_switch("CARBON_EXPAND_KERNEL_GRAPHS").value_or(true);
+}
+
+// Optional override: CARBON_SKELETON_SCHEDULER=greedy|bfs|neon|neon-bfs
+[[nodiscard]] auto
+scheduler_kind_from_env() -> std::optional<carbon::SchedulerKind> {
+  const char* raw = std::getenv("CARBON_SKELETON_SCHEDULER");
+  if (raw == nullptr) {
+    return std::nullopt;
+  }
+  std::string value(raw);
+  for (char& c : value) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (value == "greedy" || value == "0") {
+    return carbon::SchedulerKind::Greedy;
+  }
+  if (value == "bfs" || value == "neon" || value == "neon-bfs" || value == "neonbfs" ||
+      value == "1") {
+    return carbon::SchedulerKind::NeonBfs;
+  }
+  if (!value.empty()) {
+    CARBON_LOG_WARN("Skeleton: unrecognised CARBON_SKELETON_SCHEDULER value \"{}\"; ignoring it",
+                    raw);
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] auto
+effective_scheduler(const carbon::Skeleton::Options& opts) -> carbon::SchedulerKind {
+  return scheduler_kind_from_env().value_or(opts.scheduler);
+}
+
+// Optional override: CARBON_SKELETON_EXECUTOR=node|graph
+[[nodiscard]] auto
+executor_from_env() -> std::optional<carbon::SkeletonExecutor> {
+  const char* raw = std::getenv("CARBON_SKELETON_EXECUTOR");
+  if (raw == nullptr) {
+    return std::nullopt;
+  }
+  std::string value(raw);
+  for (char& c : value) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (value == "node" || value == "node-level" || value == "0") {
+    return carbon::SkeletonExecutor::NodeLevel;
+  }
+  if (value == "graph" || value == "graph-level" || value == "1") {
+    return carbon::SkeletonExecutor::GraphLevel;
+  }
+  if (!value.empty()) {
+    CARBON_LOG_WARN("Skeleton: unrecognised CARBON_SKELETON_EXECUTOR value \"{}\"; ignoring it",
+                    raw);
+  }
+  return std::nullopt;
+}
+
+// One flag per cache line so GPU threads spinning on different flags do not false-share.
+constexpr size_t kGraphLevelFlagStride = 64U / sizeof(std::uint64_t);
+
+// Skeleton::step_per_gpu_ values.
+constexpr unsigned char kStepCollective = 0U;
+constexpr unsigned char kStepPerGpu = 1U;
+constexpr unsigned char kStepPerGpuFanIn = 2U;
+
+/**
+ * Per-step rendezvous of the graph-level executor. Flag (phase, gpu) holds the run epoch
+ * at which that GPU's thread last reached that phase of this step, so flags never need
+ * resetting between runs.
+ */
+class StepRendezvous final : public carbon::detail::GpuRendezvous {
+public:
+  StepRendezvous(std::uint64_t* flags,
+                 size_t gpus,
+                 std::uint64_t epoch,
+                 const std::atomic<bool>& abort,
+                 bool host_fan_in) noexcept
+      : flags_(flags),
+        gpus_(gpus),
+        epoch_(epoch),
+        abort_(&abort),
+        host_fan_in_(host_fan_in) {}
+
+  [[nodiscard]] auto
+  host_fan_in() const noexcept -> bool override {
+    return host_fan_in_;
+  }
+
+  auto
+  arrive(size_t phase,
+         size_t gpu) const noexcept -> void override {
+    std::atomic_ref<std::uint64_t>(slot_(phase, gpu)).store(epoch_, std::memory_order_release);
+  }
+
+  auto
+  wait(size_t phase,
+       size_t gpu) const -> void override {
+    const std::atomic_ref<std::uint64_t> flag(slot_(phase, gpu));
+    for (size_t spin = 0U; flag.load(std::memory_order_acquire) < epoch_; ++spin) {
+      if (abort_->load(std::memory_order_acquire)) {
+        throw std::runtime_error("Skeleton graph-level executor: aborted by another GPU thread");
+      }
+      if (spin > 1024U) {
+        std::this_thread::yield();
+      }
+    }
+  }
+
+private:
+  [[nodiscard]] auto
+  slot_(size_t phase,
+        size_t gpu) const noexcept -> std::uint64_t& {
+    return flags_[(phase * gpus_ + gpu) * kGraphLevelFlagStride];
+  }
+
+  std::uint64_t* flags_;
+  size_t gpus_;
+  std::uint64_t epoch_;
+  const std::atomic<bool>* abort_;
+  bool host_fan_in_;
+};
+
+[[nodiscard]] auto
+scheduler_kind_label(carbon::SchedulerKind kind) -> std::string_view {
+  switch (kind) {
+    case carbon::SchedulerKind::Greedy:
+      return "greedy";
+    case carbon::SchedulerKind::NeonBfs:
+      return "neon-bfs";
+  }
+  return "?";
+}
+
+// Compact Options line for DOT titles (launch matrix / kernel list).
+[[nodiscard]] auto
+skeleton_options_summary(const carbon::Skeleton::Options& opts,
+                         bool region_masks_honoured) -> std::string {
+  std::string out = "overlap=" + std::string{overlap_mode_label(opts.overlap_mode)};
+  const carbon::SchedulerKind sched = effective_scheduler(opts);
+  if (sched != carbon::SchedulerKind::Greedy) {
+    out += " &#183; scheduler=" + std::string{scheduler_kind_label(sched)};
+  }
+  if (!region_masks_honoured) {
+    out += " &#183; region_masks=ignored";
+  }
+  if (opts.halo_stream_priority == carbon::StreamPriority::High) {
+    out += " &#183; halo_priority=high";
+  }
+  if (opts.max_streams != 0U) {
+    out += " &#183; max_streams=" + std::to_string(opts.max_streams);
+  }
+  if (opts.use_cuda_graph) {
+    out += " &#183; cuda_graph=on";
+  }
+  if (opts.strict_halo) {
+    out += " &#183; strict_halo";
+  }
+  return out;
 }
 
 }  // namespace
@@ -386,6 +526,75 @@ step_graph_topo(const std::vector<StepGraphNode>& nodes) -> std::vector<size_t> 
   return topo;
 }
 
+// Level-synchronous Kahn: each level is the set of nodes whose remaining indegree
+// (data edges, plus hint edges when @p use_hints) is zero after previous levels.
+// Empty when the graph has a cycle. Nodes within a level are sorted by id.
+auto
+step_graph_levels(const std::vector<StepGraphNode>& nodes,
+                  bool use_hints) -> std::vector<std::vector<size_t>> {
+  std::vector<size_t> active_ids;
+  active_ids.reserve(nodes.size());
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    if (nodes[i].active) {
+      active_ids.push_back(i);
+    }
+  }
+
+  std::vector<size_t> indeg(nodes.size(), 0U);
+  for (size_t id : active_ids) {
+    for (size_t s : nodes[id].data_succs) {
+      if (nodes[s].active) {
+        ++indeg[s];
+      }
+    }
+    if (use_hints) {
+      for (size_t s : nodes[id].hint_succs) {
+        if (nodes[s].active) {
+          ++indeg[s];
+        }
+      }
+    }
+  }
+
+  std::vector<std::vector<size_t>> levels;
+  std::vector<size_t> ready;
+  for (size_t id : active_ids) {
+    if (indeg[id] == 0U) {
+      ready.push_back(id);
+    }
+  }
+  std::sort(ready.begin(), ready.end());
+  size_t placed = 0U;
+  while (!ready.empty()) {
+    levels.push_back(ready);
+    placed += ready.size();
+    std::vector<size_t> next;
+    for (size_t id : ready) {
+      auto relax = [&](const std::vector<size_t>& succs) {
+        for (size_t s : succs) {
+          if (!nodes[s].active) {
+            continue;
+          }
+          if (--indeg[s] == 0U) {
+            next.push_back(s);
+          }
+        }
+      };
+      relax(nodes[id].data_succs);
+      if (use_hints) {
+        relax(nodes[id].hint_succs);
+      }
+    }
+    std::sort(next.begin(), next.end());
+    next.erase(std::unique(next.begin(), next.end()), next.end());
+    ready = std::move(next);
+  }
+  if (placed != active_ids.size()) {
+    return {};
+  }
+  return levels;
+}
+
 auto
 step_graph_replace_succ(std::vector<size_t>& succs,
                         size_t from,
@@ -478,23 +687,10 @@ Skeleton::compile() -> void {
 
   compile_prune_syncs_();
 
-  if (options_.use_cuda_graph && region_masks_honoured_ && streams_.size() > 1U) {
-    const bool masked =
-        std::any_of(effective_kernels_.begin(), effective_kernels_.end(), [](const Kernel& k) {
-          const auto& toks = k.impl()->tokens();
-          return std::any_of(toks.begin(), toks.end(), [](const AccessToken& t) {
-            return !t.mask.is_all();
-          });
-        });
-    if (masked) {
-      CARBON_LOG_INFO(
-          "Skeleton::compile: the schedule uses {} streams (region masks expose concurrency), so "
-          "use_cuda_graph falls back to eager launches; set Options::max_streams = 1 to keep a "
-          "capturable single-stream schedule.",
-          streams_.size());
-    }
-  }
+  // Multi-stream OCC + use_cuda_graph is handled by the explicit launch-order
+  // builder in run_graph_ (no longer a compile-time eligibility refusal).
 
+  compile_graph_level_plan_();
   compiled_ = true;
 
   // A recompile rebuilds the schedule (and its streams / events / captured
@@ -584,6 +780,7 @@ Skeleton::check_rank_consistency_() const -> void {
     }
   };
   mix(static_cast<std::uint64_t>(options_.overlap_mode));
+  mix(static_cast<std::uint64_t>(effective_scheduler(options_)));
   mix(options_.max_streams);
   mix(region_masks_honoured_ ? 1U : 0U);
   mix(kernel_graphs_expanded_ ? 1U : 0U);
@@ -810,12 +1007,37 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
   // Expansion appends the children to effective_kernels_.
   const size_t n_kernels = effective_kernels_.size();
 
-  const std::vector<size_t> topo = step_graph_topo(nodes);
-  if (topo.empty() && std::any_of(nodes.begin(), nodes.end(), [](const StepGraphNode& node) {
-        return node.active;
-      })) {
-    log::throw_with_log<std::logic_error>(
-        "Skeleton::compile_step_graph_and_lower_: step graph cycle detected");
+  const bool has_active = std::any_of(nodes.begin(), nodes.end(), [](const StepGraphNode& node) {
+    return node.active;
+  });
+  const SchedulerKind sched = effective_scheduler(options_);
+  const bool neon_bfs = sched == SchedulerKind::NeonBfs;
+
+  // NeonBfs: stream mapping from data-only levels; issue order from data+hint levels.
+  // Greedy: one Kahn topo over data+hint drives both.
+  std::vector<std::vector<size_t>> data_levels;
+  std::vector<size_t> issue_order;
+  if (neon_bfs) {
+    data_levels = step_graph_levels(nodes, /*use_hints=*/false);
+    if (data_levels.empty() && has_active) {
+      log::throw_with_log<std::logic_error>(
+          "Skeleton::compile_step_graph_and_lower_: step graph cycle detected (data levels)");
+    }
+    const std::vector<std::vector<size_t>> hint_levels =
+        step_graph_levels(nodes, /*use_hints=*/true);
+    if (hint_levels.empty() && has_active) {
+      log::throw_with_log<std::logic_error>(
+          "Skeleton::compile_step_graph_and_lower_: step graph cycle detected (hint levels)");
+    }
+    for (const auto& level : hint_levels) {
+      issue_order.insert(issue_order.end(), level.begin(), level.end());
+    }
+  } else {
+    issue_order = step_graph_topo(nodes);
+    if (issue_order.empty() && has_active) {
+      log::throw_with_log<std::logic_error>(
+          "Skeleton::compile_step_graph_and_lower_: step graph cycle detected");
+    }
   }
 
   std::vector<size_t> node_stream(nodes.size(), kNoStream_);
@@ -868,7 +1090,8 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
            !step_graph_hint_preds(nodes, nid).empty();
   };
 
-  auto pick_stream = [&](size_t nid, const std::vector<size_t>& data_preds) -> size_t {
+  auto pick_stream = [&](size_t nid, const std::vector<size_t>& data_preds,
+                         const std::vector<bool>* level_used) -> size_t {
     const KernelKind k_kind = effective_kernels_[nodes[nid].kernel_idx].kind();
     if (k_kind == KernelKind::ScalarReadback) {
       if (copy_stream_idx_ == kNoStream_) {
@@ -898,6 +1121,25 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
         }
       }
     }
+    // NeonBfs: prefer a parent's stream that is still free in this level (saves events).
+    // Greedy skips this — independent siblings of the same parent must not collapse onto
+    // the parent's stream (that would serialise them and break parallel-sibling profiles).
+    if (chosen == kNoStream_ && level_used != nullptr) {
+      for (size_t p : data_preds) {
+        const size_t ps = node_stream[p];
+        if (ps == kNoStream_) {
+          continue;
+        }
+        if (stream_priority_[ps] != StreamPriority::Normal) {
+          continue;
+        }
+        if (ps < level_used->size() && (*level_used)[ps]) {
+          continue;
+        }
+        chosen = ps;
+        break;
+      }
+    }
     if (chosen == kNoStream_) {
       for (size_t s = 0; s < stream_tail.size(); ++s) {
         const size_t tail = stream_tail[s];
@@ -906,6 +1148,9 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
         }
         for (size_t p : data_preds) {
           if (p == tail) {
+            if (level_used != nullptr && s < level_used->size() && (*level_used)[s]) {
+              continue;
+            }
             chosen = s;
             break;
           }
@@ -917,7 +1162,13 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
     }
     if (chosen == kNoStream_) {
       for (size_t s = 0; s < stream_tail.size(); ++s) {
-        if (stream_tail[s] == kNoKernel_ && stream_priority_[s] == StreamPriority::Normal) {
+        if (stream_priority_[s] != StreamPriority::Normal) {
+          continue;
+        }
+        if (level_used != nullptr && s < level_used->size() && (*level_used)[s]) {
+          continue;
+        }
+        if (stream_tail[s] == kNoKernel_ || level_used != nullptr) {
           chosen = s;
           break;
         }
@@ -937,12 +1188,11 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
     return chosen;
   };
 
-  for (size_t nid : topo) {
+  auto assign_and_wire = [&](size_t nid, const std::vector<bool>* level_used) {
     const std::vector<size_t> data_preds = step_graph_data_preds(nodes, nid);
-    const size_t chosen = pick_stream(nid, data_preds);
+    const size_t chosen = pick_stream(nid, data_preds, level_used);
     node_stream[nid] = chosen;
     stream_tail[chosen] = nid;
-
     for (size_t p : data_preds) {
       if (node_stream[p] != chosen) {
         if (node_record_event[p] == kNoEvent_) {
@@ -952,9 +1202,38 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
         node_waits[nid].push_back(node_record_event[p]);
       }
     }
+  };
+
+  if (neon_bfs) {
+    // Stream budget = widest data level (Neon Fig. 5), capped by max_streams when set.
+    size_t width = 0U;
+    for (const auto& level : data_levels) {
+      width = std::max(width, level.size());
+    }
+    size_t budget = std::max<size_t>(1U, width);
+    if (options_.max_streams != 0U) {
+      budget = std::min(budget, options_.max_streams);
+    }
+    while (streams_.size() < budget) {
+      alloc_stream(false);
+    }
+    for (const auto& level : data_levels) {
+      std::vector<bool> level_used(streams_.size(), false);
+      for (size_t nid : level) {
+        assign_and_wire(nid, &level_used);
+        const size_t s = node_stream[nid];
+        if (s < level_used.size()) {
+          level_used[s] = true;
+        }
+      }
+    }
+  } else {
+    for (size_t nid : issue_order) {
+      assign_and_wire(nid, nullptr);
+    }
   }
 
-  for (size_t nid : topo) {
+  for (size_t nid : issue_order) {
     bool needs_record = false;
     for (size_t s : nodes[nid].data_succs) {
       if (!nodes[s].active) {
@@ -972,14 +1251,14 @@ Skeleton::compile_step_graph_and_lower_(const std::vector<std::vector<size_t>>& 
   }
 
   schedule_.clear();
-  schedule_.reserve(topo.size());
+  schedule_.reserve(issue_order.size());
   kernel_stream_.assign(n_kernels, 0U);
   record_event_per_kernel_.assign(n_kernels, kNoEvent_);
   // A split kernel reports the stream of its first-issued half, an expanded composite the stream
   // of its first-issued child.
   std::vector<bool> kernel_stream_set(n_kernels, false);
 
-  for (size_t nid : topo) {
+  for (size_t nid : issue_order) {
     Step step{};
     step.kernel_idx = nodes[nid].kernel_idx;
     step.view = nodes[nid].view;
@@ -1231,30 +1510,75 @@ Skeleton::compile_step_graph_occ_(const std::vector<std::vector<size_t>>& direct
         }
       };
 
-      for (size_t c : map_forward) {
-        if (internal_node[c] != kNoKernel_ || !nodes[c].active) {
-          continue;
+      // True when a data path already orders @p to after @p from (adding from<-to as a hint
+      // would cycle). Skip the current stencil's Boundary half: halo -> stencil_B -> consumer
+      // is the intended OCC shape and must not suppress the Neon Internal-before-halo hint.
+      // Paths through other kernels (e.g. a masked BC Map-reader of the halo field) still
+      // count, so we drop the hint when it would close halo -> bc -> back_I -> halo.
+      const size_t sb_occ = boundary_node[s];
+      auto data_reaches = [&](size_t from, size_t to) -> bool {
+        if (from == to) {
+          return true;
         }
-        split(c, reduce::ReduceLaunchMode::Full);
+        std::vector<char> seen(nodes.size(), 0);
+        std::vector<size_t> stack{from};
+        seen[from] = 1;
+        while (!stack.empty()) {
+          const size_t u = stack.back();
+          stack.pop_back();
+          for (size_t v : nodes[u].data_succs) {
+            if (!nodes[v].active || seen[v] || v == sb_occ) {
+              continue;
+            }
+            if (v == to) {
+              return true;
+            }
+            seen[v] = 1;
+            stack.push_back(v);
+          }
+        }
+        return false;
+      };
+      auto maybe_hint_before_halo = [&](size_t ci) {
+        if (!data_reaches(h, ci)) {
+          step_graph_add_succ(nodes[ci].hint_succs, h);
+        }
+      };
+
+      // A later OCC pair on the same halo (two stencils sharing one exchange) can introduce
+      // new half-nodes that still point at both halves of a consumer split by an earlier
+      // pair. Skipping that consumer would leave cross-half data edges (e.g. upper_B ->
+      // back_I). Always re-run half_pair; only split and attach the hint on the first visit.
+      for (size_t c : map_forward) {
+        if (internal_node[c] == kNoKernel_) {
+          if (!nodes[c].active) {
+            continue;
+          }
+          split(c, reduce::ReduceLaunchMode::Full);
+          maybe_hint_before_halo(internal_node[c]);
+        }
         half_pair(c);
       }
 
       for (size_t c : reduce_forward) {
-        if (internal_node[c] != kNoKernel_ || !nodes[c].active) {
-          continue;
+        if (internal_node[c] == kNoKernel_) {
+          if (!nodes[c].active) {
+            continue;
+          }
+          split(c, reduce::ReduceLaunchMode::Partial);
+          const size_t ci = internal_node[c];
+          const size_t cb = boundary_node[c];
+          const size_t cm = nodes.size();
+          nodes.push_back(StepGraphNode{.kernel_idx = c,
+                                        .view = DataView::Standard,
+                                        .reduce_mode = reduce::ReduceLaunchMode::Merge,
+                                        .active = true,
+                                        .data_succs = nodes[ci].data_succs,
+                                        .hint_succs = {}});
+          nodes[ci].data_succs = {cm};
+          nodes[cb].data_succs = {cm};
+          maybe_hint_before_halo(ci);
         }
-        split(c, reduce::ReduceLaunchMode::Partial);
-        const size_t ci = internal_node[c];
-        const size_t cb = boundary_node[c];
-        const size_t cm = nodes.size();
-        nodes.push_back(StepGraphNode{.kernel_idx = c,
-                                      .view = DataView::Standard,
-                                      .reduce_mode = reduce::ReduceLaunchMode::Merge,
-                                      .active = true,
-                                      .data_succs = nodes[ci].data_succs,
-                                      .hint_succs = {}});
-        nodes[ci].data_succs = {cm};
-        nodes[cb].data_succs = {cm};
         half_pair(c);
       }
     }
@@ -1269,16 +1593,214 @@ Skeleton::run(DataView view) -> void {
     rank_consistency_checked_ = true;
   }
 
-  // CUDA/HIP graph fast path: capture the schedule once, replay it thereafter.
-  // Only engaged for single-stream / single-GPU schedules on a capture-capable
-  // backend (see graph_eligible_); everything else drops through to the eager
-  // path below with identical semantics.
+  // CUDA/HIP graph fast path: build/capture the schedule once, replay it thereafter
+  // (see graph_eligible_). Multi-stream OCC uses the explicit launch-order builder.
   if (graph_eligible_()) {
     run_graph_(view);
     return;
   }
+  if (graph_level_enabled_) {
+    run_graph_level_(view);
+    return;
+  }
 
   run_eager_(view);
+}
+
+auto
+Skeleton::compile_graph_level_plan_() -> void {
+  graph_level_enabled_ = false;
+  step_per_gpu_.assign(schedule_.size(), 0U);
+  if (executor_from_env().value_or(options_.executor) != SkeletonExecutor::GraphLevel) {
+    return;
+  }
+#if CARBON_BACKEND_IS_CUDALIKE
+  const size_t gpus = sys_.gpu_group().size();
+  if (gpus <= 1U || sys_.distributed() != nullptr || schedule_.empty() || streams_.empty()) {
+    return;
+  }
+  for (const Stream& s : streams_) {
+    if (s.size() != gpus) {
+      return;
+    }
+  }
+  // A halo's fence / drain events are reused by every exchange of the same field. Thread h
+  // may record them for the next exchange before thread g has waited on the previous one
+  // (the wait then binds to the newer record), unless a step that synchronises every GPU
+  // thread sits in between: a collective, or a Full / Partial reduce issued with a host
+  // fan-in (kStepPerGpuFanIn). Otherwise the later exchange runs as a collective. Reduces
+  // fan in only when such a later exchange relies on them; runs are separated by the
+  // OpenMP join, so exchanges in different runs never do.
+  constexpr size_t kNone = static_cast<size_t>(-1);
+  std::unordered_map<std::uint64_t, size_t> last_halo_step;
+  size_t last_sync_step = kNone;
+  size_t per_gpu = 0U;
+  for (size_t i = 0; i < schedule_.size(); ++i) {
+    const Step& step = schedule_[i];
+    const auto& impl = effective_kernels_[step.kernel_idx].impl();
+    bool capable = impl->per_gpu_capable(step.reduce_launch_mode);
+    const KernelKind kind = impl->kind();
+    if (capable && kind == KernelKind::Halo) {
+      const auto& toks = impl->tokens();
+      const std::uint64_t key = toks.empty() ? 0U : toks.front().field_uid;
+      const auto it = last_halo_step.find(key);
+      if (it != last_halo_step.end()) {
+        if (last_sync_step == kNone || last_sync_step < it->second) {
+          capable = false;
+        } else if (step_per_gpu_[last_sync_step] == kStepPerGpu) {
+          step_per_gpu_[last_sync_step] = kStepPerGpuFanIn;
+        }
+      }
+      last_halo_step[key] = i;
+    }
+    step_per_gpu_[i] = capable ? kStepPerGpu : kStepCollective;
+    per_gpu += capable ? 1U : 0U;
+    if (!capable || (kind == KernelKind::Reduction &&
+                     step.reduce_launch_mode != reduce::ReduceLaunchMode::Merge)) {
+      last_sync_step = i;
+    }
+  }
+  graph_level_flags_.assign(
+      schedule_.size() * detail::GpuRendezvous::kPhases * gpus * kGraphLevelFlagStride, 0U);
+  graph_level_enabled_ = true;
+  const auto fan_in =
+      static_cast<size_t>(std::count(step_per_gpu_.begin(), step_per_gpu_.end(), kStepPerGpuFanIn));
+  CARBON_LOG_INFO(
+      "Skeleton::compile: graph-level executor over {} GPUs: {} per-GPU steps ({} "
+      "with host fan-in), {} collective steps",
+      gpus, per_gpu, fan_in, schedule_.size() - per_gpu);
+#endif
+}
+
+auto
+Skeleton::issue_step_gpu_(size_t step_idx,
+                          DataView view,
+                          size_t gpu,
+                          const detail::GpuRendezvous& rendezvous) -> void {
+  const Step& step = schedule_[step_idx];
+  const Stream& s = streams_[step.stream_idx];
+  for (size_t evt_idx : step.wait_events) {
+    s.wait_one(gpu, events_[evt_idx], gpu);
+  }
+  const DataView effective_view = (step.view == DataView::Standard) ? view : step.view;
+  {
+    detail::NvtxPushPopScope nvtx_scope(effective_kernels_[step.kernel_idx].name());
+    effective_kernels_[step.kernel_idx].impl()->launch_gpu(
+        s, effective_view, step.reduce_launch_mode, gpu, rendezvous);
+  }
+  if (step.record_event_idx != kNoEvent_) {
+    s.record_one(events_[step.record_event_idx], gpu);
+  }
+}
+
+auto
+Skeleton::run_graph_level_(DataView view) -> void {
+#if CARBON_BACKEND_IS_CUDALIKE
+  const size_t gpus = streams_[0].size();
+  const std::uint64_t epoch = ++graph_level_epoch_;
+  const auto& devices = sys_.gpu_group().devices();
+  std::atomic<bool> abort{false};
+  // The first failing thread's exception is the root cause; the others typically fail
+  // with "aborted" while waiting on it.
+  std::atomic<int> first_failure{-1};
+  detail::PerGpuBuffer<std::exception_ptr> errors(gpus);
+  bool team_ok = true;
+  const size_t step_flags = detail::GpuRendezvous::kPhases * gpus * kGraphLevelFlagStride;
+
+#pragma omp parallel num_threads(static_cast<int>(gpus))
+  {
+    const auto g = static_cast<size_t>(omp_get_thread_num());
+    if (static_cast<size_t>(omp_get_num_threads()) != gpus) {
+      // Nested or capped team: nothing was issued yet, so thread 0 reports and the
+      // caller falls back to the node-level path.
+      if (g == 0U) {
+        team_ok = false;
+      }
+    } else {
+      const auto fail = [&]() {
+        errors[g] = std::current_exception();
+        int expected = -1;
+        (void)first_failure.compare_exchange_strong(expected, static_cast<int>(g));
+        abort.store(true, std::memory_order_release);
+      };
+      const auto pin = [&]() {
+        const detail::gpu_error_t err = detail::gpu_set_device(devices[g].device_id());
+        if (err != detail::gpu_success) {
+          log::throw_with_log<std::runtime_error>(
+              "Skeleton graph-level executor: gpu_set_device({}) failed: {}",
+              devices[g].device_id(), detail::gpu_error_string(err));
+        }
+      };
+      try {
+        pin();
+        // Per-GPU share of run_eager_'s anchor fork.
+        if (streams_.size() > 1U && anchor_start_event_ != kNoEvent_) {
+          streams_[0].record_one(events_[anchor_start_event_], g);
+          for (size_t s = 1U; s < streams_.size(); ++s) {
+            if (s != copy_stream_idx_) {
+              streams_[s].wait_one(g, events_[anchor_start_event_], g);
+            }
+          }
+        }
+      } catch (...) {
+        fail();
+      }
+      for (size_t i = 0; i < schedule_.size(); ++i) {
+        if (step_per_gpu_[i] != kStepCollective) {
+          if (!abort.load(std::memory_order_acquire)) {
+            try {
+              const StepRendezvous rendezvous(graph_level_flags_.data() + i * step_flags, gpus,
+                                              epoch, abort, step_per_gpu_[i] == kStepPerGpuFanIn);
+              issue_step_gpu_(i, view, g, rendezvous);
+            } catch (...) {
+              fail();
+            }
+          }
+          continue;
+        }
+        // Collective: every GPU's prior records are on the host before thread 0 issues the
+        // whole step, and no thread issues past it before thread 0 is done. Back-to-back
+        // collectives share the barrier in between.
+        if (i == 0U || step_per_gpu_[i - 1U] != kStepCollective) {
+#pragma omp barrier
+        }
+        if (g == 0U && !abort.load(std::memory_order_acquire)) {
+          try {
+            issue_step_(schedule_[i], view);
+            pin();
+          } catch (...) {
+            fail();
+          }
+        }
+#pragma omp barrier
+      }
+      if (!abort.load(std::memory_order_acquire)) {
+        try {
+          // Per-GPU share of run_eager_'s anchor join.
+          for (size_t s = 1U; s < streams_.size(); ++s) {
+            if (s != copy_stream_idx_ && anchor_join_events_[s] != kNoEvent_) {
+              streams_[s].record_one(events_[anchor_join_events_[s]], g);
+              streams_[0].wait_one(g, events_[anchor_join_events_[s]], g);
+            }
+          }
+        } catch (...) {
+          fail();
+        }
+      }
+    }
+  }
+
+  if (!team_ok) {
+    run_eager_(view);
+    return;
+  }
+  const int failed = first_failure.load();
+  if (failed >= 0) {
+    std::rethrow_exception(errors[static_cast<size_t>(failed)]);
+  }
+#else
+  run_eager_(view);
+#endif
 }
 
 auto
@@ -1304,6 +1826,21 @@ Skeleton::issue_step_(const Step& step,
   }
   if (step.record_event_idx != kNoEvent_) {
     events_[step.record_event_idx].record(s);
+  }
+}
+
+auto
+Skeleton::issue_launch_only_(size_t step_idx,
+                             DataView view) -> void {
+  const Step& step = schedule_[step_idx];
+  Stream& s = streams_[step.stream_idx];
+  const DataView effective_view = (step.view == DataView::Standard) ? view : step.view;
+  Kernel& k = effective_kernels_[step.kernel_idx];
+  detail::NvtxPushPopScope nvtx_scope(k.name());
+  if (step.reduce_launch_mode != reduce::ReduceLaunchMode::Full) {
+    k.launch_reduction_phase(s, effective_view, step.reduce_launch_mode);
+  } else {
+    k.launch(s, effective_view);
   }
 }
 
@@ -1377,8 +1914,7 @@ Skeleton::run_profile(DataView view) -> std::vector<ProfilePhase> {
     }
   }
 
-  const auto step_waits_for = [&](size_t si,
-                                  size_t pred) -> bool {
+  const auto step_waits_for = [&](size_t si, size_t pred) -> bool {
     for (size_t evt : schedule_[si].wait_events) {
       if (evt < event_recorder.size() && event_recorder[evt] == pred) {
         return true;
@@ -1400,8 +1936,7 @@ Skeleton::run_profile(DataView view) -> std::vector<ProfilePhase> {
     if (global_join) {
       for (size_t s : active_streams) {
         const size_t tail = last_on_stream[s];
-        const bool depends =
-            tail != kNoStep && (step.stream_idx == s || step_waits_for(si, tail));
+        const bool depends = tail != kNoStep && (step.stream_idx == s || step_waits_for(si, tail));
         if (!depends) {
           global_join = false;
           break;
@@ -1453,16 +1988,15 @@ Skeleton::run_profile(DataView view) -> std::vector<ProfilePhase> {
     const auto t1 = std::chrono::steady_clock::now();
 
     ProfilePhase phase;
-    phase.milliseconds =
-        std::chrono::duration<double, std::milli>(t1 - t0).count();
+    phase.milliseconds = std::chrono::duration<double, std::milli>(t1 - t0).count();
     phase.steps.reserve(phase_steps.size());
     for (size_t si : phase_steps) {
       const Step& step = schedule_[si];
       ProfileStep info;
       info.kernel_index = step.kernel_idx;
-      info.user_kernel_index =
-          (step.kernel_idx < effective_to_user_.size()) ? effective_to_user_[step.kernel_idx]
-                                                        : kNoKernel;
+      info.user_kernel_index = (step.kernel_idx < effective_to_user_.size())
+                                   ? effective_to_user_[step.kernel_idx]
+                                   : kNoKernel;
       info.stream_index = step.stream_idx;
       info.view = (step.view == DataView::Standard) ? view : step.view;
       info.reduce_mode = step.reduce_launch_mode;
@@ -1496,13 +2030,7 @@ Skeleton::graph_eligible_() const noexcept -> bool {
   if (has_detached_stream_) {
     return false;
   }
-  // A single Skeleton stream (OverlapMode::None) means no cross-*Skeleton*-stream
-  // event choreography to capture. The GPUs behind it may be one (ThreadLocal
-  // capture) or many (global-mode fork/join capture over the per-GPU streams —
-  // the halo's cross-device peer copies + event fences fold into the graph as
-  // intra-graph dependencies). Multi-*Skeleton*-stream (OCC) capture is a tracked
-  // follow-up.
-  if (streams_.size() != 1U || streams_[0].size() == 0U || effective_kernels_.empty()) {
+  if (streams_.empty() || streams_[0].size() == 0U || effective_kernels_.empty()) {
     return false;
   }
   // The distributed (cross-rank NCCL) halo path is not capture-safe here; only
@@ -1522,65 +2050,171 @@ Skeleton::graph_eligible_() const noexcept -> bool {
 }
 
 auto
+Skeleton::try_build_explicit_graph_(DataView view) -> bool {
+#if CARBON_BACKEND_IS_CUDALIKE
+  const std::vector<LaunchOrderOp> ops = build_launch_order_ops_();
+  struct LaunchRef {
+    size_t step_idx{0U};
+    size_t stream_idx{0U};
+  };
+  std::vector<LaunchRef> launches;
+  std::vector<std::vector<size_t>> deps;
+  std::unordered_map<size_t, size_t> event_producer;
+  std::vector<size_t> last_on_stream(streams_.size(), static_cast<size_t>(-1));
+  std::vector<std::vector<size_t>> pending(streams_.size());
+
+  auto uniquify = [](std::vector<size_t>& v) {
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+  };
+
+  for (const LaunchOrderOp& op : ops) {
+    switch (op.kind) {
+      case LaunchOrderOpKind::EventWait:
+        if (op.stream_idx < pending.size()) {
+          const auto it = event_producer.find(op.event_idx);
+          if (it != event_producer.end()) {
+            pending[op.stream_idx].push_back(it->second);
+          }
+        }
+        break;
+      case LaunchOrderOpKind::Launch: {
+        std::vector<size_t> d;
+        if (op.stream_idx < pending.size()) {
+          d = pending[op.stream_idx];
+          pending[op.stream_idx].clear();
+        }
+        if (op.stream_idx < last_on_stream.size() &&
+            last_on_stream[op.stream_idx] != static_cast<size_t>(-1)) {
+          d.push_back(last_on_stream[op.stream_idx]);
+        }
+        uniquify(d);
+        const size_t li = launches.size();
+        deps.push_back(std::move(d));
+        launches.push_back({op.step_idx, op.stream_idx});
+        if (op.stream_idx < last_on_stream.size()) {
+          last_on_stream[op.stream_idx] = li;
+        }
+        break;
+      }
+      case LaunchOrderOpKind::EventRecord:
+      case LaunchOrderOpKind::AnchorJoinRecord:
+        if (op.stream_idx < last_on_stream.size() &&
+            last_on_stream[op.stream_idx] != static_cast<size_t>(-1)) {
+          event_producer[op.event_idx] = last_on_stream[op.stream_idx];
+        }
+        break;
+      case LaunchOrderOpKind::AnchorStartRecord:
+      case LaunchOrderOpKind::AnchorStartWait:
+      case LaunchOrderOpKind::AnchorJoinWait:
+        break;
+    }
+  }
+  if (launches.empty()) {
+    return false;
+  }
+
+  const auto& devices = sys_.gpu_group().devices();
+  const size_t n_gpus = streams_[0].size();
+  std::vector<std::vector<detail::gpu_stream_t>> capture_streams(launches.size());
+  std::vector<std::vector<int>> device_ids(launches.size());
+  for (size_t i = 0; i < launches.size(); ++i) {
+    const Stream& s = streams_[launches[i].stream_idx];
+    capture_streams[i].resize(n_gpus);
+    device_ids[i].resize(n_gpus);
+    for (size_t g = 0; g < n_gpus; ++g) {
+      capture_streams[i][g] = s.native_at(g);
+      device_ids[i][g] = devices[g].device_id();
+    }
+  }
+
+  return graph_.build_stitched(
+      devices[0].device_id(), capture_streams, device_ids, deps,
+      [&](size_t i) { issue_launch_only_(launches[i].step_idx, view); });
+#else
+  (void)view;
+  return false;
+#endif
+}
+
+auto
 Skeleton::run_graph_(DataView view) -> void {
 #if CARBON_BACKEND_IS_CUDALIKE
-  // Origin stream = per-GPU stream 0 of the single Skeleton stream; the graph is
-  // captured and replayed from the origin's device. For a multi-GPU layout the
-  // remaining per-GPU streams are folded into the same graph via fork/join.
   const size_t n_gpus = streams_[0].size();
   const auto& devices = sys_.gpu_group().devices();
-  std::vector<detail::gpu_stream_t> capture_streams(n_gpus);
-  std::vector<int> device_ids(n_gpus);
-  for (size_t i = 0; i < n_gpus; ++i) {
-    capture_streams[i] = streams_[0].native_at(i);
-    device_ids[i] = devices[i].device_id();
-  }
-  const detail::gpu_stream_t stream = capture_streams[0];
+  const detail::gpu_stream_t origin = streams_[0].native_at(0);
 
   if (graph_.ready() && captured_view_ == view) {
-    if (graph_.launch(stream)) {
+    if (graph_.launch(origin)) {
       return;
     }
-    // A replay that fails at runtime (rare) drops us back to eager for good.
     graph_.reset();
     graph_disabled_ = true;
     run_eager_(view);
     return;
   }
 
-  // (Re)capture for this view. The enqueue lambda records — does not execute —
-  // the schedule, so on success we launch the graph to actually run this
-  // iteration exactly once. A schedule that issues a capture-illegal op (e.g. a
-  // non-P2P peer copy that must stage on the host) surfaces as a thrown
-  // exception from the enqueue path; GraphReplay::capture drains the in-flight
-  // capture and rethrows, and we treat that identically to a soft capture
-  // failure — nothing executed yet, so we fall back to an eager run.
-  bool captured = false;
+  bool built = false;
   try {
-    captured = graph_.capture(capture_streams, device_ids, [&] {
-      issue_schedule_(view);
-    });
+    if (streams_.size() > 1U) {
+      // Prefer launch-order stitching when every launch is self-contained. Schedules
+      // with Reduction kernels record into shared ReductionResult events inside the
+      // launch; those events must stay in one capture session or host wait_value()
+      // sees an invalid event after replay.
+      const bool has_reduction = std::any_of(
+          effective_kernels_.begin(), effective_kernels_.end(), [](const Kernel& k) {
+            const KernelKind kind = k.kind();
+            return kind == KernelKind::Reduction || kind == KernelKind::ReductionHost;
+          });
+      if (!has_reduction) {
+        built = try_build_explicit_graph_(view);
+      }
+      if (!built) {
+        // Full eager-path capture with every Skeleton×GPU stream joined into one
+        // Global capture (explicit schedule: the launch-order issue sequence).
+        std::vector<detail::gpu_stream_t> all_streams;
+        std::vector<int> all_ids;
+        all_streams.reserve(streams_.size() * n_gpus);
+        all_ids.reserve(streams_.size() * n_gpus);
+        for (size_t si = 0; si < streams_.size(); ++si) {
+          if (si == copy_stream_idx_) {
+            continue;
+          }
+          for (size_t g = 0; g < n_gpus; ++g) {
+            all_streams.push_back(streams_[si].native_at(g));
+            all_ids.push_back(devices[g].device_id());
+          }
+        }
+        built = graph_.capture(all_streams, all_ids, [&] { run_eager_(view); });
+      }
+    } else {
+      std::vector<detail::gpu_stream_t> capture_streams(n_gpus);
+      std::vector<int> device_ids(n_gpus);
+      for (size_t i = 0; i < n_gpus; ++i) {
+        capture_streams[i] = streams_[0].native_at(i);
+        device_ids[i] = devices[i].device_id();
+      }
+      built = graph_.capture(capture_streams, device_ids, [&] { issue_schedule_(view); });
+    }
   } catch (const std::exception& e) {
     graph_.reset();
     graph_disabled_ = true;
     captured_view_ = view;
     CARBON_LOG_WARN(
-        "Skeleton: CUDA graph capture raised '{}' for this pipeline; falling back to eager launch "
+        "Skeleton: CUDA graph build/capture raised '{}'; falling back to eager launch "
         "(results unaffected).",
         e.what());
     run_eager_(view);
     return;
   }
   captured_view_ = view;
-  if (captured && graph_.launch(stream)) {
+  if (built && graph_.launch(origin)) {
     return;
   }
-  // Capture or first launch failed: nothing executed, so run the iteration
-  // eagerly and stop attempting capture for this compiled schedule.
   graph_.reset();
   graph_disabled_ = true;
   CARBON_LOG_WARN(
-      "Skeleton: CUDA graph capture/replay unavailable for this pipeline; falling back to eager "
+      "Skeleton: CUDA graph build/replay unavailable for this pipeline; falling back to eager "
       "launch (results unaffected).");
   run_eager_(view);
 #else
@@ -2811,286 +3445,6 @@ Skeleton::export_kernel_list_dot_file(std::string path,
   return out.good();
 }
 
-auto
-Skeleton::export_streams_dot(std::string graph_name) -> std::string {
-  compile();
-  const std::vector<LaunchOrderOp> launch_ops = build_launch_order_ops_();
-  std::unordered_map<size_t, size_t> launch_seq_by_step;
-  std::unordered_map<size_t, size_t> record_seq_by_event;
-  std::unordered_map<size_t, std::unordered_map<size_t, size_t>> wait_seq_by_event_step;
-  for (const LaunchOrderOp& op : launch_ops) {
-    switch (op.kind) {
-      case LaunchOrderOpKind::Launch:
-        launch_seq_by_step[op.step_idx] = op.seq;
-        break;
-      case LaunchOrderOpKind::EventRecord:
-      case LaunchOrderOpKind::AnchorStartRecord:
-      case LaunchOrderOpKind::AnchorJoinRecord:
-        record_seq_by_event[op.event_idx] = op.seq;
-        break;
-      case LaunchOrderOpKind::EventWait:
-      case LaunchOrderOpKind::AnchorStartWait:
-      case LaunchOrderOpKind::AnchorJoinWait:
-        wait_seq_by_event_step[op.event_idx][op.step_idx] = op.seq;
-        break;
-    }
-  }
-
-  auto fmt_mode = [](AccessMode m) -> const char* {
-    switch (m) {
-      case AccessMode::Read:
-        return "R";
-      case AccessMode::Write:
-        return "W";
-      case AccessMode::ReadWrite:
-        return "RW";
-    }
-    return "?";
-  };
-  auto fmt_kind = [](KernelKind k) -> const char* {
-    switch (k) {
-      case KernelKind::Compute:
-        return "compute";
-      case KernelKind::Reduction:
-        return "reduction";
-      case KernelKind::Halo:
-        return "halo";
-      case KernelKind::Anchor:
-        return "anchor";
-      case KernelKind::ComputeHost:
-        return "compute_host";
-      case KernelKind::ReductionHost:
-        return "reduction_host";
-      case KernelKind::Universal:
-        return "universal";
-      case KernelKind::UniversalReduction:
-        return "universal_reduction";
-      case KernelKind::ScalarReadback:
-        return "scalar_readback";
-    }
-    return "?";
-  };
-  std::unordered_map<std::uint64_t, std::string> uid_to_label;
-  for (const Kernel& k : effective_kernels_) {
-    for (const AccessToken& t : k.impl()->tokens()) {
-      if (!t.field_name.empty()) {
-        uid_to_label[t.field_uid] = t.field_name;
-      }
-    }
-  }
-  for (const auto& [uid, label] : field_label_overrides_) {
-    uid_to_label[uid] = label;
-  }
-  auto field_label = [&uid_to_label](const AccessToken& t) -> std::string {
-    auto it = uid_to_label.find(t.field_uid);
-    if (it != uid_to_label.end() && !it->second.empty()) {
-      return it->second;
-    }
-    return std::string{"<uid:"} + std::to_string(t.field_uid) + ">";
-  };
-  auto escape = [](std::string_view s) -> std::string {
-    std::string out;
-    out.reserve(s.size() + 4U);
-    for (char c : s) {
-      if (c == '"' || c == '\\') {
-        out.push_back('\\');
-      }
-      out.push_back(c);
-    }
-    return out;
-  };
-
-  std::ostringstream os;
-  os << "digraph " << graph_name << " {\n";
-  os << "  rankdir=TB;\n";
-  os << "  node [shape=box, style=\"rounded,filled\", fontname=\"Helvetica\"];\n";
-  os << "  edge [fontname=\"Helvetica\", fontsize=10];\n";
-
-  if (schedule_.empty()) {
-    os << "  /* empty schedule */\n";
-    os << "}\n";
-    return os.str();
-  }
-
-  std::vector<std::vector<size_t>> steps_by_stream(streams_.size());
-  for (size_t si = 0; si < schedule_.size(); ++si) {
-    const size_t stream_idx = schedule_[si].stream_idx;
-    if (stream_idx >= steps_by_stream.size()) {
-      continue;
-    }
-    steps_by_stream[stream_idx].push_back(si);
-  }
-
-  for (size_t s = 0; s < streams_.size(); ++s) {
-    const auto& bucket = steps_by_stream[s];
-    if (bucket.empty()) {
-      continue;
-    }
-    const std::string_view color = kStreamColors[s % kStreamColors.size()];
-    os << "  subgraph cluster_stream_" << s << " {\n";
-    if (s == copy_stream_idx_) {
-      os << "    label=\"copy stream (detached, scalar readback)\";\n";
-    } else {
-      os << "    label=\"stream " << s << "\";\n";
-    }
-    os << "    style=\"rounded,dashed\";\n";
-    os << "    color=\"#888888\";\n";
-    os << "    bgcolor=\"" << color << "\";\n";
-    for (size_t si : bucket) {
-      const Step& step = schedule_[si];
-      const Kernel& kernel = effective_kernels_[step.kernel_idx];
-      const std::string_view raw_name = kernel.name();
-      const std::string label = raw_name.empty()
-                                    ? (std::string{"k"} + std::to_string(step.kernel_idx))
-                                    : std::string{raw_name};
-      const auto launch_it = launch_seq_by_step.find(si);
-      const size_t launch_seq = launch_it != launch_seq_by_step.end() ? launch_it->second : 0U;
-      os << "    s" << si << " [label=\"";
-      if (launch_seq != 0U) {
-        os << '#' << launch_seq << ' ';
-      }
-      os << escape(label) << "\\n[" << fmt_kind(kernel.kind()) << "/" << to_string(step.view)
-         << "]\"";
-      const auto& tokens = kernel.impl()->tokens();
-      if (!tokens.empty()) {
-        os << ", tooltip=\"";
-        os << escape(label) << " tokens: ";
-        for (size_t i = 0; i < tokens.size(); ++i) {
-          if (i > 0) {
-            os << ", ";
-          }
-          os << escape(field_label(tokens[i])) << ":" << fmt_mode(tokens[i].mode);
-          if (region_masks_honoured_ && !tokens[i].mask.is_all()) {
-            os << " region " << escape(to_string(tokens[i].mask));
-          }
-        }
-        os << "\"";
-      }
-      os << "];\n";
-    }
-    os << "  }\n";
-  }
-
-  for (size_t si = 1; si < schedule_.size(); ++si) {
-    os << "  s" << (si - 1U) << " -> s" << si << " [label=\"order\", color=\"#666666\"];\n";
-  }
-
-  std::vector<size_t> event_recorder(events_.size(), kNoKernel_);
-  for (size_t si = 0; si < schedule_.size(); ++si) {
-    const size_t evt = schedule_[si].record_event_idx;
-    if (evt != kNoEvent_ && evt < event_recorder.size()) {
-      event_recorder[evt] = si;
-    }
-  }
-  auto dep_label = [&](size_t pred_step, size_t succ_step) -> std::string {
-    const Kernel& pred_k = effective_kernels_[schedule_[pred_step].kernel_idx];
-    const Kernel& succ_k = effective_kernels_[schedule_[succ_step].kernel_idx];
-    for (const AccessToken& ta : pred_k.impl()->tokens()) {
-      for (const AccessToken& tb : succ_k.impl()->tokens()) {
-        if (token_conflicts_(ta, tb, region_masks_honoured_)) {
-          return std::string{field_label(ta)};
-        }
-      }
-    }
-    return "wait";
-  };
-  for (size_t sj = 0; sj < schedule_.size(); ++sj) {
-    for (size_t evt : schedule_[sj].wait_events) {
-      if (evt < event_recorder.size() && event_recorder[evt] != kNoKernel_) {
-        const size_t si = event_recorder[evt];
-        std::string edge_label = dep_label(si, sj);
-        const auto rec_it = record_seq_by_event.find(evt);
-        const auto wait_outer = wait_seq_by_event_step.find(evt);
-        if (rec_it != record_seq_by_event.end() && wait_outer != wait_seq_by_event_step.end()) {
-          const auto wait_it = wait_outer->second.find(sj);
-          if (wait_it != wait_outer->second.end()) {
-            edge_label += " (rec #" + std::to_string(rec_it->second) + " -> wait #" +
-                          std::to_string(wait_it->second) + ')';
-          }
-        }
-        os << "  s" << si << " -> s" << sj << " [label=\"" << escape(edge_label)
-           << "\", style=dashed, color=\"#aa3333\"];\n";
-      }
-    }
-  }
-
-  if (uses_anchor_fork_join()) {
-    std::vector<size_t> first_step_on_stream(streams_.size(), kNoKernel_);
-    std::vector<size_t> last_step_on_stream(streams_.size(), kNoKernel_);
-    for (size_t si = 0; si < schedule_.size(); ++si) {
-      const size_t st = schedule_[si].stream_idx;
-      if (st >= first_step_on_stream.size()) {
-        continue;
-      }
-      if (first_step_on_stream[st] == kNoKernel_) {
-        first_step_on_stream[st] = si;
-      }
-      last_step_on_stream[st] = si;
-    }
-
-    os << "  anchor_start [shape=point, width=0.01, label=\"\", fixedsize=true];\n";
-    os << "  anchor_join [shape=point, width=0.01, label=\"\", fixedsize=true];\n";
-
-    if (anchor_start_event_ != kNoEvent_) {
-      const auto rec_it = record_seq_by_event.find(anchor_start_event_);
-      const size_t rec_seq = rec_it != record_seq_by_event.end() ? rec_it->second : 0U;
-      for (size_t s = 1U; s < streams_.size(); ++s) {
-        if (s == copy_stream_idx_) {
-          continue;
-        }
-        size_t wait_seq = 0U;
-        for (const LaunchOrderOp& wop : launch_ops) {
-          if (wop.kind == LaunchOrderOpKind::AnchorStartWait && wop.stream_idx == s) {
-            wait_seq = wop.seq;
-            break;
-          }
-        }
-        if (first_step_on_stream[s] != kNoKernel_ && wait_seq != 0U) {
-          os << "  anchor_start -> s" << first_step_on_stream[s] << " [label=\"anchor start (rec #"
-             << rec_seq << " -> wait #" << wait_seq << ")\", style=dashed, color=\"#336699\"];\n";
-        }
-      }
-    }
-
-    for (size_t s = 1U; s < streams_.size(); ++s) {
-      if (s == copy_stream_idx_ || s >= anchor_join_events_.size()) {
-        continue;
-      }
-      const size_t join_evt = anchor_join_events_[s];
-      if (join_evt == kNoEvent_) {
-        continue;
-      }
-      const auto rec_it = record_seq_by_event.find(join_evt);
-      size_t wait_seq = 0U;
-      for (const LaunchOrderOp& wop : launch_ops) {
-        if (wop.kind == LaunchOrderOpKind::AnchorJoinWait && wop.event_idx == join_evt) {
-          wait_seq = wop.seq;
-          break;
-        }
-      }
-      const size_t rec_seq = rec_it != record_seq_by_event.end() ? rec_it->second : 0U;
-      if (last_step_on_stream[s] != kNoKernel_ && rec_seq != 0U && wait_seq != 0U) {
-        os << "  s" << last_step_on_stream[s] << " -> anchor_join [label=\"anchor join (rec #"
-           << rec_seq << " -> wait #" << wait_seq << ")\", style=dashed, color=\"#336699\"];\n";
-      }
-    }
-  }
-
-  os << "}\n";
-  return os.str();
-}
-
-auto
-Skeleton::export_streams_dot_file(std::string path,
-                                  std::string graph_name) -> bool {
-  std::ofstream out(path, std::ios::out | std::ios::trunc);
-  if (!out) {
-    return false;
-  }
-  out << export_streams_dot(std::move(graph_name));
-  return out.good();
-}
-
 namespace {
 
 [[nodiscard]] auto
@@ -3106,9 +3460,9 @@ sibling_dot_path(std::string png_path) -> std::string {
 }
 
 [[nodiscard]] auto
-render_dot_png(std::string const& dot_path, std::string const& png_path) -> bool {
-  const std::string cmd =
-      "dot -Tpng \"" + dot_path + "\" -o \"" + png_path + "\" >/dev/null 2>&1";
+render_dot_png(std::string const& dot_path,
+               std::string const& png_path) -> bool {
+  const std::string cmd = "dot -Tpng \"" + dot_path + "\" -o \"" + png_path + "\" >/dev/null 2>&1";
   return std::system(cmd.c_str()) == 0;
 }
 

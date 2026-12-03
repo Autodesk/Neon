@@ -107,10 +107,9 @@ validate_global_halo_fit(const int64_3d& global,
               "the slab or shrink the stencil",
               nz, 2 * halo.z, stencil.radius());
         }
-        if (!legacy_slab &&
-            ((halo.x > 0 && nx < static_cast<size_t>(halo.x)) ||
-             (halo.y > 0 && ny < static_cast<size_t>(halo.y)) ||
-             (halo.z > 0 && nz < static_cast<size_t>(halo.z)))) {
+        if (!legacy_slab && ((halo.x > 0 && nx < static_cast<size_t>(halo.x)) ||
+                             (halo.y > 0 && ny < static_cast<size_t>(halo.y)) ||
+                             (halo.z > 0 && nz < static_cast<size_t>(halo.z)))) {
           carbon::log::throw_with_log<std::invalid_argument>(
               "DenseDistributed: global owned extent ({}, {}, {}) is smaller than halo ({}, {}, "
               "{}) on a multi-axis decomposition; the halo would overlap the owned region",

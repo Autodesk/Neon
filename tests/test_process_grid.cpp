@@ -123,20 +123,36 @@ test_custom() {
 
 void
 test_invalid() {
-  expect_invalid_argument([] { static_cast<void>(ProcessGrid::make(0, DecompositionMode::Slab)); });
-  expect_invalid_argument(
-      [] { static_cast<void>(ProcessGrid::make(-4, DecompositionMode::Brick)); });
-  expect_invalid_argument(
-      [] { static_cast<void>(ProcessGrid::make(8, DecompositionMode::Custom)); });
+  expect_invalid_argument([] {
+    static_cast<void>(ProcessGrid::make(0, DecompositionMode::Slab));
+  });
+  expect_invalid_argument([] {
+    static_cast<void>(ProcessGrid::make(-4, DecompositionMode::Brick));
+  });
+  expect_invalid_argument([] {
+    static_cast<void>(ProcessGrid::make(8, DecompositionMode::Custom));
+  });
 
-  expect_invalid_argument([] { static_cast<void>(ProcessGrid::custom(0, 1, 1, 1)); });
-  expect_invalid_argument([] { static_cast<void>(ProcessGrid::custom(8, 0, 2, 4)); });
-  expect_invalid_argument([] { static_cast<void>(ProcessGrid::custom(8, -1, 2, 4)); });
-  expect_invalid_argument([] { static_cast<void>(ProcessGrid::custom(8, 2, 2, 3)); });
+  expect_invalid_argument([] {
+    static_cast<void>(ProcessGrid::custom(0, 1, 1, 1));
+  });
+  expect_invalid_argument([] {
+    static_cast<void>(ProcessGrid::custom(8, 0, 2, 4));
+  });
+  expect_invalid_argument([] {
+    static_cast<void>(ProcessGrid::custom(8, -1, 2, 4));
+  });
+  expect_invalid_argument([] {
+    static_cast<void>(ProcessGrid::custom(8, 2, 2, 3));
+  });
 
   const ProcessGrid grid = ProcessGrid::custom(8, 2, 2, 2);
-  expect_out_of_range([&] { static_cast<void>(grid.coords_of(-1)); });
-  expect_out_of_range([&] { static_cast<void>(grid.coords_of(8)); });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.coords_of(-1));
+  });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.coords_of(8));
+  });
 
   const int32_3d negative_x{-1, 0, 0};
   const int32_3d past_x{2, 0, 0};
@@ -144,17 +160,30 @@ test_invalid() {
   const int32_3d past_y{0, 2, 0};
   const int32_3d negative_z{0, 0, -1};
   const int32_3d past_z{0, 0, 2};
-  expect_out_of_range([&] { static_cast<void>(grid.rank_of(negative_x)); });
-  expect_out_of_range([&] { static_cast<void>(grid.rank_of(past_x)); });
-  expect_out_of_range([&] { static_cast<void>(grid.rank_of(negative_y)); });
-  expect_out_of_range([&] { static_cast<void>(grid.rank_of(past_y)); });
-  expect_out_of_range([&] { static_cast<void>(grid.rank_of(negative_z)); });
-  expect_out_of_range([&] { static_cast<void>(grid.rank_of(past_z)); });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.rank_of(negative_x));
+  });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.rank_of(past_x));
+  });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.rank_of(negative_y));
+  });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.rank_of(past_y));
+  });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.rank_of(negative_z));
+  });
+  expect_out_of_range([&] {
+    static_cast<void>(grid.rank_of(past_z));
+  });
 }
 
 }  // namespace
 
-int main() {
+int
+main() {
   test_slab();
   test_pencil();
   test_brick();

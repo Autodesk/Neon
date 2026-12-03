@@ -24,6 +24,7 @@
 #include <carbon/detail/grid_concepts.h>
 #include <carbon/detail/kernel_impl.h>
 #include <carbon/detail/launch_traits.h>
+#include <carbon/detail/per_gpu_buffer.h>
 #include <carbon/launch_shape.h>
 #include <carbon/logging.h>
 #include <carbon/system.h>
@@ -204,21 +205,13 @@ public:
     // start. The `if (n > 1)` clause keeps the single-GPU case on the plain
     // serial path (no thread-team spawn). Errors are collected per GPU and
     // rethrown after the region — exceptions cannot cross an OpenMP boundary.
-    std::vector<gpu_error_t> launch_errs(n, gpu_success);
+    PerGpuBuffer<gpu_error_t> launch_errs(n, gpu_success);
 #pragma omp parallel for num_threads(static_cast<int>(n)) if (n > 1)
     for (size_t i = 0; i < n; ++i) {
-      KernelLoader ctx{i, KernelTarget::Device, KernelLoaderPhase::Launch};
-      auto device_fn = loading_fn_(ctx);
-      const gpu_stream_t cuda_stream = stream[i].get();
-      launch_errs[i] = Traits::cuda_launch(grid_, i, shared_mem_, cuda_stream, view, device_fn);
+      launch_errs[i] = launch_one_(stream, view, i);
     }
     for (size_t i = 0; i < n; ++i) {
-      if (launch_errs[i] != gpu_success) {
-        log::throw_with_log<std::runtime_error>(
-            "Kernel::launch (compute): per-GPU launch failed for relative_gpu_id={}: {} "
-            "(gpu error {})",
-            i, gpu_error_string(launch_errs[i]), static_cast<int>(launch_errs[i]));
-      }
+      throw_on_launch_error_(launch_errs[i], i);
     }
 #elif CARBON_BACKEND_IS_SYCL
     // SYCL launch: same orchestration shape as the CUDA branch (per-GPU loop, KernelLoader,
@@ -251,6 +244,36 @@ public:
 #endif
   }
 
+  [[nodiscard]] auto
+  per_gpu_capable(reduce::ReduceLaunchMode mode) const noexcept -> bool override {
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+    return mode == reduce::ReduceLaunchMode::Full;
+#else
+    (void)mode;
+    return false;
+#endif
+  }
+
+  auto
+  launch_gpu(const ::carbon::Stream& stream,
+             DataView view,
+             reduce::ReduceLaunchMode mode,
+             size_t gpu,
+             const GpuRendezvous& rendezvous) -> void override {
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+    (void)rendezvous;
+    const size_t n = DeviceLaunchTraits<Grid>::preflight(grid_, view);
+    if (mode != reduce::ReduceLaunchMode::Full || gpu >= n || stream.size() != n) {
+      log::throw_with_log<std::logic_error>(
+          "Kernel::launch_gpu (compute): gpu {} / stream group size {} / gpu_count() {}", gpu,
+          stream.size(), n);
+    }
+    throw_on_launch_error_(launch_one_(stream, view, gpu), gpu);
+#else
+    KernelImpl::launch_gpu(stream, view, mode, gpu, rendezvous);
+#endif
+  }
+
   /** Grid layout (e.g. @ref Dense), copied at construction. */
   [[nodiscard]] auto
   grid() const noexcept -> const Grid& {
@@ -270,6 +293,30 @@ public:
   }
 
 private:
+#if CARBON_BACKEND_IS_CUDALIKE && CARBON_CUDALIKE_DEVICE_TU
+  /** Build GPU @p i 's device callable and launch it on @c stream[i] (no host sync). */
+  auto
+  launch_one_(const ::carbon::Stream& stream,
+              DataView view,
+              size_t i) -> gpu_error_t {
+    KernelLoader ctx{i, KernelTarget::Device, KernelLoaderPhase::Launch};
+    auto device_fn = loading_fn_(ctx);
+    return DeviceLaunchTraits<Grid>::cuda_launch(grid_, i, shared_mem_, stream[i].get(), view,
+                                                 device_fn);
+  }
+
+  static auto
+  throw_on_launch_error_(gpu_error_t err,
+                         size_t i) -> void {
+    if (err != gpu_success) {
+      log::throw_with_log<std::runtime_error>(
+          "Kernel::launch (compute): per-GPU launch failed for relative_gpu_id={}: {} "
+          "(gpu error {})",
+          i, gpu_error_string(err), static_cast<int>(err));
+    }
+  }
+#endif
+
   /**
    * @brief One-shot token discovery: invoke @c loading_fn_ on a throwaway
    *        @c KernelLoader (relative_gpu_id=0, target=Device) and snapshot the

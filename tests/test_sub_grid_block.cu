@@ -316,7 +316,22 @@ main() {
       }
     }
     expect(n_gpus == 1 || marks.boundary_count(0) > 0, "boundary lanes on a multi-GPU slab");
-    expect(marks.internal_count(0) > 0, "internal lanes");
+    // Per-GPU internal_count is already checked against want_internal above. On many slab
+    // GPUs every marked voxel can sit in a boundary brick, so a global "some internal
+    // lane exists" check would fail even when the classification is correct.
+    {
+      int64_t want_internal_total = 0;
+      for (size_t g = 0; g < n_gpus; ++g) {
+        want_internal_total += want_internal[g];
+      }
+      if (want_internal_total > 0) {
+        int64_t total_internal = 0;
+        for (size_t g = 0; g < n_gpus; ++g) {
+          total_internal += marks.internal_count(g);
+        }
+        expect(total_internal == want_internal_total, "internal lanes match the Block reference");
+      }
+    }
 
     // ---- Device kernel ----------------------------------------------------------------------
     auto u = block.newField<int64_t, 1>(carbon::MemorySide::HostDevice, "u");
