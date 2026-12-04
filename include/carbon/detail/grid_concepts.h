@@ -95,10 +95,12 @@ namespace carbon::detail {
  */
 template <typename S, typename IdxT>
 concept DenseLikeSpanConcept = requires(const S& s, const IdxT& idx, ::carbon::DataView view) {
-  {s.iter_extent(view)}->std::convertible_to<::carbon::int64_3d>;
-  {s.logic_extent()}->std::convertible_to<::carbon::int64_3d>;
+  // Extents and locations may use a narrower per-axis type (e.g. dense::dense_index_3d); they
+  // only need an explicit conversion to int64_3d.
+  requires std::constructible_from<::carbon::int64_3d, decltype(s.iter_extent(view))>;
+  requires std::constructible_from<::carbon::int64_3d, decltype(s.logic_extent())>;
   {s.xy_slab_elements()}->std::convertible_to<int64_t>;
-  {s.global_location(idx)}->std::convertible_to<::carbon::int64_3d>;
+  requires std::constructible_from<::carbon::int64_3d, decltype(s.global_location(idx))>;
 };
 
 /**

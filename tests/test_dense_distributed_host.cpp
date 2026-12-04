@@ -767,7 +767,7 @@ check_geometry(const GeomCase& c,
           const auto v = span.set_and_validate(carbon::DataView::Standard, ix, iy, iz);
           CHECK(v.valid);
           CHECK(eq3(v.idx.cell(), {halo.x + ix, halo.y + iy, halo.z + iz}));
-          const int64_3d g = span.global_location(v.idx);
+          const auto g = span.global_location(v.idx);
           CHECK(eq3(g, {own0.x + ix, own0.y + iy, own0.z + iz}));
           cover_at(g.x, g.y, g.z) += 1;
           ++cells;
@@ -781,7 +781,7 @@ check_geometry(const GeomCase& c,
     if (!(legacy_slab && ch.owned.z < 2 * halo.z)) {
       std::vector<int> mark(static_cast<size_t>(ch.owned.x * ch.owned.y * ch.owned.z), 0);
       for (const carbon::DataView view : {carbon::DataView::Internal, carbon::DataView::Boundary}) {
-        const int64_3d e = span.iter_extent(view);
+        const auto e = span.iter_extent(view);
         if (view == carbon::DataView::Boundary && legacy_slab) {
           CHECK(e.z == 2 * halo.z);
         }
@@ -810,7 +810,7 @@ check_geometry(const GeomCase& c,
                 continue;
               }
               ++valid_threads;
-              const int64_3d cell = v.idx.cell();
+              const auto cell = v.idx.cell();
               const int64_t lx = cell.x - halo.x;
               const int64_t ly = cell.y - halo.y;
               const int64_t lz = cell.z - halo.z;
@@ -857,11 +857,11 @@ check_geometry(const GeomCase& c,
             if (!want) {
               continue;
             }
-            const int64_3d cell = nb.idx.cell();
+            const auto cell = nb.idx.cell();
             CHECK(cell.x >= 0 && cell.x < ch.haloed.x && cell.y >= 0 && cell.y < ch.haloed.y &&
                   cell.z >= 0 && cell.z < ch.haloed.z);
             // The addressed cell is the (possibly halo) copy of the wrapped global cell.
-            const int64_3d ng = span.global_location(nb.idx);
+            const auto ng = span.global_location(nb.idx);
             int64_t ax = 0;
             int64_t ay = 0;
             int64_t az = 0;

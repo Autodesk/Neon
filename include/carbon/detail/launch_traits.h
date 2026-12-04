@@ -269,7 +269,7 @@ struct HostLaunchTraits {
   iterate_slab(const Span& span,
                ::carbon::DataView view,
                HostFn& host_fn) -> void {
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     if (ext.x <= 0 || ext.y <= 0 || ext.z <= 0) {
       return;
     }
@@ -301,7 +301,7 @@ struct HostLaunchTraits {
                       ::carbon::DataView view,
                       HostFn& host_fn,
                       Op& op) -> T {
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     if (ext.volume() <= 0) {
       return op.identity();
     }
@@ -504,7 +504,7 @@ struct ReduceLaunchTraits {
       return total;
     }
 
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     const int64_t cells = static_cast<int64_t>(ext.volume());
     if constexpr (
         !requires { typename Grid::DenseDisgDistributedPolicy; } &&

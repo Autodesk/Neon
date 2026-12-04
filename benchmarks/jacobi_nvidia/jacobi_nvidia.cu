@@ -561,7 +561,7 @@ download_reference_layout(const DenseGrid& grid,
   for (size_t g = 0; g < grid.gpu_count(); ++g) {
     const Span& span = grid.spans()[g];
     const float* host = mut_u.cpu_buffers()[g].data();
-    const carbon::int64_3d owned = span.logic_extent();
+    const auto owned = span.logic_extent();
     for (int64_t iz = 0; iz < owned.z; ++iz) {
       for (int64_t ix = 0; ix < owned.x; ++ix) {
         const auto vi = span.set_and_validate(carbon::DataView::Standard, ix, 0, iz);

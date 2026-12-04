@@ -439,7 +439,7 @@ main(int argc,
         mblock.make_kernel(level, [&sdf, level, spacing, scene](carbon::KernelLoader& loader) {
           auto out = loader.write(sdf.level_view(level));
           return [out, spacing, scene] CARBON_HD(Span span, Idx idx) -> void {
-            const carbon::int64_3d gc = span.global_location(idx);
+            const auto gc = span.global_location(idx);
             const float fx = (static_cast<float>(gc.x) + 0.5F) * spacing;
             const float fy = (static_cast<float>(gc.y) + 0.5F) * spacing;
             const float fz = (static_cast<float>(gc.z) + 0.5F) * spacing;

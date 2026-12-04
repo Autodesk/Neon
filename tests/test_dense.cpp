@@ -37,8 +37,8 @@ main() {
   {
     using Idx = carbon::Dense::Idx;
     using Span = carbon::Dense::Span;
-    constexpr carbon::int64_3d slab_extent{10, 8, 3};
-    constexpr carbon::int64_3d global_extent{10, 8, 64};
+    constexpr carbon::detail::dense::dense_index_3d slab_extent{10, 8, 3};
+    constexpr carbon::detail::dense::dense_index_3d global_extent{10, 8, 64};
     constexpr Span slab(slab_extent, global_extent, 96, 40);
     static_assert(slab.haloed_extent().x == 10);
     static_assert(slab.logic_extent().x == 10);
@@ -48,7 +48,7 @@ main() {
     static_assert(slab.global_extent().z == 64);
 
     static_assert(slab.global_location(slab.make_idx(1, 2, 3)).z == 43);
-    static_assert(slab.make_idx(carbon::int64_3d{1, 2, 3}).cell().x == 1);
+    static_assert(slab.make_idx(carbon::detail::dense::dense_index_3d{1, 2, 3}).cell().x == 1);
 
     constexpr Idx id(5, 6, 7);
     static_assert(id.cell().x == 5 && id.cell().y == 6 && id.cell().z == 7);
@@ -57,6 +57,27 @@ main() {
     static_assert(slab_with_offset.global_location(id).x == 5 &&
                   slab_with_offset.global_location(id).y == 6 &&
                   slab_with_offset.global_location(id).z == 107);
+  }
+
+  // Span::checked rejects per-axis values that do not fit the 32-bit dense index.
+  {
+    using Span = carbon::Dense::Span;
+    constexpr int64_t lim = Span::max_extent;
+    const Span at_limit =
+        Span::checked(carbon::int64_3d{lim, 1, 1}, carbon::int64_3d{lim, 1, 1}, lim, 0);
+    assert(at_limit.haloed_extent().x == lim && at_limit.xy_slab_elements() == lim);
+    CARBON_EXPECT_THROW((void)Span::checked(carbon::int64_3d{lim + 1, 1, 1},
+                                            carbon::int64_3d{lim + 1, 1, 1}, lim + 1, 0),
+                        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)Span::checked(carbon::int64_3d{4, 4, 4}, carbon::int64_3d{4, 4, lim + 1}, 16, 0),
+        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)Span::checked(carbon::int64_3d{4, 4, 4}, carbon::int64_3d{4, 4, 8}, 16, lim - 2),
+        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)Span::checked(carbon::int64_3d{4, 4, 4}, carbon::int64_3d{4, 4, 8}, 16, -(lim - 2)),
+        std::overflow_error);
   }
 
   {
@@ -92,8 +113,8 @@ main() {
     using Span = carbon::Dense::Span;
     using PartInt = carbon::Dense::Partition<int, 3>;
 
-    constexpr carbon::int64_3d local{4, 3, 2};
-    const int64_t plane = local.x * local.y;
+    constexpr carbon::detail::dense::dense_index_3d local{4, 3, 2};
+    const int64_t plane = static_cast<int64_t>(local.x) * local.y;
     const Span span(local, local, plane, 0);
     const int64_t per_component = span.linear_storage_elements();
     const int cardinality = PartInt::static_value;
@@ -127,8 +148,8 @@ main() {
     using Span = carbon::Dense::Span;
     using PartInt = carbon::Dense::Partition<int, 3>;
 
-    constexpr carbon::int64_3d local{4, 3, 2};
-    const int64_t plane = local.x * local.y;
+    constexpr carbon::detail::dense::dense_index_3d local{4, 3, 2};
+    const int64_t plane = static_cast<int64_t>(local.x) * local.y;
     const Span span(local, local, plane, 0);
     const int64_t per_component = span.linear_storage_elements();
     const int cardinality = PartInt::static_value;
@@ -224,7 +245,7 @@ main() {
     assert(dense.linear_elements(i) == static_cast<size_t>(global.x * global.y * lz));
 
     const carbon::Dense::Span& sp = dense.spans()[i];
-    const carbon::int64_3d owned = sp.logic_extent();
+    const auto owned = sp.logic_extent();
     assert(owned.x == loc.x && owned.y == loc.y && owned.z == loc.z);
     assert(sp.halo_z() == 0);
     assert(sp.haloed_extent().x == loc.x);
@@ -234,6 +255,11 @@ main() {
     assert(sp.xy_slab_elements() == loc.x * loc.y);
   }
   assert(sum_z == global.z);
+
+  // Dense rejects an x extent beyond the 32-bit dense index before allocating anything.
+  CARBON_EXPECT_THROW(carbon::Dense(sys, carbon::int64_3d{carbon::Dense::Span::max_extent + 1, 1,
+                                                          static_cast<int64_t>(n)}),
+                      std::overflow_error);
 
   const std::vector<size_t> counts = dense.linear_counts_per_gpu();
   assert(counts.size() == n);

@@ -23,20 +23,20 @@ def _dtype_family(family: str, layout) -> dict:
 
 class CarbonDenseSpan(ctypes.Structure):
     _fields_ = [
-        ("ext_x", ctypes.c_int64),
-        ("ext_y", ctypes.c_int64),
-        ("ext_z", ctypes.c_int64),
-        ("logic_x", ctypes.c_int64),
-        ("logic_y", ctypes.c_int64),
-        ("logic_z", ctypes.c_int64),
+        ("ext_x", ctypes.c_int32),
+        ("ext_y", ctypes.c_int32),
+        ("ext_z", ctypes.c_int32),
+        ("logic_x", ctypes.c_int32),
+        ("logic_y", ctypes.c_int32),
+        ("logic_z", ctypes.c_int32),
         ("pitch_xy", ctypes.c_int64),
-        ("z_offset", ctypes.c_int64),
+        ("z_offset", ctypes.c_int32),
         ("halo_x", ctypes.c_int32),
         ("halo_y", ctypes.c_int32),
         ("halo_z", ctypes.c_int32),
-        ("global_x", ctypes.c_int64),
-        ("global_y", ctypes.c_int64),
-        ("global_z", ctypes.c_int64),
+        ("global_x", ctypes.c_int32),
+        ("global_y", ctypes.c_int32),
+        ("global_z", ctypes.c_int32),
         ("boundary_mode", ctypes.c_int32),
         ("data_view", ctypes.c_int32),
     ]
@@ -102,9 +102,9 @@ class CarbonIndex3(ctypes.Structure):
 
 class CarbonDenseIdx(ctypes.Structure):
     _fields_ = [
-        ("ix", ctypes.c_int64),
-        ("iy", ctypes.c_int64),
-        ("iz", ctypes.c_int64),
+        ("ix", ctypes.c_int32),
+        ("iy", ctypes.c_int32),
+        ("iz", ctypes.c_int32),
     ]
 
 

@@ -90,7 +90,7 @@ auto
 legacy_cells(const dd::Span& span,
              DataView view) -> Visits {
   Visits v(span.haloed_extent());
-  const int64_3d e = span.iter_extent(view);
+  const auto e = span.iter_extent(view);
   for (int64_t iz = 0; iz < e.z; ++iz) {
     for (int64_t iy = 0; iy < e.y; ++iy) {
       for (int64_t ix = 0; ix < e.x; ++ix) {

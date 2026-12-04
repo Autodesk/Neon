@@ -8,22 +8,23 @@
 
 namespace carbon_warp {
 
-/** Dense span for one (GPU, data view). @c ext_* is the view's launch extent. */
+/** Dense span for one (GPU, data view). @c ext_* is the view's launch extent. Per-axis fields
+ * are int32 like carbon::detail::dense::dense_index_t; only the memory pitch is int64. */
 struct CarbonDenseSpan {
-  int64_t ext_x;
-  int64_t ext_y;
-  int64_t ext_z;
-  int64_t logic_x;
-  int64_t logic_y;
-  int64_t logic_z;
+  int32_t ext_x;
+  int32_t ext_y;
+  int32_t ext_z;
+  int32_t logic_x;
+  int32_t logic_y;
+  int32_t logic_z;
   int64_t pitch_xy;
-  int64_t z_offset;
+  int32_t z_offset;
   int32_t halo_x;
   int32_t halo_y;
   int32_t halo_z;
-  int64_t global_x;
-  int64_t global_y;
-  int64_t global_z;
+  int32_t global_x;
+  int32_t global_y;
+  int32_t global_z;
   int32_t boundary_mode;
   int32_t data_view;
   CARBON_WARP_POD_CTOR(CarbonDenseSpan)
@@ -46,7 +47,7 @@ struct CarbonBlockSpan {
 };
 
 /** Span of a carbon::SubGrid<Dense> for one (GPU, data view). The lane table holds
- * carbon::Dense::Idx entries (int64 x, y, buffer-relative z) on the device. */
+ * carbon::Dense::Idx entries (int32 x, y, buffer-relative z) on the device. */
 struct CarbonSubDenseSpan {
   uint64_t table_ptr;
   int64_t lane_offset;

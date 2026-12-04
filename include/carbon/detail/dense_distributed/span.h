@@ -1,10 +1,11 @@
 #pragma once
 
 #include <carbon/boundary_mode_distributed.h>
+#include <carbon/cuda_annotation.h>
 #include <carbon/data_view.h>
-#include <carbon/detail/dense/idx.h>
 #include <carbon/detail/validated_idx.h>
 #include <carbon/floating3d.h>
+#include <carbon/integer3d.h>
 
 #include <carbon/process_grid.h>
 
@@ -13,10 +14,31 @@
 namespace carbon::detail::dense_distributed {
 
 /**
- * Cell index shared with the Z-slab @c Dense family: @c Idx carries only the buffer-relative cell
- * coordinates, so it has no per-family state and a second copy of the type would add nothing.
+ * Buffer-relative cell coordinates @c (ix, iy, iz). Same shape as @c dense::Idx but kept at
+ * @c int64_t: the Z-slab @c Dense family narrowed its per-axis indices to @c dense_index_t, while
+ * this family's layouts are still validated for 64-bit extents.
  */
-using Idx = ::carbon::detail::dense::Idx;
+class Idx {
+  int64_3d cell_{};
+
+public:
+  CARBON_HD constexpr Idx() noexcept = default;
+
+  CARBON_HD constexpr Idx(int64_t ix,
+                          int64_t iy,
+                          int64_t iz) noexcept
+      : cell_{ix,
+              iy,
+              iz} {}
+
+  CARBON_HD constexpr explicit Idx(int64_3d cell) noexcept
+      : cell_(cell) {}
+
+  [[nodiscard]] CARBON_HD constexpr auto
+  cell() const noexcept -> int64_3d {
+    return cell_;
+  }
+};
 
 /**
  * Result of @ref Span::set_and_validate: the buffer-relative @ref Idx and a flag indicating

@@ -213,7 +213,7 @@ struct DenseSampler {
   [[nodiscard]] CARBON_HD auto
   world_bounds_max() const noexcept -> float32_3d {
     const float32_3d o = span.origin();
-    const int64_3d ge = span.global_extent();
+    const int64_3d ge(span.global_extent());
     const float sp = span.spacing();
     return {
         o.x + static_cast<float>(ge.x) * sp,
@@ -258,7 +258,7 @@ struct DenseSampler {
   sample(float32_3d world) const -> FieldSample {
     const float sp = span.spacing();
     const float32_3d origin = span.origin();
-    const int64_3d ge = span.global_extent();
+    const int64_3d ge(span.global_extent());
 
     const float fx = (world.x - origin.x) / sp;
     const float fy = (world.y - origin.y) / sp;
@@ -282,7 +282,7 @@ struct DenseSampler {
   sample_nearest(float32_3d world) const -> FieldSample {
     const float sp = span.spacing();
     const float32_3d origin = span.origin();
-    const int64_3d ge = span.global_extent();
+    const int64_3d ge(span.global_extent());
 
     const int64_t gx = static_cast<int64_t>(std::lround((world.x - origin.x) / sp));
     const int64_t gy = static_cast<int64_t>(std::lround((world.y - origin.y) / sp));
@@ -338,7 +338,7 @@ struct DenseDisgSampler {
   [[nodiscard]] CARBON_HD auto
   world_bounds_max() const noexcept -> float32_3d {
     const float32_3d o = span.origin();
-    const int64_3d ge = span.global_extent();
+    const int64_3d ge(span.global_extent());
     const float sp = span.spacing();
     return {
         o.x + static_cast<float>(ge.x) * sp,
@@ -378,7 +378,7 @@ struct DenseDisgSampler {
   sample(float32_3d world) const -> FieldSample {
     const float sp = span.spacing();
     const float32_3d origin = span.origin();
-    const int64_3d ge = span.global_extent();
+    const int64_3d ge(span.global_extent());
 
     const float fx = (world.x - origin.x) / sp;
     const float fy = (world.y - origin.y) / sp;

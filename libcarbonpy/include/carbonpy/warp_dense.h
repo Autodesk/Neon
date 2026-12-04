@@ -6,32 +6,33 @@
 namespace carbon_warp {
 
 CARBON_WARP_HD auto
-carbon_dense_haloed_z(const CarbonDenseSpan& span) -> int64_t {
-  return span.logic_z + 2 * static_cast<int64_t>(span.halo_z);
+carbon_dense_haloed_z(const CarbonDenseSpan& span) -> int32_t {
+  return span.logic_z + 2 * span.halo_z;
 }
 
 CARBON_WARP_HD auto
 carbon_dense_storage_elements(const CarbonDenseSpan& span) -> int64_t {
-  return carbon_dense_haloed_z(span) * span.pitch_xy;
+  return static_cast<int64_t>(carbon_dense_haloed_z(span)) * span.pitch_xy;
 }
 
 CARBON_WARP_HD auto
 carbon_dense_linear_offset(const CarbonDenseSpan& span,
-                           int64_t ix,
-                           int64_t iy,
-                           int64_t iz,
+                           int32_t ix,
+                           int32_t iy,
+                           int32_t iz,
                            int component_id) -> int64_t {
-  const int64_t bz = static_cast<int64_t>(span.halo_z) + iz;
+  const int32_t bz = span.halo_z + iz;
   return static_cast<int64_t>(component_id) * carbon_dense_storage_elements(span) +
-         bz * span.pitch_xy + iy * span.logic_x + ix;
+         static_cast<int64_t>(bz) * span.pitch_xy +
+         static_cast<int64_t>(iy) * static_cast<int64_t>(span.logic_x) + static_cast<int64_t>(ix);
 }
 
 CARBON_WARP_HD auto
 carbon_dense_partition_read_f32(const CarbonDensePartitionF32& part,
                                 const CarbonDenseSpan& span,
-                                int64_t ix,
-                                int64_t iy,
-                                int64_t iz,
+                                int32_t ix,
+                                int32_t iy,
+                                int32_t iz,
                                 int component_id) -> float {
   auto* mem = reinterpret_cast<float*>(static_cast<uintptr_t>(part.data_ptr));
   return mem[carbon_dense_linear_offset(span, ix, iy, iz, component_id)];
@@ -40,9 +41,9 @@ carbon_dense_partition_read_f32(const CarbonDensePartitionF32& part,
 CARBON_WARP_HD void
 carbon_dense_partition_write_f32(const CarbonDensePartitionF32& part,
                                  const CarbonDenseSpan& span,
-                                 int64_t ix,
-                                 int64_t iy,
-                                 int64_t iz,
+                                 int32_t ix,
+                                 int32_t iy,
+                                 int32_t iz,
                                  int component_id,
                                  float value) {
   auto* mem = reinterpret_cast<float*>(static_cast<uintptr_t>(part.data_ptr));
@@ -52,9 +53,9 @@ carbon_dense_partition_write_f32(const CarbonDensePartitionF32& part,
 CARBON_WARP_HD auto
 carbon_dense_partition_read_f64(const CarbonDensePartitionF64& part,
                                 const CarbonDenseSpan& span,
-                                int64_t ix,
-                                int64_t iy,
-                                int64_t iz,
+                                int32_t ix,
+                                int32_t iy,
+                                int32_t iz,
                                 int component_id) -> double {
   auto* mem = reinterpret_cast<double*>(static_cast<uintptr_t>(part.data_ptr));
   return mem[carbon_dense_linear_offset(span, ix, iy, iz, component_id)];
@@ -63,9 +64,9 @@ carbon_dense_partition_read_f64(const CarbonDensePartitionF64& part,
 CARBON_WARP_HD void
 carbon_dense_partition_write_f64(const CarbonDensePartitionF64& part,
                                  const CarbonDenseSpan& span,
-                                 int64_t ix,
-                                 int64_t iy,
-                                 int64_t iz,
+                                 int32_t ix,
+                                 int32_t iy,
+                                 int32_t iz,
                                  int component_id,
                                  double value) {
   auto* mem = reinterpret_cast<double*>(static_cast<uintptr_t>(part.data_ptr));
@@ -75,9 +76,9 @@ carbon_dense_partition_write_f64(const CarbonDensePartitionF64& part,
 CARBON_WARP_HD auto
 carbon_dense_partition_read_i32(const CarbonDensePartitionI32& part,
                                 const CarbonDenseSpan& span,
-                                int64_t ix,
-                                int64_t iy,
-                                int64_t iz,
+                                int32_t ix,
+                                int32_t iy,
+                                int32_t iz,
                                 int component_id) -> int32_t {
   auto* mem = reinterpret_cast<int32_t*>(static_cast<uintptr_t>(part.data_ptr));
   return mem[carbon_dense_linear_offset(span, ix, iy, iz, component_id)];
@@ -86,9 +87,9 @@ carbon_dense_partition_read_i32(const CarbonDensePartitionI32& part,
 CARBON_WARP_HD void
 carbon_dense_partition_write_i32(const CarbonDensePartitionI32& part,
                                  const CarbonDenseSpan& span,
-                                 int64_t ix,
-                                 int64_t iy,
-                                 int64_t iz,
+                                 int32_t ix,
+                                 int32_t iy,
+                                 int32_t iz,
                                  int component_id,
                                  int32_t value) {
   auto* mem = reinterpret_cast<int32_t*>(static_cast<uintptr_t>(part.data_ptr));
@@ -98,9 +99,9 @@ carbon_dense_partition_write_i32(const CarbonDensePartitionI32& part,
 CARBON_WARP_HD auto
 carbon_dense_partition_read_i64(const CarbonDensePartitionI64& part,
                                 const CarbonDenseSpan& span,
-                                int64_t ix,
-                                int64_t iy,
-                                int64_t iz,
+                                int32_t ix,
+                                int32_t iy,
+                                int32_t iz,
                                 int component_id) -> int64_t {
   auto* mem = reinterpret_cast<int64_t*>(static_cast<uintptr_t>(part.data_ptr));
   return mem[carbon_dense_linear_offset(span, ix, iy, iz, component_id)];
@@ -109,9 +110,9 @@ carbon_dense_partition_read_i64(const CarbonDensePartitionI64& part,
 CARBON_WARP_HD void
 carbon_dense_partition_write_i64(const CarbonDensePartitionI64& part,
                                  const CarbonDenseSpan& span,
-                                 int64_t ix,
-                                 int64_t iy,
-                                 int64_t iz,
+                                 int32_t ix,
+                                 int32_t iy,
+                                 int32_t iz,
                                  int component_id,
                                  int64_t value) {
   auto* mem = reinterpret_cast<int64_t*>(static_cast<uintptr_t>(part.data_ptr));
@@ -121,9 +122,9 @@ carbon_dense_partition_write_i64(const CarbonDensePartitionI64& part,
 CARBON_WARP_HD auto
 carbon_dense_partition_read_u8(const CarbonDensePartitionU8& part,
                                const CarbonDenseSpan& span,
-                               int64_t ix,
-                               int64_t iy,
-                               int64_t iz,
+                               int32_t ix,
+                               int32_t iy,
+                               int32_t iz,
                                int component_id) -> uint8_t {
   auto* mem = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(part.data_ptr));
   return mem[carbon_dense_linear_offset(span, ix, iy, iz, component_id)];
@@ -132,9 +133,9 @@ carbon_dense_partition_read_u8(const CarbonDensePartitionU8& part,
 CARBON_WARP_HD void
 carbon_dense_partition_write_u8(const CarbonDensePartitionU8& part,
                                 const CarbonDenseSpan& span,
-                                int64_t ix,
-                                int64_t iy,
-                                int64_t iz,
+                                int32_t ix,
+                                int32_t iy,
+                                int32_t iz,
                                 int component_id,
                                 uint8_t value) {
   auto* mem = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(part.data_ptr));
@@ -142,9 +143,9 @@ carbon_dense_partition_write_u8(const CarbonDensePartitionU8& part,
 }
 
 struct CarbonDenseIdx {
-  int64_t ix;
-  int64_t iy;
-  int64_t iz;
+  int32_t ix;
+  int32_t iy;
+  int32_t iz;
   CARBON_WARP_POD_CTOR(CarbonDenseIdx)
 };
 
@@ -158,11 +159,11 @@ struct CarbonDenseIdx {
 // the top halo_z owned cells (owned_z = logic_z - 2*halo_z + iz).
 CARBON_WARP_HD auto
 carbon_dense_set(const CarbonDenseSpan& span,
-                 int64_t ix,
-                 int64_t iy,
-                 int64_t iz) -> CarbonDenseIdx {
-  const int64_t hz = static_cast<int64_t>(span.halo_z);
-  int64_t owned_z = iz;
+                 int32_t ix,
+                 int32_t iy,
+                 int32_t iz) -> CarbonDenseIdx {
+  const int32_t hz = span.halo_z;
+  int32_t owned_z = iz;
   if (span.data_view == 1) {
     owned_z = hz + iz;
   } else if (span.data_view == 2) {
@@ -186,7 +187,7 @@ carbon_dense_global_idx(const CarbonDenseSpan& span,
   // z, so the halo_z term must be added to recover the true global z. Omitting it shifted
   // every global z down by halo_z (e.g. the top owned plane reported global_z - 1), which
   // made the indices boundary masker miss the max-z plane entirely.
-  out.z = static_cast<int64_t>(span.halo_z) + idx.iz + span.z_offset;
+  out.z = span.halo_z + idx.iz + span.z_offset;
   return out;
 }
 
@@ -284,17 +285,18 @@ carbon_dense_neighbour_idx_valid(const CarbonDenseSpan& span,
                                  int ox,
                                  int oy,
                                  int oz) -> bool {
-  const int64_t bx = idx.ix + static_cast<int64_t>(ox);
-  const int64_t by = idx.iy + static_cast<int64_t>(oy);
-  const int64_t bz = static_cast<int64_t>(span.halo_z) + idx.iz + static_cast<int64_t>(oz);
-  const int64_t haloed_x = span.logic_x;
-  const int64_t haloed_y = span.logic_y;
-  const int64_t haloed_z = span.logic_z + 2 * static_cast<int64_t>(span.halo_z);
-  if (bx < 0 || bx >= haloed_x || by < 0 || by >= haloed_y || bz < 0 || bz >= haloed_z) {
+  // One unsigned compare per axis covers both 0 <= b and b < n (n >= 0).
+  const auto in_range = [](int32_t b, int32_t n) {
+    return static_cast<uint32_t>(b) < static_cast<uint32_t>(n);
+  };
+  const int32_t bx = idx.ix + ox;
+  const int32_t by = idx.iy + oy;
+  const int32_t bz = span.halo_z + idx.iz + oz;
+  if (!in_range(bx, span.logic_x) || !in_range(by, span.logic_y) ||
+      !in_range(bz, carbon_dense_haloed_z(span))) {
     return false;
   }
-  const int64_t gz = bz + span.z_offset;
-  if (gz < 0 || gz >= span.global_z) {
+  if (!in_range(bz + span.z_offset, span.global_z)) {
     return span.boundary_mode == kCarbonBoundaryPeriodicZ;
   }
   return true;

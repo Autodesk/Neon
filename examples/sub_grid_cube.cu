@@ -121,7 +121,7 @@ build_fill_interior(carbon::Dense& dense,
         loader.region(kInterior);
         const auto out = loader.write(u);
         return [out, n] CARBON_HD(Span s, Idx idx) {
-          if (on_boundary(s.global_location(idx), n)) {
+          if (on_boundary(::carbon::int64_3d(s.global_location(idx)), n)) {
             return;
           }
           out.write(s, idx, 0, kInteriorValue);
@@ -140,7 +140,7 @@ build_scale_interior(carbon::Dense& dense,
         loader.region(kInterior);
         const auto io = loader.read_write(u);
         return [io, n] CARBON_HD(Span s, Idx idx) {
-          if (on_boundary(s.global_location(idx), n)) {
+          if (on_boundary(::carbon::int64_3d(s.global_location(idx)), n)) {
             return;
           }
           io.write(s, idx, 0, io.read(s, idx, 0) * kInteriorScale);
@@ -159,7 +159,7 @@ build_count_wrong(carbon::Dense& dense,
       [&u, n](carbon::KernelLoader& loader) {
         const auto in = loader.read(u);
         return [in, n] CARBON_HD(Span s, Idx idx) -> int64_t {
-          const float expected = on_boundary(s.global_location(idx), n)
+          const float expected = on_boundary(::carbon::int64_3d(s.global_location(idx)), n)
                                      ? kBoundaryValue
                                      : kInteriorValue * kInteriorScale;
           return in.read(s, idx, 0) == expected ? 0 : 1;
@@ -179,7 +179,7 @@ build_fill_boundary_dense(carbon::Dense& dense,
         loader.region(kBoundary);
         const auto out = loader.write(u);
         return [out, n] CARBON_HD(Span s, Idx idx) {
-          if (!on_boundary(s.global_location(idx), n)) {
+          if (!on_boundary(::carbon::int64_3d(s.global_location(idx)), n)) {
             return;
           }
           out.write(s, idx, 0, kBoundaryValue);
@@ -274,7 +274,7 @@ main(int argc,
     const S boundary = dense.new_sub_grid(
         [n](carbon::KernelLoader&) {
           return [n] CARBON_HD(const Span& s, const Idx& idx) {
-            return on_boundary(s.global_location(idx), n);
+            return on_boundary(::carbon::int64_3d(s.global_location(idx)), n);
           };
         },
         kBoundary, "boundary");

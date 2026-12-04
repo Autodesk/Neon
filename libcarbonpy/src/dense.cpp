@@ -61,7 +61,7 @@ fill_dense_span(carbon::Dense* dense,
   out_span->z_offset = span.z_offset();
   out_span->halo_x = 0;
   out_span->halo_y = 0;
-  out_span->halo_z = static_cast<int32_t>(span.halo_z());
+  out_span->halo_z = span.halo_z();
   const auto global = span.global_extent();
   out_span->global_x = global.x;
   out_span->global_y = global.y;

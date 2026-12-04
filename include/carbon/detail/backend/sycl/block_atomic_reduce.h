@@ -47,7 +47,7 @@ launch_dense_block_atomic_sum(sycl::queue& queue,
     if (total_cells <= 0) {
       return;
     }
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     const size_t total = static_cast<size_t>(total_cells);
     const size_t global =
         (total + kBlockAtomicGroupSize - 1U) / kBlockAtomicGroupSize * kBlockAtomicGroupSize;

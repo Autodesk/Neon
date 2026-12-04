@@ -117,7 +117,7 @@ build_labels(carbon::Dense& dense,
       [&labels, global](carbon::KernelLoader& loader) {
         const auto out = loader.write(labels);
         return [out, global] CARBON_HD(Span s, Idx idx) {
-          const carbon::int64_3d g = s.global_location(idx);
+          const auto g = s.global_location(idx);
           int32_t label = kInteriorLabel;
           if (g.z == 0) {
             label = kHotLabel;

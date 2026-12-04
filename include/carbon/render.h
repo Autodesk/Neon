@@ -908,7 +908,7 @@ struct DensitySplatCellFn {
     const float splat_density = density / (n_f * n_f * n_f);
 
     if constexpr (grid_has_dense_iteration_v<Grid>) {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       const float sp = span.spacing();
       const float32_3d origin = span.origin();
       for (int iz = 0; iz < n; ++iz) {
@@ -924,7 +924,7 @@ struct DensitySplatCellFn {
         }
       }
     } else {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       for (int iz = 0; iz < n; ++iz) {
         for (int iy = 0; iy < n; ++iy) {
           for (int ix = 0; ix < n; ++ix) {

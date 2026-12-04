@@ -107,7 +107,7 @@ build_interior(DenseGrid& grid,
         const auto in = loader.read_stencil(fin);
         const auto out = loader.write(fout);
         return [in, out, lab] CARBON_HD(Span s, Idx idx) -> void {
-          if (lab.label(s.global_location(idx)) != 0) {
+          if (lab.label(::carbon::int64_3d(s.global_location(idx))) != 0) {
             return;
           }
           const carbon::NeighbourValue<float> xp =
@@ -147,7 +147,7 @@ build_boundary(DenseGrid& grid,
         const auto in = loader.read(fin);
         const auto out = loader.write(fout);
         return [in, out, lab, strip] CARBON_HD(Span s, Idx idx) -> void {
-          if (lab.label(s.global_location(idx)) != 1 + strip) {
+          if (lab.label(::carbon::int64_3d(s.global_location(idx))) != 1 + strip) {
             return;
           }
           out.write(s, idx, 0, 0.5F * in.read(s, idx, 0) + 0.01F * static_cast<float>(strip));

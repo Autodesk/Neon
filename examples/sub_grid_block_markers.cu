@@ -236,7 +236,7 @@ main(int argc,
         [u](carbon::KernelLoader& loader) {
           const auto out = loader.write(u);
           return [out] CARBON_HD(const B::Span& s, const B::Idx& i) {
-            const carbon::int64_3d g = s.global_location(i);
+            const auto g = s.global_location(i);
             out.write(s, i, 0, static_cast<float>((g.x * 7 + g.y * 3 + g.z) % 101 + 1));
           };
         },

@@ -78,7 +78,7 @@ count_violations(const BlockGrid& block,
         const LocatorT loc = block.locator(loader.relative_gpu_id(), world_origin, world_spacing);
         return [loc] CARBON_HD(Span span, Idx idx) -> int64_t {
           int64_t bad = 0;
-          const carbon::int64_3d gc = span.global_location(idx);
+          const auto gc = span.global_location(idx);
 
           const auto by_voxel = loc.locate(span, gc);
           if (!by_voxel.valid || !same_cell(by_voxel.idx, idx)) {

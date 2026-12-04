@@ -255,7 +255,7 @@ build_inout_bc_kernel(const carbon::Dense& dense,
   return dense.make_kernel([&field, global, u_max](carbon::KernelLoader& loader) {
     auto io = loader.read_write(field);
     return [io, global, u_max] CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-      const carbon::int64_3d gc = span.global_location(idx);
+      const auto gc = span.global_location(idx);
       if (gc.x == global.x - 1) {
         const carbon::int8_3d back{-1, 0, 0};
         float rho = 0.0F;
@@ -301,7 +301,7 @@ build_sdf_init_kernel(const carbon::Dense& dense,
     auto out = loader.write(sdf);
     return [out, cx, cy, radius]
            CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-             const carbon::int64_3d gc = span.global_location(idx);
+             const auto gc = span.global_location(idx);
              const float sp = span.spacing();
              const carbon::float32_3d origin = span.origin();
              const float px = origin.x + static_cast<float>(gc.x) * sp;
@@ -830,7 +830,7 @@ main(int argc,
           const auto field = loader.read(density);
           return [field, ref_x0, ref_x1]
                  CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                   const carbon::int64_3d gc = span.global_location(idx);
+                   const auto gc = span.global_location(idx);
                    const float x = static_cast<float>(gc.x);
                    return (x < ref_x0 || x > ref_x1) ? 0.0F : field.read(span, idx, 0);
                  };
@@ -862,7 +862,7 @@ main(int argc,
           const auto field = loader.read(qpos);
           return [field, wake_x0, wake_x1, wake_y0, wake_y1, wake_z0, wake_z1]
                  CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                   const carbon::int64_3d gc = span.global_location(idx);
+                   const auto gc = span.global_location(idx);
                    const float x = static_cast<float>(gc.x);
                    const float y = static_cast<float>(gc.y);
                    const float z = static_cast<float>(gc.z);
@@ -1023,7 +1023,7 @@ main(int argc,
           return [rho, cx, cy, radius, k_cp_scale,
                   rho_inf] CARBON_HD(carbon::Dense::Span span,
                                      carbon::Dense::Idx idx) -> carbon::SurfelSample {
-            const carbon::int64_3d gc = span.global_location(idx);
+            const auto gc = span.global_location(idx);
             const float px = static_cast<float>(gc.x) + 0.5F - cx;
             const float py = static_cast<float>(gc.y) + 0.5F - cy;
             const float r = std::sqrt(px * px + py * py);
@@ -1093,7 +1093,7 @@ main(int argc,
             const auto field = loader.read(velocity);
             return [field, inv_ulb, clip_min, clip_max, want_wake, free_stream]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float x = static_cast<float>(gc.x);
                      const float y = static_cast<float>(gc.y);
                      const float z = static_cast<float>(gc.z);
@@ -1124,7 +1124,7 @@ main(int argc,
             const auto field = loader.read(qpos);
             return [field, cx, cy, radius, q_gain, q_clip_min, q_clip_max]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float x = static_cast<float>(gc.x);
                      const float y = static_cast<float>(gc.y);
                      const float z = static_cast<float>(gc.z);
@@ -1218,7 +1218,7 @@ main(int argc,
             const auto field = loader.read(qpos);
             return [field, cx, cy, radius, q_gain]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float dx = static_cast<float>(gc.x) - cx;
                      const float dy = static_cast<float>(gc.y) - cy;
                      if (dx * dx + dy * dy < radius * radius) {
@@ -1250,7 +1250,7 @@ main(int argc,
             const auto field = loader.read(qpos);
             return [field, cx, cy, radius, q_gain]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float dx = static_cast<float>(gc.x) - cx;
                      const float dy = static_cast<float>(gc.y) - cy;
                      if (dx * dx + dy * dy < radius * radius) {

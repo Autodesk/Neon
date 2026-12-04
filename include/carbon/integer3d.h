@@ -46,6 +46,15 @@ struct Integer3d {
         y(y_),
         z(z_) {}
 
+  /** Component-wise conversion from another integer width (explicit: no silent widening/narrowing). */
+  template <typename U>
+  requires(!std::is_same_v<U,
+                           T>)
+      CARBON_HD constexpr explicit Integer3d(const Integer3d<U>& other) noexcept
+      : x(static_cast<T>(other.x)),
+        y(static_cast<T>(other.y)),
+        z(static_cast<T>(other.z)) {}
+
   /** { x, y, z } for generic algorithms. */
   [[nodiscard]] CARBON_HD constexpr auto
   as_array() const -> array_type {

@@ -119,7 +119,7 @@ launch_dense_grid_reduce_kernel_2d(int block_dim_x,
                                    T identity,
                                    T* partials,
                                    int64_t total_cells) -> gpu_error_t {
-  const ::carbon::int64_3d ext = span.iter_extent(view);
+  const ::carbon::int64_3d ext(span.iter_extent(view));
   const unsigned grid_x = static_cast<unsigned>((ext.x + block_dim_x - 1) / block_dim_x);
   const int64_t yz_extent = ext.y * ext.z;
   const unsigned grid_y = static_cast<unsigned>((yz_extent + block_dim_y - 1) / block_dim_y);
@@ -160,7 +160,7 @@ launch_dense_grid_reduce_block_atomic_kernel_2d(int block_dim_x,
                                                 T identity,
                                                 T* global_out,
                                                 int64_t total_cells) -> gpu_error_t {
-  const ::carbon::int64_3d ext = span.iter_extent(view);
+  const ::carbon::int64_3d ext(span.iter_extent(view));
   const unsigned grid_x = static_cast<unsigned>((ext.x + block_dim_x - 1) / block_dim_x);
   const int64_t yz_extent = ext.y * ext.z;
   const unsigned grid_y = static_cast<unsigned>((yz_extent + block_dim_y - 1) / block_dim_y);

@@ -297,7 +297,7 @@ build_inout_bc_kernel(const carbon::Dense& dense,
         auto io = loader.read_write(field);
         return [io, global, u_max, cx, cy, cz, radius, shape]
                CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-                 const carbon::int64_3d gc = span.global_location(idx);
+                 const auto gc = span.global_location(idx);
                  // A cylinder is infinite along the span, so it reaches both span-end
                  // faces. Those faces carry a free-stream Dirichlet condition, which
                  // would otherwise inject fluid into the solid every step and hollow
@@ -368,7 +368,7 @@ build_pop_init_kernel(const carbon::Dense& dense,
         auto out = loader.write(pop);
         return [out, u_max, cx, cy, cz, radius, shape, nspan, pert_amp]
                CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-                 const carbon::int64_3d gc = span.global_location(idx);
+                 const auto gc = span.global_location(idx);
 #pragma unroll
                  for (int q = 0; q < Lattice::Q; ++q) {
                    out.write(span, idx, q,
@@ -392,7 +392,7 @@ build_cells_init_kernel(const carbon::Dense& dense,
     auto out = loader.write(cells);
     return [out, cx, cy, cz, radius, shape]
            CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-             const carbon::int64_3d gc = span.global_location(idx);
+             const auto gc = span.global_location(idx);
              out.write(span, idx, 0, wt_cell_value(gc, cx, cy, cz, radius, shape));
            };
   });
@@ -411,7 +411,7 @@ build_sdf_init_kernel(const carbon::Dense& dense,
     auto out = loader.write(sdf);
     return [out, cx, cy, cz, radius, shape]
            CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-             const carbon::int64_3d gc = span.global_location(idx);
+             const auto gc = span.global_location(idx);
              const float sp = span.spacing();
              const carbon::float32_3d origin = span.origin();
              const float px = origin.x + static_cast<float>(gc.x) * sp;
@@ -694,7 +694,7 @@ public:
           const auto field = loader.read(qpos_);
           return [field, wake_x0, wake_x1, wake_y0, wake_y1, wake_z0, wake_z1]
                  CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                   const carbon::int64_3d gc = span.global_location(idx);
+                   const auto gc = span.global_location(idx);
                    const float x = static_cast<float>(gc.x);
                    const float y = static_cast<float>(gc.y);
                    const float z = static_cast<float>(gc.z);
@@ -727,7 +727,7 @@ public:
           const auto field = loader.read(density_);
           return [field, ref_z0, ref_z1]
                  CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                   const carbon::int64_3d gc = span.global_location(idx);
+                   const auto gc = span.global_location(idx);
                    const float z = static_cast<float>(gc.z);
                    return (z < ref_z0 || z > ref_z1) ? 0.0F : field.read(span, idx, 0);
                  };
@@ -1280,7 +1280,7 @@ public:
           return
               [rho, local_cx, local_cy, local_cz, local_radius, local_shape, cp_scale, rho_inf]
               CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> carbon::SurfelSample {
-                const carbon::int64_3d gc = span.global_location(idx);
+                const auto gc = span.global_location(idx);
                 const float px = static_cast<float>(gc.x) + 0.5F;
                 const float py = static_cast<float>(gc.y) + 0.5F;
                 const float pz = static_cast<float>(gc.z) + 0.5F;
@@ -1402,7 +1402,7 @@ public:
             const auto field = loader.read(qpos);
             return [field, cx, cy, cz, radius, shape, q_gain]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      if (inside_obstacle(gc, shape, cx, cy, cz, radius)) {
                        return 0.0F;
                      }
@@ -1433,7 +1433,7 @@ public:
             const auto field = loader.read(qpos);
             return [field, cx, cy, cz, radius, shape, q_gain]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      if (inside_obstacle(gc, shape, cx, cy, cz, radius)) {
                        return 0.0F;
                      }

@@ -61,8 +61,8 @@ carbon_cuda_runtime_linked(void) {
     }
 
     // Span on-device construction smoke (mirrors cuda_stub's first kernel).
-    const carbon::detail::dense::Span span(carbon::int64_3d{4, 5, 1}, carbon::int64_3d{4, 5, 1}, 32,
-                                           7);
+    const carbon::detail::dense::Span span(carbon::detail::dense::dense_index_3d{4, 5, 1},
+                                           carbon::detail::dense::dense_index_3d{4, 5, 1}, 32, 7);
     q.parallel_for(sycl::range<1>(1), [=](sycl::id<1>) {
        const carbon::detail::dense::Idx idx = span.make_idx(0, 0, 0);
        const auto g = span.global_location(idx);

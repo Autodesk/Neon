@@ -83,8 +83,8 @@ CARBON_WARP_NEIGHBOUR_VALUE(U8,
 // The offset form of read_ngh takes a packed direction (ngh_idx) and a trailing is_valid
 // out-ref, matching Neon's wp.neon_read_ngh.
 #define CARBON_WARP_DENSE_OPS(TypeName, Suffix, ValueType)                                         \
-  CARBON_WARP_HD auto set(const CarbonDensePartition##TypeName& part, int64_t ix, int64_t iy,      \
-                          int64_t iz) -> CarbonDenseIdx {                                          \
+  CARBON_WARP_HD auto set(const CarbonDensePartition##TypeName& part, int32_t ix, int32_t iy,      \
+                          int32_t iz) -> CarbonDenseIdx {                                          \
     return carbon_dense_set(part.span, ix, iy, iz);                                                \
   }                                                                                                \
   CARBON_WARP_HD auto global_idx(const CarbonDensePartition##TypeName& part,                       \
@@ -344,12 +344,9 @@ thread_coords(const CarbonBlockSpan& span,
 CARBON_WARP_HD auto
 set_from_thread(const CarbonDenseSpan& span,
                 bool& active) -> CarbonDenseIdx {
-  const int64_t ix = static_cast<int64_t>(blockIdx.x) * static_cast<int64_t>(blockDim.x) +
-                     static_cast<int64_t>(threadIdx.x);
-  const int64_t iy = static_cast<int64_t>(blockIdx.y) * static_cast<int64_t>(blockDim.y) +
-                     static_cast<int64_t>(threadIdx.y);
-  const int64_t iz = static_cast<int64_t>(blockIdx.z) * static_cast<int64_t>(blockDim.z) +
-                     static_cast<int64_t>(threadIdx.z);
+  const int32_t ix = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
+  const int32_t iy = static_cast<int32_t>(blockIdx.y * blockDim.y + threadIdx.y);
+  const int32_t iz = static_cast<int32_t>(blockIdx.z * blockDim.z + threadIdx.z);
   active = ix < span.ext_x && iy < span.ext_y && iz < span.ext_z;
   if (!active) {
     return CarbonDenseIdx{};

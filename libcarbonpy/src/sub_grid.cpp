@@ -18,8 +18,8 @@ using carbonpy::detail::Dtype_U8;
 using carbonpy::detail::FieldBox;
 using SubDense = carbon::SubGrid<carbon::Dense>;
 
-static_assert(sizeof(carbon::Dense::Idx) == 3 * sizeof(int64_t),
-              "warp_sub_grid.h reads the lane table as int64 (x, y, z) triples");
+static_assert(sizeof(carbon::Dense::Idx) == 3 * sizeof(int32_t),
+              "warp_sub_grid.h reads the lane table as int32 (x, y, z) triples");
 
 struct SubGridBox {
   SubDense grid;

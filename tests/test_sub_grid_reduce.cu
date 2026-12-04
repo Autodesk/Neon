@@ -33,9 +33,11 @@ using carbon::Dense;
 constexpr std::uint8_t kFace = 1;
 constexpr std::uint8_t kBall = 2;
 
+template <typename I,
+          typename J>
 [[nodiscard]] auto
-label_of(carbon::int64_3d g,
-         carbon::int64_3d ext) -> std::uint8_t {
+label_of(carbon::Integer3d<I> g,
+         carbon::Integer3d<J> ext) -> std::uint8_t {
   if (g.x == 0 || g.y == 0 || g.z == 0 || g.x == ext.x - 1 || g.y == ext.y - 1 ||
       g.z == ext.z - 1) {
     return kFace;
@@ -138,7 +140,7 @@ main() {
     int64_t want_internal_sum = 0;
     for (size_t g = 0; g < n_gpus; ++g) {
       for (int64_t lane = 0; lane < faces.count(g); ++lane) {
-        const carbon::int64_3d c = faces.global_location(g, lane);
+        const auto c = faces.global_location(g, lane);
         want_sum += id_of(c);
         want_max = std::max(want_max, (c.x * 7 + c.y * 13) % 101);
         if (lane < faces.internal_count(g)) {
@@ -284,7 +286,7 @@ main() {
     int64_t want_zsum = 0;
     for (size_t g = 0; g < n_gpus; ++g) {
       for (int64_t lane = 0; lane < faces.count(g); ++lane) {
-        const carbon::int64_3d c = faces.global_location(g, lane);
+        const auto c = faces.global_location(g, lane);
         if (c.z + 1 < ext.z) {
           want_zsum += id_of({c.x, c.y, c.z + 1}) + kIters;
         }

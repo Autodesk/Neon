@@ -850,7 +850,7 @@ struct SurfelSplatCellFn {
     }
 
     if constexpr (grid_has_dense_iteration_v<Grid>) {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       const float sp = span.spacing();
       const float32_3d origin = span.origin();
       float32_3d world{
@@ -863,7 +863,7 @@ struct SurfelSplatCellFn {
       world.z -= sample.sdf * nz;
       splat_at(world, {nx, ny, nz}, k_surfel_radius_cells * sp, sample.attribute);
     } else {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       float32_3d world{
           block_origin.x + (static_cast<float>(gc.x) + 0.5F) * block_spacing,
           block_origin.y + (static_cast<float>(gc.y) + 0.5F) * block_spacing,

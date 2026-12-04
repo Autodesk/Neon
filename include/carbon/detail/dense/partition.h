@@ -26,8 +26,8 @@ public:
                              int64_t component_stride
 #ifndef NDEBUG
                              ,
-                             int64_3d centre,
-                             int64_3d haloed
+                             dense_index_3d centre,
+                             dense_index_3d haloed
 #endif
                              ) noexcept
       : base_(base),
@@ -57,9 +57,9 @@ public:
   pull(int8_3d offset,
        int component_id = 0) const noexcept -> const T& {
 #ifndef NDEBUG
-    const int64_t bx = centre_.x + static_cast<int64_t>(offset.x);
-    const int64_t by = centre_.y + static_cast<int64_t>(offset.y);
-    const int64_t bz = centre_.z + static_cast<int64_t>(offset.z);
+    const dense_index_t bx = centre_.x + offset.x;
+    const dense_index_t by = centre_.y + offset.y;
+    const dense_index_t bz = centre_.z + offset.z;
     assert(bx >= 0 && bx < haloed_.x && by >= 0 && by < haloed_.y && bz >= 0 && bz < haloed_.z);
 #endif
     const int64_t delta = static_cast<int64_t>(offset.x) +
@@ -83,8 +83,8 @@ private:
   int32_t z_stride_{};
   int64_t component_stride_{};
 #ifndef NDEBUG
-  int64_3d centre_{};
-  int64_3d haloed_{};
+  dense_index_3d centre_{};
+  dense_index_3d haloed_{};
 #endif
 };
 
@@ -256,10 +256,8 @@ public:
             const Idx& idx,
             int8_3d offset,
             int component_id) const noexcept -> const T& {
-    const int64_3d cell = idx.cell();
-    const Idx shifted(cell.x + static_cast<int64_t>(offset.x),
-                      cell.y + static_cast<int64_t>(offset.y),
-                      cell.z + static_cast<int64_t>(offset.z));
+    const dense_index_3d cell = idx.cell();
+    const Idx shifted(cell.x + offset.x, cell.y + offset.y, cell.z + offset.z);
     return ptr_[span.linear_offset(shifted, component_id)];
   }
 
@@ -273,15 +271,15 @@ public:
                                                   Components> {
 #ifndef NDEBUG
     return Cursor<T, Components>{ptr_ + span.linear_offset(idx, 0),
-                                 static_cast<int32_t>(span.haloed_extent().x),
+                                 span.haloed_extent().x,
                                  static_cast<int32_t>(span.xy_slab_elements()),
                                  span.linear_storage_elements(),
                                  idx.cell(),
                                  span.haloed_extent()};
 #else
-    return Cursor<T, Components>{
-        ptr_ + span.linear_offset(idx, 0), static_cast<int32_t>(span.haloed_extent().x),
-        static_cast<int32_t>(span.xy_slab_elements()), span.linear_storage_elements()};
+    return Cursor<T, Components>{ptr_ + span.linear_offset(idx, 0), span.haloed_extent().x,
+                                 static_cast<int32_t>(span.xy_slab_elements()),
+                                 span.linear_storage_elements()};
 #endif
   }
 

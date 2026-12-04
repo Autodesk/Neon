@@ -74,12 +74,14 @@ dense_grid_reduce_kernel_t(Span span,
 
   T thread_val = init;
   if (flat < total_cells) {
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     const int64_t ix = flat % ext.x;
     const int64_t rest = flat / ext.x;
     const int64_t iy = rest % ext.y;
     const int64_t iz = rest / ext.y;
-    const ValidatedIdx vi = span.set_and_validate(view, ix, iy, iz);
+    const ValidatedIdx vi =
+        span.set_and_validate(view, static_cast<dense_index_t>(ix), static_cast<dense_index_t>(iy),
+                              static_cast<dense_index_t>(iz));
     if (vi.valid) {
       thread_val = fn(span, vi.idx);
     }
@@ -115,12 +117,14 @@ dense_grid_reduce_block_atomic_kernel_t(Span span,
 
   T thread_val = init;
   if (flat < total_cells) {
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     const int64_t ix = flat % ext.x;
     const int64_t rest = flat / ext.x;
     const int64_t iy = rest % ext.y;
     const int64_t iz = rest / ext.y;
-    const ValidatedIdx vi = span.set_and_validate(view, ix, iy, iz);
+    const ValidatedIdx vi =
+        span.set_and_validate(view, static_cast<dense_index_t>(ix), static_cast<dense_index_t>(iy),
+                              static_cast<dense_index_t>(iz));
     if (vi.valid) {
       thread_val = fn(span, vi.idx);
     }
@@ -154,7 +158,7 @@ dense_grid_reduce_kernel_2d_t(Span span,
       gpucub::BlockReduce<T, BlockDimX, gpucub::BLOCK_REDUCE_WARP_REDUCTIONS, BlockDimY>;
   __shared__ typename BlockReduceT::TempStorage temp_storage;
 
-  const ::carbon::int64_3d ext = span.iter_extent(view);
+  const ::carbon::int64_3d ext(span.iter_extent(view));
   const int64_t yz_extent = ext.y * ext.z;
   const int64_t ix =
       static_cast<int64_t>(blockIdx.x) * BlockDimX + static_cast<int64_t>(threadIdx.x);
@@ -165,7 +169,9 @@ dense_grid_reduce_kernel_2d_t(Span span,
   if (ix < ext.x && flat_yz < yz_extent) {
     const int64_t iy = flat_yz % ext.y;
     const int64_t iz = flat_yz / ext.y;
-    const ValidatedIdx vi = span.set_and_validate(view, ix, iy, iz);
+    const ValidatedIdx vi =
+        span.set_and_validate(view, static_cast<dense_index_t>(ix), static_cast<dense_index_t>(iy),
+                              static_cast<dense_index_t>(iz));
     if (vi.valid) {
       thread_val = fn(span, vi.idx);
     }
@@ -196,7 +202,7 @@ dense_grid_reduce_block_atomic_kernel_2d_t(Span span,
       gpucub::BlockReduce<T, BlockDimX, gpucub::BLOCK_REDUCE_WARP_REDUCTIONS, BlockDimY>;
   __shared__ typename BlockReduceT::TempStorage temp_storage;
 
-  const ::carbon::int64_3d ext = span.iter_extent(view);
+  const ::carbon::int64_3d ext(span.iter_extent(view));
   const int64_t yz_extent = ext.y * ext.z;
   const int64_t ix =
       static_cast<int64_t>(blockIdx.x) * BlockDimX + static_cast<int64_t>(threadIdx.x);
@@ -207,7 +213,9 @@ dense_grid_reduce_block_atomic_kernel_2d_t(Span span,
   if (ix < ext.x && flat_yz < yz_extent) {
     const int64_t iy = flat_yz % ext.y;
     const int64_t iz = flat_yz / ext.y;
-    const ValidatedIdx vi = span.set_and_validate(view, ix, iy, iz);
+    const ValidatedIdx vi =
+        span.set_and_validate(view, static_cast<dense_index_t>(ix), static_cast<dense_index_t>(iy),
+                              static_cast<dense_index_t>(iz));
     if (vi.valid) {
       thread_val = fn(span, vi.idx);
     }

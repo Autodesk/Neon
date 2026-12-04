@@ -148,7 +148,7 @@ render_dense(carbon::System& sys,
   const carbon::Kernel fill = dense.make_kernel([&sdf](carbon::KernelLoader& loader) {
     auto out = loader.write(sdf);
     return [out] CARBON_HD(Span s, Idx i) -> void {
-      const carbon::int64_3d g = s.global_location(i);
+      const auto g = s.global_location(i);
       const carbon::float32_3d o = s.origin();
       const float sp = s.spacing();
       out.write(s, i, 0,
@@ -194,7 +194,7 @@ render_block(carbon::System& sys,
   const carbon::Kernel fill = block.make_kernel([&sdf](carbon::KernelLoader& loader) {
     auto out = loader.write(sdf);
     return [out] CARBON_HD(Span s, Idx i) -> void {
-      const carbon::int64_3d v = s.global_location(i);
+      const auto v = s.global_location(i);
       out.write(s, i, 0,
                 sphere_sdf(kBlockOrigin.x + static_cast<float>(v.x) + 0.5F,
                            kBlockOrigin.y + static_cast<float>(v.y) + 0.5F,
@@ -278,7 +278,7 @@ render_mgrid(carbon::System& sys,
     const carbon::Kernel fill = mgrid.make_kernel(l, [&sdf, l, sp](carbon::KernelLoader& loader) {
       auto out = loader.write(sdf.level_view(l));
       return [out, sp] CARBON_HD(Span s, Idx i) -> void {
-        const carbon::int64_3d v = s.global_location(i);
+        const auto v = s.global_location(i);
         out.write(s, i, 0,
                   sphere_sdf(kBlockOrigin.x + (static_cast<float>(v.x) + 0.5F) * sp,
                              kBlockOrigin.y + (static_cast<float>(v.y) + 0.5F) * sp,
