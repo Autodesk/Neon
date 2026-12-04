@@ -20,6 +20,10 @@ namespace carbon {
  * @p velocity must have exactly three components (@c u_x , @c u_y , @c u_z ). @p q_out
  * receives one scalar per cell. @p velocity_scale multiplies each velocity component
  * before differencing (e.g. @c 1/ulb for dimensionless @c Q in @c (1/length)² units).
+ *
+ * @throws std::invalid_argument for a @c Dense grid split over more than one slab whose
+ *         @c halo_z is 0 (built without a @c Stencil), from @c KernelLoader::read_stencil :
+ *         the z differences read the halo.
  */
 template <typename Grid,
           typename T = float,

@@ -109,6 +109,30 @@ main() {
     static_assert(!neighbour_idx(open, top, carbon::int8_3d{0, 0, 2}).valid);
     static_assert(
         !neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, carbon::int8_3d{0, 0, 2}).valid);
+
+    // Zero-offset axes are not tested: an x read from the top plane stays valid, a diagonal
+    // that also crosses the top face does not.
+    static_assert(neighbour_idx(open, top, carbon::int8_3d{1, 0, 0}).valid);
+    static_assert(neighbour_idx(open, top, carbon::int8_3d{1, 0, 0}).idx.offset() ==
+                  top.offset() + 1);
+    static_assert(!neighbour_idx(open, top, carbon::int8_3d{1, 0, 1}).valid);
+    static_assert(!neighbour_idx(open, open.make_idx(3, 2, 4), carbon::int8_3d{1, 0, 0}).valid);
+
+    // Interior slab of a 24-plane grid (owned global z [8, 16)): Open reads both halo planes,
+    // which hold the neighbouring slabs' cells, exactly like PeriodicZ does.
+    constexpr Span interior({4, 3, 10}, {4, 3, 24}, 12, 7, 1, BoundaryMode::Open);
+    static_assert(neighbour_idx(interior, top, up).valid);
+    static_assert(neighbour_idx(interior, top, up).idx.offset() ==
+                  neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.offset());
+    static_assert(neighbour_idx(interior, bottom, down).valid);
+    static_assert(neighbour_idx(interior, bottom, down).idx.cell().z == 0);
+
+    // Bottom slab of the same grid (owned global z [0, 8)): the lower face is the domain
+    // boundary, the upper halo belongs to the next slab.
+    constexpr Span lowest({4, 3, 10}, {4, 3, 24}, 12, -1, 1, BoundaryMode::Open);
+    static_assert(!neighbour_idx(lowest, bottom, down).valid);
+    static_assert(neighbour_idx(lowest, top, up).valid);
+    static_assert(neighbour_idx(lowest, top, up).idx.cell().z == 9);
   }
 
   // Span::checked rejects per-axis values that do not fit the 32-bit dense index.

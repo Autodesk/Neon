@@ -44,10 +44,10 @@ using ValidatedIdx = ::carbon::detail::Validated<Idx>;
  *   the haloed buffer (may include pitch padding). Because carbon's current halo is z-only, the
  *   minimum value is @c haloed_extent().x * haloed_extent().y . The haloed extent is the only
  *   reference frame here — there is no separate "logical" pitch, since halos do not pad XY.
- * - @c global_extent() is the full Cartesian grid extent shared by every slab. It is needed to
- *   distinguish, in @c Partition::neighbour, an in-buffer halo cell that maps to a real global
- *   cell (interior slab boundary) from one that lies outside the global domain (top/bottom slab
- *   in a non-toroidal grid).
+ * - @c global_extent() is the full Cartesian grid extent shared by every slab. In @c Open mode
+ *   @c Partition::neighbour tests the neighbour's global z against it alone: a halo cell at an
+ *   interior slab boundary maps to a real global cell, while one past the top/bottom face of a
+ *   non-toroidal grid does not.
  *
  * Kernels that iterate owned cells should drive their loop bounds from @ref logic_extent().
  * Pointer math (@ref linear_offset, @ref linear_storage_elements) uses the haloed view.
@@ -77,9 +77,9 @@ public:
    *                          @p halo_z is 0, this also equals @ref logic_extent().
    * @param global_extent     Full Cartesian grid extent shared by every slab. For a single-slab
    *                          grid this equals @c (haloed_extent.x, haloed_extent.y,
-   *                          haloed_extent.z - 2 * halo_z). Used by @c Partition::neighbour to
-   *                          distinguish in-domain reads from out-of-domain halo cells at the
-   *                          top/bottom of a non-toroidal grid.
+   *                          haloed_extent.z - 2 * halo_z). @c Partition::neighbour tests z
+   *                          neighbours against it in @c Open mode, which rejects halo cells
+   *                          past the top/bottom of a non-toroidal grid.
    * @param xy_slab_elements  Elements per XY plane (pitch, in elements).
    * @param z_offset          Global z-index of buffer-local @c z=0 (the start of the lower halo).
    * @param halo_z            Halo thickness on each z side; must satisfy
@@ -425,9 +425,9 @@ Span::set_and_validate(::carbon::DataView view,
 
 /**
  * Result of resolving a neighbour offset against a @c Span: the neighbour's @c Idx and a
- * @c valid flag indicating whether the neighbour is reachable (in-buffer @b and inside the
- * global Cartesian grid). Internal helper struct for @ref neighbour_idx; not part of the
- * user-facing API.
+ * @c valid flag indicating whether the neighbour is reachable (inside the global Cartesian grid
+ * in @c Open mode, inside the buffer in @c PeriodicZ mode). Internal helper struct for
+ * @ref neighbour_idx; not part of the user-facing API.
  */
 struct NeighbourIdx {
   Idx idx{};
@@ -440,13 +440,21 @@ struct NeighbourIdx {
  * partition's @c neighbour() member is purely the data-access half (pointer dereference +
  * SoA stride math via @c Span::linear_offset).
  *
- * Two checks combine, mirroring @c Partition::neighbour 's previous body:
- * - @b Buffer (storage) bounds: @c (cell + offset) must be inside @c span.haloed_extent(). On
- *   @b x and @b y this is also the global-domain check (no x/y halos); on @b z it ensures the
- *   offset stays within @c [-halo_z, +halo_z].
- * - @b Global-domain bounds on @b z: @c gz = bz + span.z_offset() must lie in
- *   @c [0, span.global_extent().z) — rejecting halo cells that map outside the global grid on
- *   the top/bottom slab in a non-toroidal mode.
+ * One unsigned compare per axis with a non-zero offset (the rule of Neon's @c dGrid):
+ * - @b x and @b y: @c (cell + offset) must be inside @c span.haloed_extent(), which is also the
+ *   global extent on those axes (no x/y halos).
+ * - @b z, @c Open: @c gz = bz + span.z_offset() must lie in @c [0, span.global_extent().z).
+ *   No separate buffer test is needed: a neighbour inside the global grid is either owned or in
+ *   a halo plane filled by the exchange, and one outside it lies past a domain face.
+ * - @b z, @c PeriodicZ: @c bz must lie in @c [0, span.haloed_extent().z).
+ * - An axis whose offset is zero stays on the centre cell and is not tested.
+ *
+ * Preconditions (asserted in debug builds):
+ * - @p idx is an owned cell, as produced by @c Span::set / @c set_and_validate .
+ * - The stencil reach does not exceed @c halo_z: every neighbour inside the global grid is
+ *   inside the buffer. @c Dense sizes @c halo_z from its @c Stencil, so a kernel that stays
+ *   within its declared stencil satisfies this; reading further on a multi-slab grid is
+ *   undefined behaviour in release builds.
  *
  * Lives at namespace scope (not on @c Span) so the Span class's public surface stays minimal;
  * grid families that need different resolution semantics (block grids, sparse grids) provide
@@ -456,7 +464,7 @@ struct NeighbourIdx {
  * Boundary modes are chosen at compile time by @p Mode, which must match the span's
  * @c boundary_mode() (asserted in debug builds where the two modes disagree):
  * - @c BoundaryMode::Open (default): out-of-domain reads return @c valid = false (no
- *   neighbour). No periodicity test is emitted.
+ *   neighbour); z is tested against the global grid only.
  * - @c BoundaryMode::PeriodicZ: the z-axis wraps. A halo cell whose global z lies outside
  *   @c [0, global_extent.z) is still reachable because the halo exchange has filled it with
  *   the wrapped data; we accept the buffer-local @c bz and return @c valid = true. (X and Y
@@ -474,28 +482,35 @@ neighbour_idx(const Span& span,
   };
   const dense_index_3d cell = idx.cell();
   const dense_index_3d haloed = span.haloed_extent();
+  const dense_index_t global_z = span.global_extent().z;
   const dense_index_t bx = cell.x + offset.x;
   const dense_index_t by = cell.y + offset.y;
   const dense_index_t bz = cell.z + offset.z;
-  if (!in_range(bx, haloed.x) || !in_range(by, haloed.y) || !in_range(bz, haloed.z)) {
+  const bool in_global_z = in_range(bz + span.z_offset(), global_z);
+#ifndef NDEBUG
+  assert(in_range(cell.x, haloed.x) && in_range(cell.y, haloed.y) &&
+         in_range(cell.z + span.z_offset(), global_z) && "neighbour_idx: idx is not an owned cell");
+  assert((!in_global_z || in_range(bz, haloed.z)) && "neighbour_idx: stencil reach exceeds halo_z");
+  // Outside the global z range Open and PeriodicZ disagree, so the mode must match the span.
+  assert((in_global_z || span.boundary_mode() == Mode) &&
+         "neighbour_idx: Mode does not match span.boundary_mode()");
+#endif
+  bool z_ok = false;
+  if constexpr (Mode == ::carbon::BoundaryMode::Open) {
+    z_ok = in_global_z;
+  } else {
+    // The halo exchange has wrapped the data into the halo planes, so the buffer is the domain.
+    z_ok = in_range(bz, haloed.z);
+  }
+  const bool x_ok = offset.x == 0 || in_range(bx, haloed.x);
+  const bool y_ok = offset.y == 0 || in_range(by, haloed.y);
+  if (!x_ok || !y_ok || (offset.z != 0 && !z_ok)) {
     return {};
   }
   const int64_t ngh_offset = idx.offset() + static_cast<int64_t>(offset.x) +
                              static_cast<int64_t>(offset.y) * static_cast<int64_t>(haloed.x) +
                              static_cast<int64_t>(offset.z) * span.xy_slab_elements();
-  const Idx ngh({bx, by, bz}, ngh_offset);
-  if (!in_range(bz + span.z_offset(), span.global_extent().z)) {
-    // The halo cell maps outside the global Cartesian grid. In Open mode that's a non-existent
-    // cell; in PeriodicZ the halo exchange has already wrapped the data into this same buffer
-    // location, so we just accept the local bz and let the caller dereference normally.
-#ifndef NDEBUG
-    assert(span.boundary_mode() == Mode);
-#endif
-    if constexpr (Mode == ::carbon::BoundaryMode::Open) {
-      return {};
-    }
-  }
-  return NeighbourIdx{ngh, true};
+  return NeighbourIdx{Idx({bx, by, bz}, ngh_offset), true};
 }
 
 }  // namespace carbon::detail::dense

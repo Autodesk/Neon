@@ -194,20 +194,18 @@ public:
    * @ref NeighbourValue<T> so the caller can distinguish in-domain reads from out-of-domain
    * accesses without dropping into manual boundary checks.
    *
-   * @c valid is @c true iff the neighbour lies inside the @b global Cartesian grid @b and is
-   * reachable from this slab's storage. Two checks combine:
+   * Under @c BoundaryMode::Open, @c valid is @c true iff the neighbour lies inside the
+   * @b global Cartesian grid; each axis with a non-zero offset costs one compare (x and y
+   * against the haloed extent, which equals the global extent; z against
+   * @c span.global_extent().z after adding @c span.z_offset()). The upper z-halo of the
+   * top-most slab and the lower z-halo of the bottom-most slab lie outside the global grid and
+   * read @c valid = false even though the storage exists; at an interior slab boundary the halo
+   * holds the next slab's cells and, once exchanged, reads @c valid = true. Under
+   * @c BoundaryMode::PeriodicZ the z test is against the haloed extent instead.
    *
-   * - @b Buffer (storage) bounds: @c (cell + offset) must be inside @c span.haloed_extent(). For
-   *   @b x and @b y the haloed extent equals the global extent (no x/y halos), so this is the
-   *   only check needed there. For @b z, this enforces that the offset stays within
-   *   @c [-halo_z, +halo_z] of the slab — a stencil that exceeds the halo radius will read
-   *   @c valid = false at the slab edge.
-   * - @b Global-domain bounds on @b z: even in-buffer halo cells may live outside the global
-   *   grid. The upper z-halo of the top-most slab maps to global z = @c global_extent.z, and the
-   *   lower z-halo of the bottom-most slab to global z = -1; both are out-of-domain under
-   *   @c BoundaryMode::Open. Such reads return @c valid = false even though the storage exists. For interior slabs the upper halo aliases the first owned
-   *   layer of the next slab — that cell @b is in the global domain, and once halos are
-   *   exchanged the read returns @c valid = true.
+   * @p idx must be an owned cell and the stencil reach must not exceed @c halo_z (both asserted
+   * in debug builds): the buffer is not tested separately, so reading further than the declared
+   * stencil on a multi-slab grid is out of bounds in release builds.
    *
    * Same SoA layout as @ref read; offset math via @ref Span::linear_offset. Mirrors Neon's
    * @c dPartition::getNghData; the offset type is @c int8_3d (radius up to ±127, common
@@ -219,7 +217,7 @@ public:
    * grids, with each family providing its own @c neighbour_idx overload.
    *
    * @p Mode selects the z-boundary semantics at compile time and must match the grid's
-   * @c BoundaryMode: the default @c Open emits no periodicity test, while a kernel on a
+   * @c BoundaryMode: the default @c Open tests z against the global grid, while a kernel on a
    * @c PeriodicZ grid that reads across the global z faces must call
    * @c neighbour<BoundaryMode::PeriodicZ>. See @c detail::dense::neighbour_idx.
    *

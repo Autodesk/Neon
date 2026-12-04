@@ -411,6 +411,10 @@ struct KernelLoader {
    *               @c make_halo_kernel() member returning a @c Kernel
    *               (carbon's general @c HaloFactory trait; @c Dense::Field
    *               satisfies it today, future grid families will too).
+   *
+   * @throws std::invalid_argument for a @c Dense::Field whose grid is split into more than one
+   *         z-slab and has @c halo_z == 0 (built without a @c Stencil): Dense neighbour reads
+   *         rely on the halo covering the stencil. Same check in the overload below.
    */
   template <typename Field>
   [[nodiscard]] auto
@@ -509,6 +513,27 @@ private:
       return parts[relative_gpu_id_];
     }
     return field.partitions()[relative_gpu_id_];
+  }
+
+  // Dense neighbour reads trust the z halo to cover the stencil (see
+  // detail::dense::neighbour_idx), so a stencil read on a grid split into several slabs needs
+  // halo_z >= 1; without it the reads across a slab interface leave the buffer.
+  template <typename Field>
+  static auto
+  check_stencil_halo_(const Field& field) -> void {
+    if constexpr (requires { field.dense(); }) {
+      if constexpr (std::is_same_v<std::decay_t<decltype(field.dense())>, Dense>) {
+        const Dense& dense = field.dense();
+        if (dense.global_slab_count() > 1 && !dense.spans().empty() &&
+            dense.spans().front().halo_z() < 1) {
+          log::throw_with_log<std::invalid_argument>(
+              "KernelLoader::read_stencil: Dense field '{}' is split into {} z-slabs but its grid "
+              "has no z halo (halo_z = 0). Build the Dense with a Stencil that covers the "
+              "neighbour reads.",
+              field.name(), dense.global_slab_count());
+        }
+      }
+    }
   }
 
   template <typename Field>
@@ -1371,6 +1396,7 @@ KernelLoader::read_stencil(const Field& field) const {
   // is exactly the per-launch overhead this split exists to eliminate. Return the
   // partition straight away (the only launch-relevant output of this call).
   if (phase_ != KernelLoaderPhase::Launch) {
+    check_stencil_halo_(field);
     // Build the type-erased factory snapshot first so the token can hold it.
     // FieldT is captured by value (cheap shallow handle on Dense::Field — refs
     // the BufferGroup / host storage / span vector through shared pointers) so
@@ -1392,6 +1418,7 @@ KernelLoader::read_stencil(const Field& field,
                 "so it cannot be stencil-read. Use read / write for same-cell access, or write "
                 "the values into a parent-grid field and stencil-read that one.");
   if (phase_ != KernelLoaderPhase::Launch) {
+    check_stencil_halo_(field);
     auto factory = std::make_shared<detail::TypedLatticeHaloFactory<Field>>(
         field, std::move(stencil), semantic);
     record_token_(field, AccessMode::Read, AccessPattern::Stencil, std::move(factory));

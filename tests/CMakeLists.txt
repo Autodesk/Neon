@@ -380,6 +380,7 @@ carbon_add_cuda_unit_test(vtk_io)
 carbon_add_cuda_unit_test(dense_kernel)
 carbon_add_cuda_unit_test(partition_read)
 carbon_add_cuda_unit_test(partition_cursor)
+carbon_add_cuda_unit_test(stencil_halo_guard)
 carbon_add_cuda_unit_test(transfer_cuda)
 carbon_add_cuda_unit_test(integration)
 carbon_add_cuda_unit_test(partition_halo)
@@ -432,6 +433,7 @@ set(_carbon_multi_gpu_tests
   skeleton_scalar_pattern_multi_gpu
   skeleton_graph_executor
   mgrid_halo
+  stencil_halo_guard
   render_density
   render_surfel
   render_ray_march
