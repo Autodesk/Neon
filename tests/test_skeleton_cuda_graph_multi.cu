@@ -48,8 +48,9 @@ make_stencil_step(carbon::Dense& dense,
         const auto o = loader.write(out);
         return [i, o] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
           const float c = i.read(s, idx, 0);
-          const auto zp = i.neighbour(s, idx, carbon::int8_3d{0, 0, +1}, 0);
-          const auto zm = i.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
+          constexpr auto kMode = carbon::BoundaryMode::PeriodicZ;
+          const auto zp = i.neighbour<kMode>(s, idx, carbon::int8_3d{0, 0, +1}, 0);
+          const auto zm = i.neighbour<kMode>(s, idx, carbon::int8_3d{0, 0, -1}, 0);
           const float up = zp.valid ? zp.value : c;
           const float dn = zm.valid ? zm.value : c;
           o.write(s, idx, 0, 0.5F * c + 0.25F * up + 0.25F * dn);

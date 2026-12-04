@@ -60,6 +60,38 @@ main() {
                   slab_with_offset.global_location(id).z == 107);
   }
 
+  // neighbour_idx<Mode>: Open rejects reads across the global z faces, PeriodicZ accepts the
+  // (halo-filled) buffer cell; interior reads are identical in both modes.
+  {
+    using carbon::BoundaryMode;
+    using carbon::detail::dense::neighbour_idx;
+    using Span = carbon::Dense::Span;
+    constexpr Span open({4, 3, 10}, {4, 3, 8}, 12, -1, 1, BoundaryMode::Open);
+    constexpr Span periodic({4, 3, 10}, {4, 3, 8}, 12, -1, 1, BoundaryMode::PeriodicZ);
+    constexpr carbon::int8_3d up{0, 0, 1};
+    constexpr carbon::int8_3d down{0, 0, -1};
+
+    constexpr auto top = open.make_idx(1, 2, 8);
+    static_assert(!neighbour_idx(open, top, up).valid);
+    static_assert(!neighbour_idx<BoundaryMode::Open>(open, top, up).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.offset() ==
+                  top.offset() + 12);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.cell().z == 9);
+
+    constexpr auto bottom = open.make_idx(1, 2, 1);
+    static_assert(!neighbour_idx(open, bottom, down).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, bottom, down).valid);
+
+    constexpr auto mid = open.make_idx(1, 2, 4);
+    static_assert(neighbour_idx(open, mid, up).valid);
+    static_assert(neighbour_idx(open, mid, up).idx.offset() ==
+                  neighbour_idx<BoundaryMode::PeriodicZ>(periodic, mid, up).idx.offset());
+    static_assert(!neighbour_idx(open, top, carbon::int8_3d{0, 0, 2}).valid);
+    static_assert(
+        !neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, carbon::int8_3d{0, 0, 2}).valid);
+  }
+
   // Span::checked rejects per-axis values that do not fit the 32-bit dense index.
   {
     using Span = carbon::Dense::Span;

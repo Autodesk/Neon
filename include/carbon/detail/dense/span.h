@@ -428,13 +428,16 @@ struct NeighbourIdx {
  * their own @c neighbour_idx overload taking their own @c Span and @c Idx types and ADL picks
  * the right one inside their family's @c Partition.
  *
- * Boundary modes:
- * - @c BoundaryMode::Open: out-of-domain reads return @c valid = false (no neighbour).
+ * Boundary modes are chosen at compile time by @p Mode, which must match the span's
+ * @c boundary_mode() (asserted in debug builds where the two modes disagree):
+ * - @c BoundaryMode::Open (default): out-of-domain reads return @c valid = false (no
+ *   neighbour). No periodicity test is emitted.
  * - @c BoundaryMode::PeriodicZ: the z-axis wraps. A halo cell whose global z lies outside
  *   @c [0, global_extent.z) is still reachable because the halo exchange has filled it with
  *   the wrapped data; we accept the buffer-local @c bz and return @c valid = true. (X and Y
  *   stay Open: carbon's storage is z-haloed only, so x/y out-of-domain reads remain invalid.)
  */
+template <::carbon::BoundaryMode Mode = ::carbon::BoundaryMode::Open>
 [[nodiscard]] CARBON_HD constexpr auto
 neighbour_idx(const Span& span,
               const Idx& idx,
@@ -460,10 +463,12 @@ neighbour_idx(const Span& span,
     // The halo cell maps outside the global Cartesian grid. In Open mode that's a non-existent
     // cell; in PeriodicZ the halo exchange has already wrapped the data into this same buffer
     // location, so we just accept the local bz and let the caller dereference normally.
-    if (span.boundary_mode() == BoundaryMode::PeriodicZ) {
-      return NeighbourIdx{ngh, true};
+#ifndef NDEBUG
+    assert(span.boundary_mode() == Mode);
+#endif
+    if constexpr (Mode == ::carbon::BoundaryMode::Open) {
+      return {};
     }
-    return {};
   }
   return NeighbourIdx{ngh, true};
 }

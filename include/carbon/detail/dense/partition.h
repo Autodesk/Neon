@@ -204,9 +204,8 @@ public:
    *   @c valid = false at the slab edge.
    * - @b Global-domain bounds on @b z: even in-buffer halo cells may live outside the global
    *   grid. The upper z-halo of the top-most slab maps to global z = @c global_extent.z, and the
-   *   lower z-halo of the bottom-most slab to global z = -1; both are out-of-domain in a
-   *   non-toroidal grid (carbon's only mode today). Such reads return @c valid = false even
-   *   though the storage exists. For interior slabs the upper halo aliases the first owned
+   *   lower z-halo of the bottom-most slab to global z = -1; both are out-of-domain under
+   *   @c BoundaryMode::Open. Such reads return @c valid = false even though the storage exists. For interior slabs the upper halo aliases the first owned
    *   layer of the next slab — that cell @b is in the global domain, and once halos are
    *   exchanged the read returns @c valid = true.
    *
@@ -219,15 +218,21 @@ public:
    * keeps @c Partition grid-family agnostic — the same template will work for sparse / block
    * grids, with each family providing its own @c neighbour_idx overload.
    *
+   * @p Mode selects the z-boundary semantics at compile time and must match the grid's
+   * @c BoundaryMode: the default @c Open emits no periodicity test, while a kernel on a
+   * @c PeriodicZ grid that reads across the global z faces must call
+   * @c neighbour<BoundaryMode::PeriodicZ>. See @c detail::dense::neighbour_idx.
+   *
    * Callable from host and device. @c CARBON_HD + @c constexpr so the compiler can inline
    * neighbour reads inside a stencil kernel without indirection.
    */
+  template <BoundaryMode Mode = BoundaryMode::Open>
   [[nodiscard]] CARBON_HD constexpr auto
   neighbour(const Span& span,
             const Idx& idx,
             int8_3d offset,
             int component_id) const noexcept -> NeighbourValue<T> {
-    const NeighbourIdx r = neighbour_idx(span, idx, offset);
+    const NeighbourIdx r = neighbour_idx<Mode>(span, idx, offset);
     if (!r.valid) {
       return {};
     }
