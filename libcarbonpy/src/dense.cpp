@@ -35,7 +35,12 @@ make_dense_stencil(int halo_radius) -> carbon::Stencil {
     return carbon::Stencil{};
   }
   const std::vector<carbon::int32_3d> points{
-      {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1},
+      {-halo_radius, 0, 0},
+      {halo_radius, 0, 0},
+      {0, -halo_radius, 0},
+      {0, halo_radius, 0},
+      {0, 0, -halo_radius},
+      {0, 0, halo_radius},
   };
   return carbon::Stencil{points};
 }

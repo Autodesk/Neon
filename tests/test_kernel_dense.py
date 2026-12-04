@@ -10,6 +10,46 @@ NX, NY, NZ = 8, 6, 10
 
 
 class CarbonKernelDense(CarbonCase):
+    def test_stencil_halo_guard_and_radius(self) -> None:
+        carbon, wp = self.carbon, self.wp
+
+        @carbon.kernel
+        def z_plus_one(loader, f, out):
+            fh = loader.read_stencil(f)
+            oh = loader.write(out)
+
+            @loader.compute
+            def body(idx: Any):
+                ok = bool(False)
+                val = fh.read_ngh(
+                    idx, carbon.ops.ngh_idx(wp.int8(0), wp.int8(0), wp.int8(1)), 0, wp.float32(-1.0), ok
+                )
+                oh.write(idx, 0, wp.where(ok, val, wp.float32(0.0)))
+
+        system1 = self.keep(self.carbon.System(self.gate, devices=[0]))
+        dense = self.keep(carbon.Dense(system1, NX, NY, NZ))
+        field = self.keep(dense.new_field(1, dtype=wp.float32))
+        out = self.keep(dense.new_field(1, dtype=wp.float32))
+        self.keep(z_plus_one(field, out))
+
+        if self.n_gpus < 2:
+            return
+
+        system2 = self.keep(self.carbon.System(self.gate, devices=[0, 1]))
+        dense_no_halo = self.keep(carbon.Dense(system2, NX, NY, NZ))
+        in0 = self.keep(dense_no_halo.new_field(1, dtype=wp.float32))
+        out0 = self.keep(dense_no_halo.new_field(1, dtype=wp.float32))
+        with self.assertRaisesRegex(ValueError, "needs a z halo"):
+            self.keep(z_plus_one(in0, out0))
+
+        dense_halo1 = self.keep(carbon.Dense(system2, NX, NY, NZ, halo_radius=1))
+        in1 = self.keep(dense_halo1.new_field(1, dtype=wp.float32))
+        out1 = self.keep(dense_halo1.new_field(1, dtype=wp.float32))
+        self.keep(z_plus_one(in1, out1))
+
+        dense_halo2 = self.keep(carbon.Dense(system2, NX, NY, NZ, halo_radius=2))
+        self.assertEqual(int(dense_halo2.get_span(0).span.halo_z), 2)
+
     def test_dtype_roundtrip(self) -> None:
         carbon, wp, np = self.carbon, self.wp, self.np
         dense = self.keep(carbon.Dense(self.system, NX, NY, NZ))
