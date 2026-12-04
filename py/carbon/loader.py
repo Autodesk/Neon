@@ -245,7 +245,8 @@ class Loader:
         if kind == GridKind.Sub and stencil:
             raise ValueError("SubGrid fields have no halo and cannot be stencil-read; stencil-read parent fields")
         if kind == GridKind.Dense and stencil:
-            span = self.grid.get_span(0).span
+            dense_grid = field.get_grid()
+            span = dense_grid.get_span(0).span
             # More than one z-slab and no halo: Dense neighbour reads would leave the slab buffer.
             if int(span.halo_z) == 0 and int(span.haloed_z) < int(span.global_z):
                 raise ValueError(
