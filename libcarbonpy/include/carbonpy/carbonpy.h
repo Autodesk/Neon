@@ -206,6 +206,17 @@ CARBONPY_API auto
 carbonpy_offsetof_dense_span_data_view() -> int;
 
 CARBONPY_API auto
+carbonpy_sizeof_dense_idx() -> int;
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_ix() -> int;
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_iy() -> int;
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_iz() -> int;
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_offset() -> int;
+
+CARBONPY_API auto
 carbonpy_sizeof_block_span() -> int;
 CARBONPY_API auto
 carbonpy_offsetof_block_span_bitmask_ptr() -> int;

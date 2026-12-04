@@ -6,6 +6,7 @@
 #include <carbon/detail/validated_idx.h>
 #include <carbon/floating3d.h>
 
+#include <cassert>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -335,18 +336,27 @@ public:
                    dense_index_t ix,
                    dense_index_t iy,
                    dense_index_t iz) const noexcept -> ValidatedIdx;
+
+private:
+  /** Component-0 element address of @p cell: @c z * xy_slab + y * haloed.x + x. */
+  [[nodiscard]] CARBON_HD constexpr auto
+  cell_offset_(dense_index_3d cell) const noexcept -> int64_t {
+    return static_cast<int64_t>(cell.z) * xy_slab_elements_ +
+           static_cast<int64_t>(cell.y) * static_cast<int64_t>(haloed_extent_.x) +
+           static_cast<int64_t>(cell.x);
+  }
 };
 
 [[nodiscard]] CARBON_HD constexpr auto
 Span::make_idx(dense_index_t ix,
                dense_index_t iy,
                dense_index_t iz) const noexcept -> Idx {
-  return Idx(ix, iy, iz);
+  return make_idx(dense_index_3d{ix, iy, iz});
 }
 
 [[nodiscard]] CARBON_HD constexpr auto
 Span::make_idx(dense_index_3d cell) const noexcept -> Idx {
-  return Idx(cell);
+  return Idx(cell, cell_offset_(cell));
 }
 
 [[nodiscard]] CARBON_HD constexpr auto
@@ -358,11 +368,10 @@ Span::global_location(const Idx& idx) const noexcept -> dense_index_3d {
 [[nodiscard]] CARBON_HD constexpr auto
 Span::linear_offset(const Idx& idx,
                     int component_id) const noexcept -> int64_t {
-  const dense_index_3d cell = idx.cell();
-  return static_cast<int64_t>(component_id) * linear_storage_elements() +
-         static_cast<int64_t>(cell.z) * xy_slab_elements_ +
-         static_cast<int64_t>(cell.y) * static_cast<int64_t>(haloed_extent_.x) +
-         static_cast<int64_t>(cell.x);
+#ifndef NDEBUG
+  assert(idx.offset() == cell_offset_(idx.cell()));
+#endif
+  return static_cast<int64_t>(component_id) * linear_storage_elements() + idx.offset();
 }
 
 [[nodiscard]] CARBON_HD constexpr auto
@@ -386,7 +395,7 @@ Span::set_and_validate(::carbon::DataView view,
       break;
     }
   }
-  return ValidatedIdx{Idx(ix, iy, bz), ok};
+  return ValidatedIdx{make_idx(ix, iy, bz), ok};
 }
 
 /**
@@ -443,16 +452,20 @@ neighbour_idx(const Span& span,
   if (!in_range(bx, haloed.x) || !in_range(by, haloed.y) || !in_range(bz, haloed.z)) {
     return {};
   }
+  const int64_t ngh_offset = idx.offset() + static_cast<int64_t>(offset.x) +
+                             static_cast<int64_t>(offset.y) * static_cast<int64_t>(haloed.x) +
+                             static_cast<int64_t>(offset.z) * span.xy_slab_elements();
+  const Idx ngh({bx, by, bz}, ngh_offset);
   if (!in_range(bz + span.z_offset(), span.global_extent().z)) {
     // The halo cell maps outside the global Cartesian grid. In Open mode that's a non-existent
     // cell; in PeriodicZ the halo exchange has already wrapped the data into this same buffer
     // location, so we just accept the local bz and let the caller dereference normally.
     if (span.boundary_mode() == BoundaryMode::PeriodicZ) {
-      return NeighbourIdx{Idx(bx, by, bz), true};
+      return NeighbourIdx{ngh, true};
     }
     return {};
   }
-  return NeighbourIdx{Idx(bx, by, bz), true};
+  return NeighbourIdx{ngh, true};
 }
 
 }  // namespace carbon::detail::dense

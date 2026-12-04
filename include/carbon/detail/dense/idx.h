@@ -18,8 +18,9 @@ using dense_index_3d = Integer3d<dense_index_t>;
 
 /**
  * Local logical indices for a CUDA thread (or cell): @c (ix, iy, iz) from @c threadIdx / @c
- * blockIdx mapping. Global coordinates (including slab z-origin) live on @ref Span because they
- * are shared by every field over the same grid / slab — see @c Span::global_location.
+ * blockIdx mapping, plus the component-0 element offset of that cell in the slab buffer.
+ * Global coordinates (including slab z-origin) live on @ref Span because they are shared by
+ * every field over the same grid / slab — see @c Span::global_location.
  *
  * @par Why is this a class wrapping @c dense_index_3d?
  *
@@ -32,32 +33,43 @@ using dense_index_3d = Integer3d<dense_index_t>;
  * of @c dense_index_3d), kernels written against the dense grid keep compiling unchanged when those
  * other grids land and start specialising the @c Idx type. Treat it as a reserved extension
  * point.
+ *
+ * The stored @c offset is the component-0 element address of @c cell in the slab:
+ * @c cell.z * xy_slab_elements + cell.y * haloed.x + cell.x . It is valid for every field of
+ * the partition (pitch is grid-level). Component @c c adds @c c * linear_storage_elements().
+ * Only @ref Span constructs @c Idx so the offset cannot go stale relative to the cell.
  */
 class Idx {
   dense_index_3d cell_{};
+  int64_t offset_{};
 
 public:
   CARBON_HD constexpr Idx() noexcept = default;
 
-  /** @p ix, @p iy, @p iz are the computed local grid indices for this thread. */
-  CARBON_HD constexpr Idx(dense_index_t ix,
-                          dense_index_t iy,
-                          dense_index_t iz) noexcept
-      : cell_{ix,
-              iy,
-              iz} {}
-
-  CARBON_HD constexpr explicit Idx(dense_index_3d cell) noexcept
-      : cell_(cell) {}
+  /**
+   * @p cell is buffer-relative; @p offset is its component-0 element address in the slab.
+   * Prefer @c Span::make_idx / @c Span::set_and_validate over building this by hand.
+   */
+  CARBON_HD constexpr Idx(dense_index_3d cell,
+                          int64_t offset) noexcept
+      : cell_(cell),
+        offset_(offset) {}
 
   /** Local extent holding @c (ix, iy, iz). */
   [[nodiscard]] CARBON_HD constexpr auto
   cell() const noexcept -> dense_index_3d {
     return cell_;
   }
+
+  /** Component-0 element offset of @ref cell in the slab buffer. */
+  [[nodiscard]] CARBON_HD constexpr auto
+  offset() const noexcept -> int64_t {
+    return offset_;
+  }
 };
 
-static_assert(sizeof(Idx) == 3 * sizeof(dense_index_t),
-              "dense::Idx is stored verbatim in SubGrid lane tables read by libcarbonpy");
+static_assert(sizeof(Idx) == 24,
+              "dense::Idx (cell + offset) is stored verbatim in SubGrid lane tables read by "
+              "libcarbonpy as CarbonDenseLaneEntry");
 
 }  // namespace carbon::detail::dense

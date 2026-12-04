@@ -46,8 +46,18 @@ struct CarbonBlockSpan {
   CARBON_WARP_POD_CTOR(CarbonBlockSpan)
 };
 
+/** Verbatim layout of carbon::Dense::Idx in SubGrid lane tables: buffer-relative cell plus
+ * its component-0 element offset. CarbonDenseIdx uses owned-relative iz; this entry does not. */
+struct CarbonDenseLaneEntry {
+  int32_t x;
+  int32_t y;
+  int32_t z;
+  int64_t offset;
+  CARBON_WARP_POD_CTOR(CarbonDenseLaneEntry)
+};
+
 /** Span of a carbon::SubGrid<Dense> for one (GPU, data view). The lane table holds
- * carbon::Dense::Idx entries (int32 x, y, buffer-relative z) on the device. */
+ * CarbonDenseLaneEntry / carbon::Dense::Idx entries on the device. */
 struct CarbonSubDenseSpan {
   uint64_t table_ptr;
   int64_t lane_offset;

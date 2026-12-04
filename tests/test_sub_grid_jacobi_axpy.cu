@@ -195,7 +195,7 @@ for_each_owned(const Dense& dense,
   for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
     for (int64_t y = 0; y < ext.y; ++y) {
       for (int64_t x = 0; x < ext.x; ++x) {
-        const Dense::Idx idx(x, y, z);
+        const Dense::Idx idx = span.make_idx(x, y, z);
         fn(int64_3d(span.global_location(idx)), static_cast<size_t>(span.linear_offset(idx)));
       }
     }

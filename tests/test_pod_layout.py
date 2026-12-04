@@ -38,6 +38,11 @@ def _load_lib():
         "carbonpy_offsetof_dense_span_global_z",
         "carbonpy_offsetof_dense_span_boundary_mode",
         "carbonpy_offsetof_dense_span_data_view",
+        "carbonpy_sizeof_dense_idx",
+        "carbonpy_offsetof_dense_idx_ix",
+        "carbonpy_offsetof_dense_idx_iy",
+        "carbonpy_offsetof_dense_idx_iz",
+        "carbonpy_offsetof_dense_idx_offset",
         "carbonpy_sizeof_block_span",
         "carbonpy_offsetof_block_span_bitmask_ptr",
         "carbonpy_offsetof_block_span_connectivity_ptr",
@@ -77,9 +82,15 @@ class TestPodLayout(unittest.TestCase):
             cls.lib = _load_lib()
         except FileNotFoundError as exc:
             raise unittest.SkipTest(str(exc)) from exc
-        from carbon.warp_types import CarbonBlockSpan, CarbonDenseSpan, CarbonMgridPartitionF32
+        from carbon.warp_types import (
+            CarbonBlockSpan,
+            CarbonDenseIdx,
+            CarbonDenseSpan,
+            CarbonMgridPartitionF32,
+        )
 
         cls.CarbonDenseSpan = CarbonDenseSpan
+        cls.CarbonDenseIdx = CarbonDenseIdx
         cls.CarbonBlockSpan = CarbonBlockSpan
         cls.CarbonMgridPartitionF32 = CarbonMgridPartitionF32
 
@@ -106,6 +117,18 @@ class TestPodLayout(unittest.TestCase):
         )
         for field, c_fn in pairs:
             self.assertEqual(_field_offset(span, field), c_fn(), field)
+
+    def test_dense_idx_layout(self) -> None:
+        idx = self.CarbonDenseIdx
+        self.assertEqual(ctypes.sizeof(idx), self.lib.carbonpy_sizeof_dense_idx())
+        pairs = (
+            ("ix", self.lib.carbonpy_offsetof_dense_idx_ix),
+            ("iy", self.lib.carbonpy_offsetof_dense_idx_iy),
+            ("iz", self.lib.carbonpy_offsetof_dense_idx_iz),
+            ("offset", self.lib.carbonpy_offsetof_dense_idx_offset),
+        )
+        for field, c_fn in pairs:
+            self.assertEqual(_field_offset(idx, field), c_fn(), field)
 
     def test_block_span_layout(self) -> None:
         span = self.CarbonBlockSpan

@@ -217,7 +217,7 @@ main() {
       for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
         for (int64_t y = 0; y < ext.y; ++y) {
           for (int64_t x = 0; x < ext.x; ++x) {
-            const carbon::Dense::Idx idx(x, y, z);
+            const carbon::Dense::Idx idx = span.make_idx(x, y, z);
             const int want = label_of(span.global_location(idx), ext) == kFace ? 7 : 0;
             expect(mp.read(span, idx, 0) == want, "scatter to parent field");
           }

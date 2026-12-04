@@ -1,6 +1,7 @@
 #pragma once
 
 #include <carbonpy/carbonpy.h>
+#include <carbonpy/warp_dense.h>
 #include <carbonpy/warp_partition_types.h>
 
 #include <type_traits>
@@ -23,6 +24,8 @@ inline constexpr bool kIsTransportPod =
   CARBONPY_CHECK_POD(Family##U8)
 
 CARBONPY_CHECK_POD(CarbonDenseSpan);
+CARBONPY_CHECK_POD(CarbonDenseIdx);
+CARBONPY_CHECK_POD(CarbonDenseLaneEntry);
 CARBONPY_CHECK_POD(CarbonBlockSpan);
 CARBONPY_CHECK_POD(CarbonSubDenseSpan);
 CARBONPY_CHECK_POD_FAMILY(CarbonDensePartition);

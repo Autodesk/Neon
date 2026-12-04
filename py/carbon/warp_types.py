@@ -105,6 +105,7 @@ class CarbonDenseIdx(ctypes.Structure):
         ("ix", ctypes.c_int32),
         ("iy", ctypes.c_int32),
         ("iz", ctypes.c_int32),
+        ("offset", ctypes.c_int64),
     ]
 
 

@@ -50,8 +50,9 @@ main() {
     static_assert(slab.global_location(slab.make_idx(1, 2, 3)).z == 43);
     static_assert(slab.make_idx(carbon::detail::dense::dense_index_3d{1, 2, 3}).cell().x == 1);
 
-    constexpr Idx id(5, 6, 7);
+    constexpr Idx id = slab.make_idx(5, 6, 7);
     static_assert(id.cell().x == 5 && id.cell().y == 6 && id.cell().z == 7);
+    static_assert(id.offset() == 7 * 96 + 6 * 10 + 5);
     constexpr Span slab_with_offset(slab_extent, global_extent, 96, 100);
     static_assert(slab_with_offset.global_location(id).z == 107);
     static_assert(slab_with_offset.global_location(id).x == 5 &&

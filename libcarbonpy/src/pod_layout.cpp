@@ -1,5 +1,6 @@
 #include <carbonpy/carbonpy.h>
 #include <carbonpy/pod_layout_checks.h>
+#include <carbonpy/warp_dense.h>
 
 #include <cstddef>
 
@@ -73,6 +74,27 @@ carbonpy_offsetof_dense_span_boundary_mode() -> int {
 CARBONPY_API auto
 carbonpy_offsetof_dense_span_data_view() -> int {
   return static_cast<int>(offsetof(CarbonDenseSpan, data_view));
+}
+
+CARBONPY_API auto
+carbonpy_sizeof_dense_idx() -> int {
+  return static_cast<int>(sizeof(carbon_warp::CarbonDenseIdx));
+}
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_ix() -> int {
+  return static_cast<int>(offsetof(carbon_warp::CarbonDenseIdx, ix));
+}
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_iy() -> int {
+  return static_cast<int>(offsetof(carbon_warp::CarbonDenseIdx, iy));
+}
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_iz() -> int {
+  return static_cast<int>(offsetof(carbon_warp::CarbonDenseIdx, iz));
+}
+CARBONPY_API auto
+carbonpy_offsetof_dense_idx_offset() -> int {
+  return static_cast<int>(offsetof(carbon_warp::CarbonDenseIdx, offset));
 }
 
 CARBONPY_API auto

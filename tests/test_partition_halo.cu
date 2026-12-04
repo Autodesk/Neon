@@ -179,7 +179,7 @@ main() {
           }
           // -z neighbour (always inside the haloed buffer because owned z >= halo_z = 1)
           {
-            const Idx ng(cell.x, cell.y, cell.z - 1);
+            const Idx ng = span.make_idx(cell.x, cell.y, cell.z - 1);
             if (part.read(span, ng, 0) != encoded_value(cell.x, cell.y, global_z - 1)) {
               ok = 0U;
             }
@@ -187,7 +187,7 @@ main() {
           // +z neighbour (always inside the haloed buffer because owned z < halo_z + lim.z, so
           // cell.z + 1 < haloed.z = lim.z + 2)
           {
-            const Idx ng(cell.x, cell.y, cell.z + 1);
+            const Idx ng = span.make_idx(cell.x, cell.y, cell.z + 1);
             if (part.read(span, ng, 0) != encoded_value(cell.x, cell.y, global_z + 1)) {
               ok = 0U;
             }

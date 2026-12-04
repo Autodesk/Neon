@@ -256,9 +256,12 @@ public:
             const Idx& idx,
             int8_3d offset,
             int component_id) const noexcept -> const T& {
-    const dense_index_3d cell = idx.cell();
-    const Idx shifted(cell.x + offset.x, cell.y + offset.y, cell.z + offset.z);
-    return ptr_[span.linear_offset(shifted, component_id)];
+    const int64_t delta =
+        static_cast<int64_t>(offset.x) +
+        static_cast<int64_t>(offset.y) * static_cast<int64_t>(span.haloed_extent().x) +
+        static_cast<int64_t>(offset.z) * span.xy_slab_elements();
+    return ptr_[static_cast<int64_t>(component_id) * span.linear_storage_elements() + idx.offset() +
+                delta];
   }
 
   /**
@@ -270,14 +273,14 @@ public:
          const Idx& idx) const noexcept -> Cursor<T,
                                                   Components> {
 #ifndef NDEBUG
-    return Cursor<T, Components>{ptr_ + span.linear_offset(idx, 0),
+    return Cursor<T, Components>{ptr_ + idx.offset(),
                                  span.haloed_extent().x,
                                  static_cast<int32_t>(span.xy_slab_elements()),
                                  span.linear_storage_elements(),
                                  idx.cell(),
                                  span.haloed_extent()};
 #else
-    return Cursor<T, Components>{ptr_ + span.linear_offset(idx, 0), span.haloed_extent().x,
+    return Cursor<T, Components>{ptr_ + idx.offset(), span.haloed_extent().x,
                                  static_cast<int32_t>(span.xy_slab_elements()),
                                  span.linear_storage_elements()};
 #endif

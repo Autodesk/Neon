@@ -215,7 +215,7 @@ compare_owned(const Dense& dense,
     for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
       for (int64_t y = 0; y < ext.y; ++y) {
         for (int64_t x = 0; x < ext.x; ++x) {
-          const Dense::Idx idx(x, y, z);
+          const Dense::Idx idx = span.make_idx(x, y, z);
           bad += pa.read(span, idx, 0) != pb.read(span, idx, 0) ? 1 : 0;
         }
       }
@@ -375,7 +375,7 @@ subtest_disjoint(carbon::System& sys,
       for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
         for (int64_t y = 0; y < ext.y; ++y) {
           for (int64_t x = 0; x < ext.x; ++x) {
-            const Dense::Idx idx(x, y, z);
+            const Dense::Idx idx = span.make_idx(x, y, z);
             const std::uint8_t label = label_of(span.global_location(idx), ext);
             const int want = label == kFace ? 1 : (label == kBall ? 2 : -1);
             bad += pv.read(span, idx, 0) != want ? 1 : 0;

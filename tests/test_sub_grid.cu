@@ -102,7 +102,7 @@ expected_cells(const carbon::Dense& dense,
     for (int64_t y = 0; y < ext.y; ++y) {
       for (int64_t x = 0; x < ext.x; ++x) {
         const carbon::int64_3d cell{x, y, bz};
-        if (selected(carbon::int64_3d(span.global_location(carbon::Dense::Idx(x, y, bz))))) {
+        if (selected(carbon::int64_3d(span.global_location(span.make_idx(x, y, bz))))) {
           (boundary ? out.boundary : out.internal).push_back(cell);
         }
       }
