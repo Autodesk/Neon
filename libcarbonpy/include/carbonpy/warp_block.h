@@ -471,7 +471,7 @@ carbon_block_neighbour_resolve(const CarbonBlockSpan& span,
       return out;                                                                                 \
     }                                                                                             \
     out.value = ReadFn(part, span, target_block, tx, ty, tz, component_id);                       \
-    out.valid = 1;                                                                                \
+    out.valid = true;                                                                             \
     return out;                                                                                   \
   }                                                                                               \
   CARBON_WARP_HD auto carbon_block_read_ngh_##TypeName(                                           \

@@ -17,6 +17,9 @@
 // Transport PODs filled through this interface. Partitions are type-erased: every dtype
 // variant shares the F32 layout. @c get_partition fills the embedded span per data view.
 using CarbonDenseSpan = carbon_warp::CarbonDenseSpan;
+using CarbonDenseLaunchSpan = carbon_warp::CarbonDenseLaunchSpan;
+using CarbonDenseIdx = carbon_warp::CarbonDenseIdx;
+using CarbonDensePartitionData = carbon_warp::CarbonDensePartitionData;
 using CarbonBlockSpan = carbon_warp::CarbonBlockSpan;
 using CarbonSubDenseSpan = carbon_warp::CarbonSubDenseSpan;
 using CarbonDensePartition = carbon_warp::CarbonDensePartition;
@@ -105,11 +108,19 @@ carbonpy_dense_field_new(void** handle,
 CARBONPY_API auto
 carbonpy_dense_field_delete(void** handle) -> int;
 
+/** Native span of GPU @p device (a byte copy of carbon::Dense::Span) plus @p data_view. */
 CARBONPY_API auto
 carbonpy_dense_get_span(void* dense_handle,
                         int device,
                         int data_view,
-                        CarbonDenseSpan* out_span) -> int;
+                        CarbonDenseLaunchSpan* out_span) -> int;
+
+/** carbon::Dense::Span::iter_extent(@p data_view) of GPU @p device, written to @p out_extent[3]. */
+CARBONPY_API auto
+carbonpy_dense_get_iter_extent(void* dense_handle,
+                               int device,
+                               int data_view,
+                               int64_t* out_extent) -> int;
 
 /** Native carbon::Dense compute block for (@p device, @p data_view), written to @p out_block[3]. */
 CARBONPY_API auto
@@ -173,48 +184,30 @@ carbonpy_block_field_get_partition(void* field_handle,
 CARBONPY_API auto
 carbonpy_sizeof_dense_span() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_ext_x() -> int;
+carbonpy_sizeof_dense_launch_span() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_span_ext_y() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_ext_z() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_logic_x() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_logic_y() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_logic_z() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_pitch_xy() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_z_offset() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_halo_x() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_halo_y() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_halo_z() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_global_x() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_global_y() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_global_z() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_boundary_mode() -> int;
-CARBONPY_API auto
-carbonpy_offsetof_dense_span_data_view() -> int;
-
+carbonpy_offsetof_dense_launch_span_data_view() -> int;
 CARBONPY_API auto
 carbonpy_sizeof_dense_idx() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_idx_ix() -> int;
+carbonpy_sizeof_dense_partition_data() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_idx_iy() -> int;
+carbonpy_sizeof_dense_partition() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_idx_iz() -> int;
+carbonpy_offsetof_dense_partition_span() -> int;
 CARBONPY_API auto
-carbonpy_offsetof_dense_idx_offset() -> int;
+carbonpy_sizeof_neighbour_value_u8() -> int;
+CARBONPY_API auto
+carbonpy_sizeof_neighbour_value_f64() -> int;
+
+/** Byte copies of native Dense objects built from fixed sentinel values (see
+ * tests/test_pod_layout.py): pin every mirror field to the native member it copies. */
+CARBONPY_API auto
+carbonpy_probe_dense_span(CarbonDenseSpan* out) -> int;
+CARBONPY_API auto
+carbonpy_probe_dense_idx(CarbonDenseIdx* out) -> int;
+CARBONPY_API auto
+carbonpy_probe_dense_partition_data(CarbonDensePartitionData* out) -> int;
 
 CARBONPY_API auto
 carbonpy_sizeof_block_span() -> int;

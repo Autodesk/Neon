@@ -482,7 +482,7 @@ CARBON_DEFINE_MGRID_OWN_WRITE(U8,
       return out;                                                                                 \
     }                                                                                             \
     out.value = ReadFn(part, span, target_block, tx, ty, tz, component_id);                       \
-    out.valid = 1;                                                                                \
+    out.valid = true;                                                                             \
     return out;                                                                                   \
   }                                                                                               \
   CARBON_WARP_HD auto carbon_mgrid_read_ngh_##Suffix(                                             \

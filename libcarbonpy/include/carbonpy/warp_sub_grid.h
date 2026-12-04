@@ -68,12 +68,8 @@ set_from_thread(const CarbonSubDenseSpan& span,
     return idx;
   }
   const int64_t lane = span.lane_offset + i;
-  const auto* entry =
-      reinterpret_cast<const CarbonDenseLaneEntry*>(static_cast<uintptr_t>(span.table_ptr)) + lane;
-  idx.parent.ix = entry->x;
-  idx.parent.iy = entry->y;
-  idx.parent.iz = entry->z - static_cast<int32_t>(span.halo_z);
-  idx.parent.offset = entry->offset;
+  idx.parent =
+      reinterpret_cast<const CarbonDenseIdx*>(static_cast<uintptr_t>(span.table_ptr))[lane];
   idx.lane = lane;
   return idx;
 }

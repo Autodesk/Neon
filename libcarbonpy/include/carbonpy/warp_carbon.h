@@ -14,7 +14,7 @@ CARBON_WARP_HD auto
 value_or_checked(const NeighbourValue& nv,
                  ValueType alternative,
                  bool& is_valid) -> ValueType {
-  is_valid = nv.valid != 0;
+  is_valid = nv.valid;
   return is_valid ? nv.value : alternative;
 }
 
@@ -81,11 +81,12 @@ CARBON_WARP_NEIGHBOUR_VALUE(U8,
 // Partition ops (Neon parity): every partition embeds the span it addresses memory with,
 // so kernels call read/write/global_idx/neighbour/read_ngh with the partition alone.
 // The offset form of read_ngh takes a packed direction (ngh_idx) and a trailing is_valid
-// out-ref, matching Neon's wp.neon_read_ngh.
-#define CARBON_WARP_DENSE_OPS(TypeName, Suffix, ValueType)                                         \
+// out-ref, matching Neon's wp.neon_read_ngh. Dense ops forward to the native Carbon API
+// (carbon::detail::dense::Span / Partition) through warp_dense.h.
+#define CARBON_WARP_DENSE_OPS(TypeName, ValueType)                                                 \
   CARBON_WARP_HD auto set(const CarbonDensePartition##TypeName& part, int32_t ix, int32_t iy,      \
                           int32_t iz) -> CarbonDenseIdx {                                          \
-    return carbon_dense_set(part.span, ix, iy, iz);                                                \
+    return carbon_dense_set(part.span, part.data.data_view, ix, iy, iz);                           \
   }                                                                                                \
   CARBON_WARP_HD auto global_idx(const CarbonDensePartition##TypeName& part,                       \
                                  const CarbonDenseIdx& idx) -> CarbonIndex3 {                      \
@@ -93,48 +94,44 @@ CARBON_WARP_NEIGHBOUR_VALUE(U8,
   }                                                                                                \
   CARBON_WARP_HD auto read(const CarbonDensePartition##TypeName& part, const CarbonDenseIdx& idx,  \
                            int component_id) -> ValueType {                                        \
-    return carbon_dense_partition_read_##Suffix(part, part.span, idx, component_id);               \
+    return carbon_dense_read<ValueType>(part.data, part.span, idx, component_id);                  \
   }                                                                                                \
   CARBON_WARP_HD void write(const CarbonDensePartition##TypeName& part, const CarbonDenseIdx& idx, \
                             int component_id, ValueType value) {                                   \
-    carbon_dense_partition_write_##Suffix(part, part.span, idx, component_id, value);              \
+    carbon_dense_write<ValueType>(part.data, part.span, idx, component_id, value);                 \
   }                                                                                                \
   CARBON_WARP_HD auto neighbour(const CarbonDensePartition##TypeName& part,                        \
                                 const CarbonDenseIdx& idx, int ox, int oy, int oz,                 \
                                 int component_id) -> CarbonNeighbourValue##TypeName {              \
-    return carbon_dense_neighbour_##TypeName(part, part.span, idx, ox, oy, oz, component_id);      \
+    return from_native(                                                                            \
+        carbon_dense_neighbour<ValueType>(part.data, part.span, idx, ox, oy, oz, component_id));   \
   }                                                                                                \
   CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,                         \
                                const CarbonDenseIdx& idx, int ox, int oy, int oz,                  \
                                int component_id, ValueType alternative) -> ValueType {             \
-    return carbon_dense_read_ngh_##TypeName(part, part.span, idx, ox, oy, oz, component_id,        \
-                                            alternative);                                          \
+    return carbon_dense_neighbour<ValueType>(part.data, part.span, idx, ox, oy, oz, component_id)  \
+        .value_or(alternative);                                                                    \
   }                                                                                                \
   CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,                         \
                                const CarbonDenseIdx& idx, const CarbonIndex3& ngh,                 \
                                int component_id, ValueType alternative, bool& is_valid)            \
       -> ValueType {                                                                               \
     return detail::value_or_checked(                                                               \
-        carbon_dense_neighbour_##TypeName(part, part.span, idx, static_cast<int>(ngh.x),           \
+        carbon_dense_neighbour<ValueType>(part.data, part.span, idx, static_cast<int>(ngh.x),      \
                                           static_cast<int>(ngh.y), static_cast<int>(ngh.z),        \
                                           component_id),                                           \
         alternative, is_valid);                                                                    \
   }
 
 CARBON_WARP_DENSE_OPS(F32,
-                      f32,
                       float)
 CARBON_WARP_DENSE_OPS(F64,
-                      f64,
                       double)
 CARBON_WARP_DENSE_OPS(I32,
-                      i32,
                       int32_t)
 CARBON_WARP_DENSE_OPS(I64,
-                      i64,
                       int64_t)
 CARBON_WARP_DENSE_OPS(U8,
-                      u8,
                       uint8_t)
 
 #undef CARBON_WARP_DENSE_OPS
@@ -339,19 +336,15 @@ thread_coords(const CarbonBlockSpan& span,
   return true;
 }
 
-// Dense kernels are launched on a 3D grid covering span.ext_* (libcarbonpy's
+// Dense kernels are launched on a 3D grid covering the view's iter_extent (libcarbonpy's
 // carbonpy_kernel_set_launch_shape), the same mapping as carbon::detail::dense::dense_grid_kernel.
 CARBON_WARP_HD auto
-set_from_thread(const CarbonDenseSpan& span,
+set_from_thread(const CarbonDenseLaunchSpan& launch,
                 bool& active) -> CarbonDenseIdx {
   const int32_t ix = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
   const int32_t iy = static_cast<int32_t>(blockIdx.y * blockDim.y + threadIdx.y);
   const int32_t iz = static_cast<int32_t>(blockIdx.z * blockDim.z + threadIdx.z);
-  active = ix < span.ext_x && iy < span.ext_y && iz < span.ext_z;
-  if (!active) {
-    return CarbonDenseIdx{};
-  }
-  return carbon_dense_set(span, ix, iy, iz);
+  return carbon_dense_set_and_validate(launch, ix, iy, iz, active);
 }
 
 CARBON_WARP_HD auto

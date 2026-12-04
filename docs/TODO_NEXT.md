@@ -17,11 +17,13 @@ followed the review.
   coarsest level, and `read_child` on a voxel without children, return 0.
 
 - **Periodic-z Dense grids cannot be created from Python.** `carbonpy_dense_new`
-  (`libcarbonpy/src/dense.cpp` ~line 90) hardcodes `carbon::BoundaryMode::Open`. The device
-  code handles `PeriodicZ` (`carbon_dense_neighbour_idx_valid` in `warp_dense.h`), but no
-  Python path reaches it and nothing tests it.
+  (`libcarbonpy/src/dense.cpp` ~line 90) hardcodes `carbon::BoundaryMode::Open`, and the
+  Warp Dense ops call the native `Partition::neighbour` with its default
+  `BoundaryMode::Open` template argument (`carbon_dense_neighbour` in `warp_dense.h`).
   Fix: add a `boundary_mode` argument to `carbonpy_dense_new` (`carbonpy.h`, ctypes argtypes
-  in `py/carbon/gate.py`) and a `periodic_z: bool = False` keyword on `carbon.Dense`.
+  in `py/carbon/gate.py`) and a `periodic_z: bool = False` keyword on `carbon.Dense`, and
+  route `neighbour` / `read_ngh` on such grids to `neighbour<BoundaryMode::PeriodicZ>` (for
+  example a mode chosen when the kernel is stamped, so Open grids keep the branch-free path).
   Test: on a periodic grid, after a halo update, `neighbour(idx, 0, 0, +1)` on the top plane
   is valid and returns the bottom plane's value (1 and 2 GPUs).
 

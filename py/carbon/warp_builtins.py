@@ -18,6 +18,8 @@ from .warp_types import (
     CarbonBlockIdx,
     CarbonBlockSpan,
     CarbonDenseIdx,
+    CarbonDenseLaunchSpan,
+    CarbonDensePartitionData,
     CarbonDenseSpan,
     CarbonIndex3,
     DENSE_PARTITION_BY_SUFFIX,
@@ -219,6 +221,8 @@ def _register_sub_grid() -> None:
 
 def register_carbon_warp_types() -> None:
     warp_api.add_type(CarbonDenseSpan, "CarbonDenseSpan")
+    warp_api.add_type(CarbonDenseLaunchSpan, "CarbonDenseLaunchSpan")
+    warp_api.add_type(CarbonDensePartitionData, "CarbonDensePartitionData")
     warp_api.add_type(CarbonBlockSpan, "CarbonBlockSpan")
     warp_api.add_type(CarbonIndex3, "CarbonIndex3")
     warp_api.add_type(CarbonDenseIdx, "CarbonDenseIdx")
@@ -236,7 +240,7 @@ def register_carbon_warp_types() -> None:
 
     _register_carbon_builtin(
         "set_from_thread",
-        input_types={"span": CarbonDenseSpan, "active": wp.ref[wp.bool]},
+        input_types={"span": CarbonDenseLaunchSpan, "active": wp.ref[wp.bool]},
         value_type=CarbonDenseIdx,
     )
     _register_carbon_builtin(

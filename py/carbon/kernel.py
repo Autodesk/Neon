@@ -48,14 +48,12 @@ def _span(grid, kind: GridKind, level: Optional[int], gpu: int, view: int):
 
 
 def _span_type(kind: GridKind) -> type:
-    from .warp_types import CarbonBlockSpan, CarbonDenseSpan, CarbonSubDenseSpan
+    from .warp_types import CarbonBlockSpan, CarbonDenseLaunchSpan, CarbonSubDenseSpan
 
-    return {GridKind.Dense: CarbonDenseSpan, GridKind.Sub: CarbonSubDenseSpan}.get(kind, CarbonBlockSpan)
+    return {GridKind.Dense: CarbonDenseLaunchSpan, GridKind.Sub: CarbonSubDenseSpan}.get(kind, CarbonBlockSpan)
 
 
 def _thread_count(span, kind: GridKind) -> int:
-    if kind == GridKind.Dense:
-        return int(span.ext_x) * int(span.ext_y) * int(span.ext_z)
     if kind == GridKind.Sub:
         return int(span.lane_count)
     return int(span.iter_block_count) * int(span.mem_x) * int(span.mem_y) * int(span.mem_z)
@@ -144,9 +142,8 @@ class Kernel:
             block = (ctypes.c_uint32 * 3)()
             if lib.carbonpy_dense_get_launch_block(self.grid.handle, gpu, view, block) != 0:
                 raise RuntimeError("carbonpy_dense_get_launch_block failed")
-            rc = lib.carbonpy_kernel_set_launch_shape(
-                self.handle, gpu, view, span.ext_x, span.ext_y, span.ext_z, *block
-            )
+            extent = self.grid.get_iter_extent(gpu, view)
+            rc = lib.carbonpy_kernel_set_launch_shape(self.handle, gpu, view, *extent, *block)
             if rc != 0:
                 raise RuntimeError(f"carbonpy_kernel_set_launch_shape failed (gpu={gpu}, view={view}): {rc}")
             return

@@ -9,8 +9,10 @@
 #include <cassert>
 #include <cstdint>
 #include <limits>
+#ifndef __CUDACC_RTC__
 #include <stdexcept>
 #include <string>
+#endif
 #include <type_traits>
 
 namespace carbon::detail::dense {
@@ -112,6 +114,7 @@ public:
    */
   static constexpr int64_t max_extent = std::numeric_limits<dense_index_t>::max() - 256;
 
+#ifndef __CUDACC_RTC__
   /**
    * Host-side factory taking @c int64_t geometry. Throws @c std::overflow_error when a per-axis
    * value does not fit @ref dense_index_t: any component of @p haloed_extent or
@@ -145,6 +148,7 @@ public:
                 narrow(z_offset, "z_offset"), narrow(halo_z, "halo_z"), boundary_mode, origin,
                 spacing);
   }
+#endif  // __CUDACC_RTC__
 
   /** Storage extent (includes halo layers on z when @ref halo_z is non-zero). */
   [[nodiscard]] CARBON_HD constexpr auto
@@ -313,18 +317,31 @@ public:
                 int component_id = 0) const noexcept -> int64_t;
 
   /**
-   * Translate a launch-grid thread @p (ix, iy, iz) into a buffer-relative @ref Idx for @p view
-   * and report whether the thread falls inside @c iter_extent(view). Mirrors Neon's
-   * @c dSpan::setAndValidate.
-   *
-   * The returned @c Idx is in the same buffer-relative coordinate system as
-   * @ref linear_offset / @ref global_location: x and y are passed through verbatim, while z
-   * has been shifted into the owned / halo buffer layout for @p view:
+   * Translate view-local coordinates @p (ix, iy, iz) into a buffer-relative @ref Idx for
+   * @p view, without checking them against @c iter_extent(view). x and y are passed through
+   * verbatim, while z is shifted into the owned / halo buffer layout for @p view:
    *
    * - @c Standard: @c bz = halo_z + iz.
    * - @c Internal: @c bz = 2 * halo_z + iz (skip past the halo plus the lower boundary band).
    * - @c Boundary: lower band (@c iz < halo_z) → @c bz = halo_z + iz; upper band
    *   (@c iz >= halo_z) → @c bz = (Lz - halo_z) + iz, where @c Lz is @c logic_extent().z.
+   *
+   * The result is defined only for coordinates inside @c iter_extent(view); use
+   * @ref set_and_validate when that is not already guaranteed.
+   */
+  [[nodiscard]] CARBON_HD constexpr auto
+  set(::carbon::DataView view,
+      dense_index_t ix,
+      dense_index_t iy,
+      dense_index_t iz) const noexcept -> Idx;
+
+  /**
+   * Translate a launch-grid thread @p (ix, iy, iz) into a buffer-relative @ref Idx for @p view
+   * and report whether the thread falls inside @c iter_extent(view). Mirrors Neon's
+   * @c dSpan::setAndValidate.
+   *
+   * The returned @c Idx is the one @ref set builds, in the same buffer-relative coordinate
+   * system as @ref linear_offset / @ref global_location.
    *
    * The @c valid flag in the returned @ref ValidatedIdx is @c true iff every component of
    * @c (ix, iy, iz) is within @c iter_extent(view); kernels should early-out on a @c false
@@ -375,12 +392,10 @@ Span::linear_offset(const Idx& idx,
 }
 
 [[nodiscard]] CARBON_HD constexpr auto
-Span::set_and_validate(::carbon::DataView view,
-                       dense_index_t ix,
-                       dense_index_t iy,
-                       dense_index_t iz) const noexcept -> ValidatedIdx {
-  const dense_index_3d ext = iter_extent(view);
-  const bool ok = (ix >= 0 && iy >= 0 && iz >= 0 && ix < ext.x && iy < ext.y && iz < ext.z);
+Span::set(::carbon::DataView view,
+          dense_index_t ix,
+          dense_index_t iy,
+          dense_index_t iz) const noexcept -> Idx {
   dense_index_t bz = 0;
   switch (view) {
     case ::carbon::DataView::Standard:
@@ -395,7 +410,17 @@ Span::set_and_validate(::carbon::DataView view,
       break;
     }
   }
-  return ValidatedIdx{make_idx(ix, iy, bz), ok};
+  return make_idx(ix, iy, bz);
+}
+
+[[nodiscard]] CARBON_HD constexpr auto
+Span::set_and_validate(::carbon::DataView view,
+                       dense_index_t ix,
+                       dense_index_t iy,
+                       dense_index_t iz) const noexcept -> ValidatedIdx {
+  const dense_index_3d ext = iter_extent(view);
+  const bool ok = (ix >= 0 && iy >= 0 && iz >= 0 && ix < ext.x && iy < ext.y && iz < ext.z);
+  return ValidatedIdx{set(view, ix, iy, iz), ok};
 }
 
 /**

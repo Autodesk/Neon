@@ -105,9 +105,9 @@ def main() -> int:
         expected = _jacobi_reference(expected)
 
     # to_numpy() is global-shaped but holds only this rank's slab: check owned z only.
-    span = dense.get_span(0)
+    span = dense.get_span(0).span
     z0 = int(span.z_offset) + int(span.halo_z)
-    z1 = z0 + int(span.logic_z)
+    z1 = z0 + int(span.haloed_z) - 2 * int(span.halo_z)
     us = u.to_numpy()[0][..., z0:z1]
     diff = float(np.abs(us - expected[..., z0:z1]).max())
     ok = diff < 1e-4

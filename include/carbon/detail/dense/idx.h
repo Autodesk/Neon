@@ -69,7 +69,7 @@ public:
 };
 
 static_assert(sizeof(Idx) == 24,
-              "dense::Idx (cell + offset) is stored verbatim in SubGrid lane tables read by "
-              "libcarbonpy as CarbonDenseLaneEntry");
+              "dense::Idx (cell + offset) is mirrored byte for byte by libcarbonpy's "
+              "CarbonDenseIdx (Warp kernels and SubGrid lane tables)");
 
 }  // namespace carbon::detail::dense

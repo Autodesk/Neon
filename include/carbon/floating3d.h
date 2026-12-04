@@ -2,7 +2,9 @@
 
 #include <carbon/cuda_annotation.h>
 
+#ifndef __CUDACC_RTC__
 #include <array>
+#endif
 #include <type_traits>
 
 namespace carbon {
@@ -21,10 +23,6 @@ struct Floating3d {
   static_assert(std::is_floating_point_v<T>,
                 "Floating3d requires a floating-point T");
 
-  // Alias hoisted out of member signatures so the formatter doesn't split
-  // `std::array<T, 3>` when `BinPackParameters: AlwaysOnePerLine` is on.
-  using array_type = std::array<T, 3>;
-
   T x{};
   T y{};
   T z{};
@@ -38,11 +36,17 @@ struct Floating3d {
         y(y_),
         z(z_) {}
 
+#ifndef __CUDACC_RTC__
+  // Alias hoisted out of member signatures so the formatter doesn't split
+  // `std::array<T, 3>` when `BinPackParameters: AlwaysOnePerLine` is on.
+  using array_type = std::array<T, 3>;
+
   /** { x, y, z } for generic algorithms. */
   [[nodiscard]] CARBON_HD constexpr auto
   as_array() const -> array_type {
     return {x, y, z};
   }
+#endif
 
   /**
    * Product @c x * @c y * @c z in @p T.

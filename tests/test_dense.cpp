@@ -60,6 +60,25 @@ main() {
                   slab_with_offset.global_location(id).z == 107);
   }
 
+  // Span::set maps view-local z into the haloed buffer; set_and_validate adds the bounds check.
+  {
+    using carbon::DataView;
+    using Span = carbon::Dense::Span;
+    // Owned Lz = 8 with halo_z = 1: Internal covers owned [1, 7), Boundary owned {0, 7}.
+    constexpr Span haloed({4, 3, 10}, {4, 3, 8}, 12, -1, 1);
+    static_assert(haloed.set(DataView::Standard, 1, 2, 0).cell().z == 1);
+    static_assert(haloed.set(DataView::Standard, 1, 2, 7).cell().z == 8);
+    static_assert(haloed.set(DataView::Internal, 1, 2, 0).cell().z == 2);
+    static_assert(haloed.set(DataView::Boundary, 1, 2, 0).cell().z == 1);
+    static_assert(haloed.set(DataView::Boundary, 1, 2, 1).cell().z == 8);
+    static_assert(haloed.set(DataView::Internal, 3, 2, 5).offset() == 7 * 12 + 2 * 4 + 3);
+    static_assert(haloed.set_and_validate(DataView::Internal, 3, 2, 5).idx.offset() ==
+                  haloed.set(DataView::Internal, 3, 2, 5).offset());
+    static_assert(haloed.set_and_validate(DataView::Internal, 3, 2, 5).valid);
+    static_assert(!haloed.set_and_validate(DataView::Internal, 3, 2, 6).valid);
+    static_assert(!haloed.set_and_validate(DataView::Boundary, 0, 0, 2).valid);
+  }
+
   // neighbour_idx<Mode>: Open rejects reads across the global z faces, PeriodicZ accepts the
   // (halo-filled) buffer cell; interior reads are identical in both modes.
   {
