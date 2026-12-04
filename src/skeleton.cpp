@@ -2128,9 +2128,10 @@ Skeleton::try_build_explicit_graph_(DataView view) -> bool {
     }
   }
 
-  return graph_.build_stitched(
-      devices[0].device_id(), capture_streams, device_ids, deps,
-      [&](size_t i) { issue_launch_only_(launches[i].step_idx, view); });
+  return graph_.build_stitched(devices[0].device_id(), capture_streams, device_ids, deps,
+                               [&](size_t i) {
+                                 issue_launch_only_(launches[i].step_idx, view);
+                               });
 #else
   (void)view;
   return false;
@@ -2161,8 +2162,8 @@ Skeleton::run_graph_(DataView view) -> void {
       // with Reduction kernels record into shared ReductionResult events inside the
       // launch; those events must stay in one capture session or host wait_value()
       // sees an invalid event after replay.
-      const bool has_reduction = std::any_of(
-          effective_kernels_.begin(), effective_kernels_.end(), [](const Kernel& k) {
+      const bool has_reduction =
+          std::any_of(effective_kernels_.begin(), effective_kernels_.end(), [](const Kernel& k) {
             const KernelKind kind = k.kind();
             return kind == KernelKind::Reduction || kind == KernelKind::ReductionHost;
           });
@@ -2185,7 +2186,9 @@ Skeleton::run_graph_(DataView view) -> void {
             all_ids.push_back(devices[g].device_id());
           }
         }
-        built = graph_.capture(all_streams, all_ids, [&] { run_eager_(view); });
+        built = graph_.capture(all_streams, all_ids, [&] {
+          run_eager_(view);
+        });
       }
     } else {
       std::vector<detail::gpu_stream_t> capture_streams(n_gpus);
@@ -2194,7 +2197,9 @@ Skeleton::run_graph_(DataView view) -> void {
         capture_streams[i] = streams_[0].native_at(i);
         device_ids[i] = devices[i].device_id();
       }
-      built = graph_.capture(capture_streams, device_ids, [&] { issue_schedule_(view); });
+      built = graph_.capture(capture_streams, device_ids, [&] {
+        issue_schedule_(view);
+      });
     }
   } catch (const std::exception& e) {
     graph_.reset();

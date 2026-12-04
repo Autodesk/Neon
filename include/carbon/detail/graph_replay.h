@@ -390,8 +390,12 @@ public:
     for (size_t i = 0; i < n; ++i) {
       gpu_graph_t child{};
       try {
-        ok = capture_one(capture_streams_per_launch[i], device_ids_per_launch[i],
-                         [&] { issue_launch(i); }, &child);
+        ok = capture_one(
+            capture_streams_per_launch[i], device_ids_per_launch[i],
+            [&] {
+              issue_launch(i);
+            },
+            &child);
       } catch (...) {
         for (gpu_graph_t g : children) {
           (void)gpu_graph_destroy(g);
