@@ -12,7 +12,7 @@ from pathlib import Path
 import warp as wp
 import warp.experimental.build
 
-from . import ops
+from . import launch, ops
 
 _INCLUDE_DIR = Path(__file__).resolve().parents[2] / "libcarbonpy" / "include"
 _HEADERS = (
@@ -25,6 +25,7 @@ _HEADERS = (
     "carbonpy/warp_mgrid.h",
     "carbonpy/warp_carbon.h",
     "carbonpy/warp_sub_grid.h",
+    "carbonpy/warp_launch.h",
 )
 # Native Carbon headers the Dense bindings include; Warp only hashes files it is told about.
 _NATIVE_INCLUDE_DIR = Path(__file__).resolve().parents[2] / "include"
@@ -57,6 +58,7 @@ _CACHED_BUILD_OPTIONS: wp.ModuleBuildOptions | None = None
 
 NATIVE_NAMESPACE = "carbon_warp"
 _OPS_NAMESPACE = f"{NATIVE_NAMESPACE}::ops"
+_LAUNCH_NAMESPACE = f"{NATIVE_NAMESPACE}::launch"
 
 
 def add_type(ctype, name: str, *, fields: dict | None = None):
@@ -86,6 +88,20 @@ def add_builtin(name: str, *, input_types: dict, value_type, native_func: str | 
         doc=doc,
     )
     setattr(ops, name, function)
+    return function
+
+
+def add_launch_builtin(name: str, *, input_types: dict, value_type, doc: str = ""):
+    """Expose ``carbon_warp::launch::<name>`` as ``carbon.launch.<name>`` (generated code only)."""
+    function = wp.experimental.build.add_builtin(
+        name,
+        dict(input_types),
+        value_type,
+        native_name=f"{_LAUNCH_NAMESPACE}::{name}",
+        scope=launch,
+        doc=doc,
+    )
+    setattr(launch, name, function)
     return function
 
 
@@ -119,7 +135,7 @@ def build_options() -> wp.ModuleBuildOptions:
     dependencies += [str(_NATIVE_INCLUDE_DIR / h) for h in _NATIVE_HEADERS]
     _CACHED_BUILD_OPTIONS = wp.ModuleBuildOptions(
         extra_cuda_include_dirs=[str(_INCLUDE_DIR), str(_NATIVE_INCLUDE_DIR)],
-        cuda_headers=["carbonpy/warp_carbon.h", "carbonpy/warp_sub_grid.h"],
+        cuda_headers=["carbonpy/warp_carbon.h", "carbonpy/warp_sub_grid.h", "carbonpy/warp_launch.h"],
         extra_cuda_headers=_nvrtc_virtual_headers(),
         extra_build_dependencies=dependencies,
     )

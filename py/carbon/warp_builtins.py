@@ -3,7 +3,8 @@
 The public device surface is:
 
 - ``carbon.ops.get_x/y/z``, ``carbon.ops.ngh_idx``
-- ``carbon.ops.set_from_thread`` (used by generated modules)
+- used by generated modules only: ``carbon.ops.set_and_validate`` (Dense, after
+  ``carbon.launch.thread_ijk``) and ``carbon.ops.set_from_thread`` (Block, SubGrid)
 - partition handle methods: ``read``, ``write``, ``global_idx``, ``neighbour``,
   ``read_ngh``, ``is_valid``, and the Mgrid cross-level / LBM ops
 - neighbour-value helpers ``value``, ``value_or``, ``valid``
@@ -238,9 +239,20 @@ def register_carbon_warp_types() -> None:
     _register_carbon_builtin("get_y", input_types={"idx": CarbonIndex3}, value_type=int)
     _register_carbon_builtin("get_z", input_types={"idx": CarbonIndex3}, value_type=int)
 
+    warp_api.add_launch_builtin(
+        "thread_ijk",
+        input_types={"ix": wp.ref[wp.int32], "iy": wp.ref[wp.int32], "iz": wp.ref[wp.int32]},
+        value_type=None,
+    )
     _register_carbon_builtin(
-        "set_from_thread",
-        input_types={"span": CarbonDenseLaunchSpan, "active": wp.ref[wp.bool]},
+        "set_and_validate",
+        input_types={
+            "span": CarbonDenseLaunchSpan,
+            "ix": wp.int32,
+            "iy": wp.int32,
+            "iz": wp.int32,
+            "active": wp.ref[wp.bool],
+        },
         value_type=CarbonDenseIdx,
     )
     _register_carbon_builtin(

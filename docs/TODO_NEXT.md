@@ -40,14 +40,15 @@ followed the review.
   `warp_block.h` ignore `span.mem_*`, which `block.cpp` fills from `SBlock::MemX/Y/Z`.
   Fix: `static_assert(SBlock::MemX == 8 && SBlock::MemY == 8 && SBlock::MemZ == 8)` in
   `block.cpp`.
-- **Dense span gaps.** `halo_x` / `halo_y` are always 0 (the halo is z-only);
-  `origin` / `spacing` from `carbon::detail::dense::Span` are not carried, so kernels cannot
-  compute physical coordinates; `get_x/y/z` in `warp_carbon.h` truncate to `int32`.
+- **Dense span gaps.** `CarbonDenseSpan` mirrors `origin` / `spacing`, but they are not
+  registered as kernel-visible fields, so kernels cannot compute physical coordinates;
+  `get_x/y/z` in `warp_carbon.h` truncate to `int32`.
 
 ## Minor findings (from the review agents, not yet verified)
 
-- `set_from_thread` / `thread_coords` are CUDA-only (`#if defined(__CUDA_ARCH__)` in
-  `warp_carbon.h`); fine while kernels are CUDA-only.
+- `set_from_thread` / `thread_coords` / `launch::thread_ijk` are CUDA-only
+  (`#if defined(__CUDA_ARCH__)` in `warp_carbon.h` / `warp_launch.h`); fine while kernels are
+  CUDA-only.
 - `carbonpy_shutdown` is a no-op and Python never calls it.
 - `carbonpy_skeleton_run` ignores `stream_idx`; an unknown OCC mode silently becomes `None`
   (`libcarbonpy/src/skeleton.cpp`).

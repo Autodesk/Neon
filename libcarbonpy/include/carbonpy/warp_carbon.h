@@ -309,6 +309,15 @@ CARBON_WARP_MGRID_LBM(I64,
 
 #undef CARBON_WARP_MGRID_LBM
 
+CARBON_WARP_HD auto
+set_and_validate(const CarbonDenseLaunchSpan& launch,
+                 int32_t ix,
+                 int32_t iy,
+                 int32_t iz,
+                 bool& active) -> CarbonDenseIdx {
+  return carbon_dense_set_and_validate(launch, ix, iy, iz, active);
+}
+
 // Block kernels use a flat 1-D CUDA launch: reproduce Warp's launch_coord (last dim
 // fastest). Padding threads beyond the span size are inactive.
 #if defined(__CUDA_ARCH__)
@@ -334,17 +343,6 @@ thread_coords(const CarbonBlockSpan& span,
   x = static_cast<int32_t>((i / (mz * my)) % mx);
   it = static_cast<int32_t>(i / (mz * my * mx));
   return true;
-}
-
-// Dense kernels are launched on a 3D grid covering the view's iter_extent (libcarbonpy's
-// carbonpy_kernel_set_launch_shape), the same mapping as carbon::detail::dense::dense_grid_kernel.
-CARBON_WARP_HD auto
-set_from_thread(const CarbonDenseLaunchSpan& launch,
-                bool& active) -> CarbonDenseIdx {
-  const int32_t ix = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
-  const int32_t iy = static_cast<int32_t>(blockIdx.y * blockDim.y + threadIdx.y);
-  const int32_t iz = static_cast<int32_t>(blockIdx.z * blockDim.z + threadIdx.z);
-  return carbon_dense_set_and_validate(launch, ix, iy, iz, active);
 }
 
 CARBON_WARP_HD auto
