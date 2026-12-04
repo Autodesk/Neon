@@ -23,9 +23,16 @@ frobenius_norm_sq(const T (&m)[3][3]) noexcept -> T {
 
 // Only Dense partitions take the boundary mode as a template argument; every other grid
 // family resolves its boundary at run time and is always called through the Open path.
-template <BoundaryMode Mode, typename Partition, typename Span, typename Idx>
+template <BoundaryMode Mode,
+          typename Partition,
+          typename Span,
+          typename Idx>
 [[nodiscard]] CARBON_HD constexpr auto
-qcriterion_neighbour(const Partition& u, const Span& span, const Idx& idx, int8_3d offset, int comp) {
+qcriterion_neighbour(const Partition& u,
+                     const Span& span,
+                     const Idx& idx,
+                     int8_3d offset,
+                     int comp) {
   if constexpr (Mode == BoundaryMode::Open) {
     return u.neighbour(span, idx, offset, comp);
   } else {
@@ -33,7 +40,10 @@ qcriterion_neighbour(const Partition& u, const Span& span, const Idx& idx, int8_
   }
 }
 
-template <BoundaryMode Mode, typename Grid, typename T, int VelocityComponents>
+template <BoundaryMode Mode,
+          typename Grid,
+          typename T,
+          int VelocityComponents>
 auto
 make_qcriterion_kernel_impl(const Grid& grid,
                             typename Grid::template Field<T,
@@ -101,8 +111,9 @@ make_qcriterion_kernel(const Grid& grid,
 
   if constexpr (std::is_same_v<Grid, Dense>) {
     if (grid.boundary_mode() == BoundaryMode::PeriodicZ) {
-      return detail::make_qcriterion_kernel_impl<BoundaryMode::PeriodicZ, Grid, T, VelocityComponents>(
-          grid, velocity, q_out, velocity_scale);
+      return detail::make_qcriterion_kernel_impl<BoundaryMode::PeriodicZ, Grid, T,
+                                                 VelocityComponents>(grid, velocity, q_out,
+                                                                     velocity_scale);
     }
   }
   return detail::make_qcriterion_kernel_impl<BoundaryMode::Open, Grid, T, VelocityComponents>(
