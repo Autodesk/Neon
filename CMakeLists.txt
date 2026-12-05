@@ -280,6 +280,7 @@ configure_file(
 add_library(carbon SHARED
   src/carbon.cpp
   src/checkpoint.cpp
+  src/checkpoint_npy.cpp
   src/data_view.cpp
   src/dense.cpp
   src/dense_disg.cpp
@@ -419,6 +420,7 @@ elseif(CARBON_BACKEND STREQUAL "Sycl")
   add_sycl_to_target(TARGET carbon SOURCES
     src/carbon.cpp
     src/checkpoint.cpp
+    src/checkpoint_npy.cpp
     src/data_view.cpp
     src/dense.cpp
     src/dense_disg.cpp

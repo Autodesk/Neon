@@ -371,6 +371,12 @@ carbon_add_cuda_unit_test(native_io)
 # round-trip and a Dense -> DenseDisg cross-family read into the same global_extent.
 carbon_add_cuda_unit_test(native_io_disg)
 carbon_add_cuda_unit_test(checkpoint_dense)
+# Checkpoints on the other grids: DenseDisg (native file, GPU-count relayout), sparse Block and
+# the Mgrid tower (canonical brick order, topology check, bin / npy / npz, single-level save,
+# load_block / load_mgrid rebuild on a different GPU count).
+carbon_add_cuda_unit_test(checkpoint_dense_disg)
+carbon_add_cuda_unit_test(checkpoint_block)
+carbon_add_cuda_unit_test(checkpoint_mgrid)
 carbon_add_cuda_unit_test(hdf5_io)
 carbon_add_cuda_unit_test(nanovdb_io)
 carbon_add_cuda_unit_test(vtk_io)
@@ -580,6 +586,10 @@ if(CARBON_ENABLE_MPI AND MPI_FOUND)
   # CheckpointWriter::commit), per-rank shard layout (.bin.rankN), step / time
   # round-trip, and the global_extent-mismatch reader-ctor throw.
   carbon_add_mpi_cuda_test(checkpoint_dense_dist 2)
+  # Block / Mgrid checkpoints under MPI: per-rank payload + topology shards, the rank-0 global
+  # topology id, and load_block / load_mgrid reading every rank's topology shard.
+  carbon_add_mpi_cuda_test(checkpoint_block_dist 2)
+  carbon_add_mpi_cuda_test(checkpoint_mgrid_dist 2)
   # mgrid_dist: cross-rank (one-rank-per-GPU) MultiResBlock co-resident cross-level test.
   # Projects the coarsest z-cut down every level so a parent brick + all descendants share a
   # rank; verifies every owned cross-level read resolves locally (no halo / DistTransfer / NCCL
