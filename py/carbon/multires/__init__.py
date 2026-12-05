@@ -221,6 +221,16 @@ class Mgrid:
         if rc != 0:
             raise RuntimeError("carbonpy_mgrid_new failed")
 
+    @classmethod
+    def from_checkpoint(cls, system: "System", directory) -> "Mgrid":
+        """Rebuild the Mgrid a checkpoint was written from (same bricks per level, on ``system``)."""
+        from ..checkpoint import _KIND_MGRID, new_grid_from_checkpoint
+
+        mgrid, info = new_grid_from_checkpoint(cls, system, directory, _KIND_MGRID)
+        mgrid.finest = info["extent"]
+        mgrid.ref_factor = info["ref_factor"]
+        return mgrid
+
     def _init_sparse(self, system, masks, origins, *, cull_overlaps, strong_balance) -> None:
         import numpy as np
 

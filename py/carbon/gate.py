@@ -282,3 +282,7 @@ class Gate:
         from .skeleton import register_skeleton_api
 
         register_skeleton_api(self)
+
+        from .checkpoint import register_checkpoint_api
+
+        register_checkpoint_api(self)

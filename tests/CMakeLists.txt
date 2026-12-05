@@ -653,6 +653,7 @@ if(CARBON_ENABLE_PYTHON)
   carbon_add_py_test(pod_layout CPU)
   carbon_add_py_test(mgrid_activation CPU)
 
+  carbon_add_py_test(checkpoint)
   carbon_add_py_test(fields)
   carbon_add_py_test(kernel_array)
   carbon_add_py_test(kernel_axpy)

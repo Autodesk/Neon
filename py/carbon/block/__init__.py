@@ -82,6 +82,15 @@ class Block:
         if rc != 0:
             raise RuntimeError("carbonpy_block_new failed")
 
+    @classmethod
+    def from_checkpoint(cls, system: "System", directory) -> "Block":
+        """Rebuild the Block a checkpoint was written from (same bricks, on ``system``'s GPUs)."""
+        from ..checkpoint import _KIND_BLOCK, new_grid_from_checkpoint
+
+        block, info = new_grid_from_checkpoint(cls, system, directory, _KIND_BLOCK)
+        block.extent = info["extent"]
+        return block
+
     def new_field(self, components: int = 1, dtype=None) -> BlockField:
         if dtype is None:
             import warp as wp
