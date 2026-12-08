@@ -1149,7 +1149,8 @@ make_density_kernel(const Grid& grid,
                     float32_3d block_origin,
                     float block_spacing,
                     int samples_per_axis,
-                    float splat_sigma_px) -> Kernel {
+                    float splat_sigma_px,
+                    std::string name) -> Kernel {
   if (samples_per_axis < 1) {
     log::throw_with_log<std::invalid_argument>(
         "make_density_kernel: samples_per_axis must be >= 1 (got {})", samples_per_axis);
@@ -1159,7 +1160,8 @@ make_density_kernel(const Grid& grid,
         "make_density_kernel: splat_sigma_px must be >= 0 (got {})", splat_sigma_px);
   }
 
-  return grid.make_kernel(
+  return Kernel::compute(
+      grid,
       [&image, camera, density_loader = std::forward<DensityLoader>(density_loader), block_origin,
        block_spacing, samples_per_axis, splat_sigma_px](KernelLoader& loader) {
         auto user_fn = density_loader(loader);
@@ -1174,7 +1176,8 @@ make_density_kernel(const Grid& grid,
             samples_per_axis,
             splat_sigma_px,
         };
-      });
+      },
+      std::move(name));
 }
 
 template <typename Grid,

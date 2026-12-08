@@ -190,6 +190,7 @@ carbon_add_cuda_unit_test(reduce_atomic)
 carbon_add_cuda_unit_test(reduce_fused_stencil)
 carbon_add_cuda_unit_test(reduce_scalar_read)
 carbon_add_cuda_unit_test(render_density)
+carbon_add_cuda_unit_test(render_fused_stencil)
 carbon_add_cuda_unit_test(render_surfel)
 carbon_add_cuda_unit_test(render_ray_march)
 carbon_add_cuda_unit_test(render_ray_march_sparse)
@@ -441,6 +442,7 @@ set(_carbon_multi_gpu_tests
   mgrid_halo
   stencil_halo_guard
   render_density
+  render_fused_stencil
   render_surfel
   render_ray_march
   render_ray_march_sparse)
