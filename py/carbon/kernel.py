@@ -20,6 +20,10 @@ def register_kernel_api(gate) -> None:
     lib.carbonpy_kernel_delete.argtypes = [ctypes.POINTER(h)]
     lib.carbonpy_kernel_set_arg.argtypes = [h, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
     lib.carbonpy_kernel_set_launch_size.argtypes = [h, ctypes.c_int, ctypes.c_int, ctypes.c_uint64]
+    lib.carbonpy_kernel_set_launch_shape.argtypes = [h, ctypes.c_int, ctypes.c_int] + [ctypes.c_int64] * 3 + [
+        ctypes.c_uint32
+    ] * 3
+    lib.carbonpy_kernel_get_launch_shape.argtypes = [h, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint32)]
     lib.carbonpy_kernel_load_function.argtypes = [h, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p]
     lib.carbonpy_kernel_add_token.argtypes = [h, ctypes.c_int, h, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     lib.carbonpy_kernel_run.argtypes = [h, ctypes.c_int, ctypes.c_int]
@@ -28,6 +32,8 @@ def register_kernel_api(gate) -> None:
         lib.carbonpy_kernel_delete,
         lib.carbonpy_kernel_set_arg,
         lib.carbonpy_kernel_set_launch_size,
+        lib.carbonpy_kernel_set_launch_shape,
+        lib.carbonpy_kernel_get_launch_shape,
         lib.carbonpy_kernel_load_function,
         lib.carbonpy_kernel_add_token,
         lib.carbonpy_kernel_run,
@@ -42,14 +48,12 @@ def _span(grid, kind: GridKind, level: Optional[int], gpu: int, view: int):
 
 
 def _span_type(kind: GridKind) -> type:
-    from .warp_types import CarbonBlockSpan, CarbonDenseSpan, CarbonSubDenseSpan
+    from .warp_types import CarbonBlockSpan, CarbonDenseLaunchSpan, CarbonSubDenseSpan
 
-    return {GridKind.Dense: CarbonDenseSpan, GridKind.Sub: CarbonSubDenseSpan}.get(kind, CarbonBlockSpan)
+    return {GridKind.Dense: CarbonDenseLaunchSpan, GridKind.Sub: CarbonSubDenseSpan}.get(kind, CarbonBlockSpan)
 
 
 def _thread_count(span, kind: GridKind) -> int:
-    if kind == GridKind.Dense:
-        return int(span.ext_x) * int(span.ext_y) * int(span.ext_z)
     if kind == GridKind.Sub:
         return int(span.lane_count)
     return int(span.iter_block_count) * int(span.mem_x) * int(span.mem_y) * int(span.mem_z)
@@ -112,11 +116,7 @@ class Kernel:
                     self._set_arg(gpu, view, 0, span)
                     for slot, handle in enumerate(args, start=1):
                         self._set_arg(gpu, view, slot, handle.partition(gpu, view))
-                    rc = lib.carbonpy_kernel_set_launch_size(
-                        self.handle, gpu, view, _thread_count(span, self.kind)
-                    )
-                    if rc != 0:
-                        raise RuntimeError("carbonpy_kernel_set_launch_size failed")
+                    self._set_launch(gpu, view, span)
             for handle in self.handles:
                 for level in handle.levels:
                     rc = lib.carbonpy_kernel_add_token(
@@ -135,6 +135,27 @@ class Kernel:
         except BaseException:
             self.delete()
             raise
+
+    def _set_launch(self, gpu: int, view: int, span) -> None:
+        lib = self.gate.lib
+        if self.kind == GridKind.Dense:
+            block = (ctypes.c_uint32 * 3)()
+            if lib.carbonpy_dense_get_launch_block(self.grid.handle, gpu, view, block) != 0:
+                raise RuntimeError("carbonpy_dense_get_launch_block failed")
+            extent = self.grid.get_iter_extent(gpu, view)
+            rc = lib.carbonpy_kernel_set_launch_shape(self.handle, gpu, view, *extent, *block)
+            if rc != 0:
+                raise RuntimeError(f"carbonpy_kernel_set_launch_shape failed (gpu={gpu}, view={view}): {rc}")
+            return
+        if lib.carbonpy_kernel_set_launch_size(self.handle, gpu, view, _thread_count(span, self.kind)) != 0:
+            raise RuntimeError("carbonpy_kernel_set_launch_size failed")
+
+    def launch_shape(self, gpu: int = 0, data_view: int = 0):
+        """``(grid, block)`` triples used for (``gpu``, ``data_view``)."""
+        shape = (ctypes.c_uint32 * 6)()
+        if self.gate.lib.carbonpy_kernel_get_launch_shape(self.handle, gpu, data_view, shape) != 0:
+            raise RuntimeError("carbonpy_kernel_get_launch_shape failed")
+        return tuple(shape[:3]), tuple(shape[3:])
 
     def _set_arg(self, gpu: int, view: int, slot: int, value) -> None:
         rc = self.gate.lib.carbonpy_kernel_set_arg(

@@ -62,6 +62,7 @@
 #include <stdint.h>
 
 #include <string>
+#include <type_traits>
 
 namespace carbon::bench::lbm {
 
@@ -298,6 +299,37 @@ pull_offset(int q) noexcept -> ::carbon::int8_3d {
                            static_cast<int8_t>(-cq.z)};
 }
 
+// Dense fast path for Bulk cells without a wall neighbour (almost all of them): pull all Q
+// populations with no wall code and return true; otherwise return false and the caller runs
+// its per-direction bounce-back loop. Dense's read_pull is the stored centre offset plus a
+// constant, so nvcc predicates that loop's per-direction wall branch instead of branching,
+// and every cell would issue the bounce-back loads of all Q-1 directions (~15% more issued
+// instructions, ~3% lower MLUPS on A100). The other grids' larger read_pull already compiles
+// to real branches, and duplicating it there costs DenseDisg ~1%, so they skip this path.
+template <typename Lattice,
+          typename Fin,
+          typename SpanT,
+          typename Idx,
+          typename Real>
+CARBON_HD inline auto
+pull_wall_free(const Fin& fin,
+               const SpanT& s,
+               const Idx& idx,
+               uint32_t wall_bits,
+               Real (&pop)[Lattice::Q]) -> bool {
+  if constexpr (std::is_same_v<Idx, ::carbon::Dense::Idx>) {
+    if (wall_bits == 0U) {
+#pragma unroll
+      for (int q = 0; q < Lattice::Q; ++q) {
+        pop[q] = q == Lattice::kCenter ? fin.read(s, idx, q)
+                                       : fin.read_pull(s, idx, pull_offset<Lattice>(q), q);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 // Per-Bulk-cell pipeline: pull-stream Q populations into a register array,
 // compute macroscopic rho/u, apply the CollisionPolicy in-place, write Q
 // post-collision populations back to fOut. Non-Bulk cells leave fOut alone
@@ -359,18 +391,20 @@ make_iteration_kernel(Grid& grid,
           // is provably safe to read through raw offset arithmetic — no
           // per-direction validity check needed.
           Real pop[Lattice::Q];
+          if (!pull_wall_free<Lattice>(fin, s, idx, wall_bits, pop)) {
 #pragma unroll
-          for (int q = 0; q < Lattice::Q; ++q) {
-            if (q == Lattice::kCenter) {
-              pop[q] = fin.read(s, idx, q);
-              continue;
-            }
-            const ::carbon::int8_3d off = pull_offset<Lattice>(q);
-            if (wall_bits & (1U << static_cast<uint32_t>(q))) {
-              const int oq = Lattice::opp(q);
-              pop[q] = fin.read(s, idx, oq) + fin.read_pull(s, idx, off, oq);
-            } else {
-              pop[q] = fin.read_pull(s, idx, off, q);
+            for (int q = 0; q < Lattice::Q; ++q) {
+              if (q == Lattice::kCenter) {
+                pop[q] = fin.read(s, idx, q);
+                continue;
+              }
+              const ::carbon::int8_3d off = pull_offset<Lattice>(q);
+              if (wall_bits & (1U << static_cast<uint32_t>(q))) {
+                const int oq = Lattice::opp(q);
+                pop[q] = fin.read(s, idx, oq) + fin.read_pull(s, idx, off, oq);
+              } else {
+                pop[q] = fin.read_pull(s, idx, off, q);
+              }
             }
           }
 
@@ -450,18 +484,20 @@ struct D3q19BgkFastOp {
     // adds the wall neighbour's pre-seeded opp(q) population so the
     // moving lid's -6*w*ulb*(c.u_lid) correction actually feeds in.
     Real pop[D3Q19::Q];
+    if (!pull_wall_free<D3Q19>(fin, s, idx, wall_bits, pop)) {
 #pragma unroll
-    for (int q = 0; q < D3Q19::Q; ++q) {
-      if (q == D3Q19::kCenter) {
-        pop[q] = fin.read(s, idx, q);
-        continue;
-      }
-      const ::carbon::int8_3d off = pull_offset<D3Q19>(q);
-      if (wall_bits & (1U << static_cast<uint32_t>(q))) {
-        const int oq = D3Q19::opp(q);
-        pop[q] = fin.read(s, idx, oq) + fin.read_pull(s, idx, off, oq);
-      } else {
-        pop[q] = fin.read_pull(s, idx, off, q);
+      for (int q = 0; q < D3Q19::Q; ++q) {
+        if (q == D3Q19::kCenter) {
+          pop[q] = fin.read(s, idx, q);
+          continue;
+        }
+        const ::carbon::int8_3d off = pull_offset<D3Q19>(q);
+        if (wall_bits & (1U << static_cast<uint32_t>(q))) {
+          const int oq = D3Q19::opp(q);
+          pop[q] = fin.read(s, idx, oq) + fin.read_pull(s, idx, off, oq);
+        } else {
+          pop[q] = fin.read_pull(s, idx, off, q);
+        }
       }
     }
 

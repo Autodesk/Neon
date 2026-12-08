@@ -29,7 +29,8 @@ __global__ void
 carbon_dense_layout_device_smoke_kernel(carbon::detail::dense::Span span,
                                         unsigned* out) {
   const carbon::detail::dense::Idx idx =
-      span.make_idx(static_cast<int64_t>(threadIdx.x), static_cast<int64_t>(blockIdx.x), 0);
+      span.make_idx(static_cast<carbon::detail::dense::dense_index_t>(threadIdx.x),
+                    static_cast<carbon::detail::dense::dense_index_t>(blockIdx.x), 0);
   if (threadIdx.x == 0U && blockIdx.x == 0U) {
     const auto g = span.global_location(idx);
     *out = static_cast<unsigned>(g.z + span.xy_slab_elements());
@@ -63,12 +64,13 @@ carbon_cuda_runtime_linked(void) {
     unsigned host_out = 0U;
     unsigned* dev_out = nullptr;
     if (hipMalloc(&dev_out, sizeof(unsigned)) == hipSuccess && dev_out != nullptr) {
-      const carbon::detail::dense::Span span(carbon::int64_3d{4, 5, 1}, carbon::int64_3d{4, 5, 1},
-                                             32, 7);
+      const carbon::detail::dense::Span span(carbon::detail::dense::dense_index_3d{4, 5, 1},
+                                             carbon::detail::dense::dense_index_3d{4, 5, 1}, 32, 7);
       carbon_dense_layout_device_smoke_kernel<<<1, 32>>>(span, dev_out);
       {
-        const carbon::detail::dense::Span span_grid(carbon::int64_3d{2, 2, 2},
-                                                    carbon::int64_3d{2, 2, 2}, 4, 0);
+        const carbon::detail::dense::Span span_grid(carbon::detail::dense::dense_index_3d{2, 2, 2},
+                                                    carbon::detail::dense::dense_index_3d{2, 2, 2},
+                                                    4, 0);
         carbon::detail::dense::dense_grid_kernel<<<dim3(1, 1, 1), dim3(2, 2, 2)>>>(
             span_grid, carbon::DataView::Standard, carbon_dense_grid_smoke_fn{});
         (void)hipGetLastError();

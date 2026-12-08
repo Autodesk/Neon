@@ -54,12 +54,14 @@ disg_grid_reduce_kernel(Span span,
 
   T thread_val = init;
   if (flat < total_cells) {
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     const int64_t ix = flat % ext.x;
     const int64_t rest = flat / ext.x;
     const int64_t iy = rest % ext.y;
     const int64_t iz = rest / ext.y;
-    const ValidatedIdx vi = span.set_and_validate(view, ix, iy, iz);
+    const ValidatedIdx vi =
+        span.set_and_validate(view, static_cast<dense_index_t>(ix), static_cast<dense_index_t>(iy),
+                              static_cast<dense_index_t>(iz));
     if (vi.valid) {
       thread_val = fn(span, vi.idx);
     }
@@ -93,12 +95,14 @@ disg_grid_reduce_block_atomic_kernel(Span span,
 
   T thread_val = init;
   if (flat < total_cells) {
-    const ::carbon::int64_3d ext = span.iter_extent(view);
+    const ::carbon::int64_3d ext(span.iter_extent(view));
     const int64_t ix = flat % ext.x;
     const int64_t rest = flat / ext.x;
     const int64_t iy = rest % ext.y;
     const int64_t iz = rest / ext.y;
-    const ValidatedIdx vi = span.set_and_validate(view, ix, iy, iz);
+    const ValidatedIdx vi =
+        span.set_and_validate(view, static_cast<dense_index_t>(ix), static_cast<dense_index_t>(iy),
+                              static_cast<dense_index_t>(iz));
     if (vi.valid) {
       thread_val = fn(span, vi.idx);
     }

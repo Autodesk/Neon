@@ -146,7 +146,7 @@ check_dense(carbon::System& sys,
   const carbon::Kernel fill = grid.make_kernel([field](carbon::KernelLoader& loader) {
     auto p = loader.write(field);
     return [p] CARBON_HD(Span s, Idx i) -> void {
-      p.write(s, i, 0, analytic(node_world(s.global_location(i))));
+      p.write(s, i, 0, analytic(node_world(carbon::int64_3d(s.global_location(i)))));
     };
   });
   fill.launch(stream);
@@ -159,8 +159,8 @@ check_dense(carbon::System& sys,
       [field](carbon::KernelLoader& loader) {
         const ScalarReader<decltype(loader.read(field)), Span, Idx> reader{loader.read(field)};
         return [reader] CARBON_HD(Span s, Idx i) -> int64_t {
-          const carbon::int64_3d g = s.global_location(i);
-          const carbon::int64_3d ge = s.global_extent();
+          const auto g = s.global_location(i);
+          const auto ge = s.global_extent();
           if (g.x < 1 || g.y < 1 || g.x + 2 >= ge.x || g.y + 2 >= ge.y) {
             return 0;
           }
@@ -173,7 +173,7 @@ check_dense(carbon::System& sys,
           }
 
           const auto sampler = carbon::render::make_sampler(s, reader);
-          const carbon::float32_3d b = node_world(g);
+          const carbon::float32_3d b = node_world(carbon::int64_3d(g));
           const carbon::float32_3d p{b.x + 0.25F * kSpacing, b.y + 0.25F * kSpacing,
                                      b.z + 0.25F * kSpacing};
           return check_query(sampler.sample(p), sampler.gradient(p), p);
@@ -205,7 +205,7 @@ check_dense_disg(carbon::System& sys,
   const carbon::Kernel fill = grid.make_kernel([field](carbon::KernelLoader& loader) {
     auto p = loader.write(field);
     return [p] CARBON_HD(Span s, Idx i) -> void {
-      p.write(s, i, 0, analytic(node_world(s.global_location(i))));
+      p.write(s, i, 0, analytic(node_world(carbon::int64_3d(s.global_location(i)))));
     };
   });
   fill.launch(stream);
@@ -217,8 +217,8 @@ check_dense_disg(carbon::System& sys,
         return [reader] CARBON_HD(Span s, Idx i) -> int64_t {
           const auto sampler = carbon::render::make_sampler(s, reader);
 
-          const carbon::int64_3d g = s.global_location(i);
-          const carbon::int64_3d ge = s.global_extent();
+          const auto g = s.global_location(i);
+          const auto ge = s.global_extent();
           if (g.x < 1 || g.y < 1 || g.x + 2 >= ge.x || g.y + 2 >= ge.y) {
             return 0;
           }
@@ -226,7 +226,7 @@ check_dense_disg(carbon::System& sys,
             return 0;
           }
 
-          const carbon::float32_3d b = node_world(g);
+          const carbon::float32_3d b = node_world(carbon::int64_3d(g));
           const carbon::float32_3d p{b.x + 0.25F * kSpacing, b.y + 0.25F * kSpacing,
                                      b.z + 0.25F * kSpacing};
           return check_query(sampler.sample(p), sampler.gradient(p), p);
@@ -282,7 +282,7 @@ check_block(carbon::System& sys,
         return [reader, locator] CARBON_HD(Span s, Idx i) -> int64_t {
           const auto sampler = carbon::render::make_sampler(locator, s, reader);
 
-          const carbon::int64_3d g = s.global_location(i);
+          const auto g = s.global_location(i);
           const carbon::int64_3d ext = locator.voxel_extent;
           if (g.x < 1 || g.y < 1 || g.z < 1 || g.x + 2 >= ext.x || g.y + 2 >= ext.y ||
               g.z + 2 >= ext.z) {
@@ -381,7 +381,7 @@ check_mgrid(carbon::System& sys,
 
           const auto& loc = tower.level_locator[coarse];
           const float sp = loc.world_spacing;
-          const carbon::int64_3d g = s.global_location(i);
+          const auto g = s.global_location(i);
           const carbon::int64_3d ext = loc.voxel_extent;
           if (g.x < 1 || g.y < 1 || g.z < 1 || g.x + 2 >= ext.x || g.y + 2 >= ext.y ||
               g.z + 2 >= ext.z) {

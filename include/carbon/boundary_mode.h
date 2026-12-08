@@ -11,7 +11,10 @@ namespace carbon {
  * Drives two pieces of behaviour:
  * - @c Partition::neighbour : how out-of-domain neighbour reads are reported. Under
  *   @ref BoundaryMode::Open they are marked invalid; under @ref BoundaryMode::PeriodicZ
- *   the grid wraps and the read is valid from the opposite z face.
+ *   the grid wraps and the read is valid from the opposite z face. On @ref Dense and
+ *   @ref DenseDisg the mode is a template argument of @c Partition::neighbour (default
+ *   @c Open), so a kernel on a @c PeriodicZ grid that reads across the global z faces calls
+ *   @c neighbour<BoundaryMode::PeriodicZ>.
  * - Halo exchange: which slab-pair transfers to schedule. Under @ref BoundaryMode::Open
  *   the top-most slab has no upper-halo source and the bottom-most slab has no lower-halo
  *   source; under @ref BoundaryMode::PeriodicZ they wrap around to each other.
@@ -37,8 +40,8 @@ enum class BoundaryMode : std::uint8_t {
    * Toroidal in z only: the global grid wraps so global @c z = -1 aliases @c z = global.z - 1
    * and global @c z = global.z aliases @c z = 0. The halo exchange pairs the top slab's
    * upper halo with the bottom slab's first owned z (and vice versa);
-   * @c Partition::neighbour applies the same wrap so kernels see a contiguous toroidal
-   * neighbourhood.
+   * @c Partition::neighbour<BoundaryMode::PeriodicZ> applies the same wrap so kernels see a
+   * contiguous toroidal neighbourhood.
    *
    * Tested by @c test_halo_periodic_z (single-process), @c test_halo_host (OpenMP
    * launch_on_host pass 2), and @c test_halo_dist_periodic_z (MPI + NCCL).

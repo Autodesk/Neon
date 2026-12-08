@@ -130,12 +130,12 @@ struct ResetOnCopy {
  *   @c Partitioner1D produces), so @c DataView::Internal + @c DataView::Boundary
  *   recombine cell-for-cell to @c DataView::Standard and an OCC-overlapped
  *   halo / Internal / Boundary pipeline computes the Standard result.
- *
- * @par Out of scope (explicit follow-ups)
- *
- * - @c Block native binary I/O ( @c carbon::io::write_native / read_native ): the
- *   brick-list layout needs its own on-disk format (the Cartesian SoA path only
- *   covers @c Dense / @c DenseDisg today).
+ * - Checkpoints. @c CheckpointWriter / @c CheckpointReader ( @c <carbon/checkpoint.h> )
+ *   save the brick topology plus per-field brick payloads ( @c bin / @c npy ), and
+ *   @c checkpoint::load_block rebuilds a @c Block from them on any GPU count (under
+ *   MPI, with the same number of ranks).
+ *   @c carbon::io::write_native / read_native stay Cartesian-only ( @c Dense /
+ *   @c DenseDisg ).
  *
  * @tparam SBlock @c StaticBlock policy controlling brick size and bitmask layout.
  *                Defaults to @c DefaultStaticBlock = @c StaticBlock<8, 8, 8> (matches

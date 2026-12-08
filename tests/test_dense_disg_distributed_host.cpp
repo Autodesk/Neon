@@ -75,9 +75,20 @@ using carbon::ProcessGrid;
 namespace ddd = carbon::detail::dense_disg_distributed;
 namespace dsg = carbon::detail::dense_disg;
 
+// Second argument stays int64_3d so a braced triple still binds. The two-parameter
+// overload accepts a narrower cartesian index (dense_disg extents and cells are int32).
+template <typename A>
 auto
-eq3(const int64_3d& a,
+eq3(const carbon::Integer3d<A>& a,
     const int64_3d& b) -> bool {
+  return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+template <typename A,
+          typename B>
+auto
+eq3(const carbon::Integer3d<A>& a,
+    const carbon::Integer3d<B>& b) -> bool {
   return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
@@ -107,7 +118,8 @@ d3q19_stencil() -> carbon::Stencil {
 auto
 same_idx(const ddd::Idx& a,
          const dsg::Idx& b) -> bool {
-  return eq3(a.cell(), b.cell()) && a.offset_local_no_card() == b.offset_local_no_card() &&
+  return eq3(int64_3d(a.cell()), int64_3d(b.cell())) &&
+         a.offset_local_no_card() == b.offset_local_no_card() &&
          a.region_first_z() == b.region_first_z() && a.region_z_dim() == b.region_z_dim();
 }
 
@@ -285,7 +297,7 @@ check_slab_parity(const ddd::Span& s,
   assert(s.region_storage_elements(ddd::Region::UpBoundary, components) == blk);
 
   for (const DataView view : {DataView::Standard, DataView::Internal, DataView::Boundary}) {
-    const int64_3d e = s.iter_extent(view);
+    const auto e = s.iter_extent(view);
     assert(eq3(e, d.iter_extent(view)));
     for (int64_t iz = 0; iz <= e.z; ++iz) {
       for (int64_t iy = 0; iy < e.y; ++iy) {
@@ -306,7 +318,9 @@ check_slab_parity(const ddd::Span& s,
               for (int8_t dx = -1; dx <= 1; ++dx) {
                 const int8_3d off{dx, dy, dz};
                 const auto na = ddd::neighbour_idx(s, a.idx, off);
-                const auto nb = dsg::neighbour_idx(d, b.idx, off);
+                const auto nb = d.boundary_mode() == BoundaryMode::PeriodicZ
+                                    ? dsg::neighbour_idx<BoundaryMode::PeriodicZ>(d, b.idx, off)
+                                    : dsg::neighbour_idx(d, b.idx, off);
                 assert(na.valid == nb.valid);
                 if (na.valid) {
                   assert(same_idx(na.idx, nb.idx));
@@ -329,7 +343,7 @@ check_slab_parity(const ddd::Span& s,
   }
   const ddd::Partition<int64_t, 1> part(buf.data());
   if (components == 1) {
-    const int64_3d e = s.iter_extent(DataView::Standard);
+    const auto e = s.iter_extent(DataView::Standard);
     for (int64_t iz = 0; iz < e.z; ++iz) {
       for (int64_t iy = 1; iy + 1 < e.y; ++iy) {
         for (int64_t ix = 1; ix + 1 < e.x; ++ix) {
@@ -373,7 +387,8 @@ part_b_span_parity() -> size_t {
 
       const int64_t owned_z = chunk.owned.z;
       const int64_3d haloed{global.x, global.y, owned_z + 2};
-      const dsg::Span d(haloed, global, global.x * global.y, running_z - 1, 1, bm);
+      const dsg::Span d =
+          dsg::Span::checked(haloed, global, global.x * global.y, running_z - 1, 1, bm);
       running_z += owned_z;
 
       check_slab_parity(s, d, c.components);
@@ -478,8 +493,8 @@ expected_placement(int64_t by,
 auto
 check_pencil_storage(const ddd::Span& s,
                      int components) -> void {
-  const int64_3d n = s.logic_extent();
-  const int64_3d h = s.haloed_extent();
+  const auto n = s.logic_extent();
+  const auto h = s.haloed_extent();
   const int64_t nx = h.x;
   const int64_t ly = n.y;
   const int64_t lz = n.z;
@@ -512,7 +527,7 @@ check_pencil_storage(const ddd::Span& s,
         const int64_t rows = expected_rows(p.region, ly, lz);
         const int64_t base = first[static_cast<size_t>(p.region)];
         const ddd::Idx idx = s.make_idx(bx, by, bz);
-        assert(eq3(idx.cell(), {bx, by, bz}));
+        assert(eq3(int64_3d(idx.cell()), {bx, by, bz}));
         for (int c = 0; c < components; ++c) {
           const int64_t want = (base * cc + c * rows) * nx + p.row * nx + bx;
           const int64_t got = s.linear_offset(idx, components, c);
@@ -548,11 +563,11 @@ check_pencil_storage(const ddd::Span& s,
 
 auto
 check_pencil_views(const ddd::Span& s) -> void {
-  const int64_3d n = s.logic_extent();
+  const auto n = s.logic_extent();
   const int64_t ly = n.y;
   const int64_t lz = n.z;
 
-  const int64_3d es = s.iter_extent(DataView::Standard);
+  const auto es = s.iter_extent(DataView::Standard);
   assert(eq3(es, n));
   for (int64_t iz = 0; iz <= es.z; ++iz) {
     for (int64_t iy = 0; iy < es.y; ++iy) {
@@ -570,7 +585,7 @@ check_pencil_views(const ddd::Span& s) -> void {
   assert(eq3(s.iter_extent(DataView::Boundary), {n.x, 2 * ly + 2 * (lz - 2), 1}));
   std::vector<int> owned_hits(static_cast<size_t>(n.x * ly * lz), 0);
   for (const DataView view : {DataView::Internal, DataView::Boundary}) {
-    const int64_3d e = s.iter_extent(view);
+    const auto e = s.iter_extent(view);
     for (int64_t iz = 0; iz <= e.z; ++iz) {
       for (int64_t iy = 0; iy <= e.y; ++iy) {
         for (int64_t ix = 0; ix < e.x; ++ix) {
@@ -579,9 +594,9 @@ check_pencil_views(const ddd::Span& s) -> void {
           if (!v.valid) {
             continue;
           }
-          const int64_3d c = v.idx.cell();
+          const auto c = v.idx.cell();
           assert(c.x >= 0 && c.x < n.x && c.y >= 1 && c.y <= ly && c.z >= 1 && c.z <= lz);
-          assert(same_idx(v.idx, s.make_idx(c)));
+          assert(same_idx(v.idx, s.make_idx(c.x, c.y, c.z)));
           const bool internal =
               expected_placement(c.y, c.z, ly, lz).region == ddd::Region::Internal;
           assert(internal == (view == DataView::Internal));
@@ -597,7 +612,7 @@ check_pencil_views(const ddd::Span& s) -> void {
 
 auto
 check_pencil_neighbours(const ddd::Span& s) -> void {
-  const int64_3d n = s.logic_extent();
+  const auto n = s.logic_extent();
   for (int64_t bz = 1; bz <= n.z; ++bz) {
     for (int64_t by = 1; by <= n.y; ++by) {
       for (int64_t bx = 0; bx < n.x; ++bx) {
@@ -629,8 +644,8 @@ check_pencil_neighbours(const ddd::Span& s) -> void {
 template <int Components>
 auto
 check_pencil_read_pull(const ddd::Span& s) -> void {
-  const int64_3d n = s.logic_extent();
-  const int64_3d h = s.haloed_extent();
+  const auto n = s.logic_extent();
+  const auto h = s.haloed_extent();
   std::vector<int64_t> buf(static_cast<size_t>(s.linear_storage_elements(Components)));
   for (size_t k = 0; k < buf.size(); ++k) {
     buf[k] = static_cast<int64_t>(k);
@@ -680,12 +695,12 @@ part_d_pencil_storage() -> size_t {
         check_pencil_views(s);
         check_pencil_read_pull<1>(s);
         check_pencil_read_pull<3>(s);
-        const int64_3d n = s.logic_extent();
+        const auto n = s.logic_extent();
         for (int64_t iz = 0; iz < n.z; ++iz) {
           for (int64_t iy = 0; iy < n.y; ++iy) {
             for (int64_t ix = 0; ix < n.x; ++ix) {
               const auto v = s.set_and_validate(DataView::Standard, ix, iy, iz);
-              const int64_3d g = s.global_location(v.idx);
+              const auto g = s.global_location(v.idx);
               ++covered[static_cast<size_t>(g.x + pc.global.x * (g.y + pc.global.y * g.z))];
             }
           }
@@ -742,7 +757,7 @@ ghost_component_expected(carbon::StencilSemantic semantic,
 auto
 send_cells(const ddd::Span& s,
            ddd::PencilDir d) -> std::vector<int64_3d> {
-  const int64_3d n = s.logic_extent();
+  const auto n = s.logic_extent();
   std::vector<int64_3d> cells;
   if (d.dy == 0) {
     const int64_t bz = d.dz > 0 ? n.z : 1;
@@ -783,7 +798,7 @@ part_e_exchange(const PencilCase& pc,
   for (size_t r = 0; r < world; ++r) {
     const ddd::Span& s = spans[r];
     bufs[r].assign(static_cast<size_t>(s.linear_storage_elements(Components)), kSentinel);
-    const int64_3d n = s.logic_extent();
+    const auto n = s.logic_extent();
     for (int64_t iz = 0; iz < n.z; ++iz) {
       for (int64_t iy = 0; iy < n.y; ++iy) {
         for (int64_t ix = 0; ix < n.x; ++ix) {
@@ -864,13 +879,13 @@ part_e_exchange(const PencilCase& pc,
 
   for (size_t r = 0; r < world; ++r) {
     const ddd::Span& s = spans[r];
-    const int64_3d n = s.logic_extent();
-    const int64_3d h = s.haloed_extent();
+    const auto n = s.logic_extent();
+    const auto h = s.haloed_extent();
     for (int64_t bz = 0; bz < h.z; ++bz) {
       for (int64_t by = 0; by < h.y; ++by) {
         for (int64_t bx = 0; bx < h.x; ++bx) {
           const ddd::Idx idx = s.make_idx(bx, by, bz);
-          const int64_3d g = s.global_location(idx);
+          const auto g = s.global_location(idx);
           const bool owned = by >= 1 && by <= n.y && bz >= 1 && bz <= n.z;
           int64_3d w{};
           const bool inside = wrap_global(g, pc.global, pc.mode, w);
@@ -1071,8 +1086,8 @@ brick_placement(int64_t bx,
 auto
 check_brick_storage(const ddd::Span& s,
                     int components) -> void {
-  const int64_3d n = s.logic_extent();
-  const int64_3d h = s.haloed_extent();
+  const auto n = s.logic_extent();
+  const auto h = s.haloed_extent();
   const int64_t cc = components;
   assert(s.ghost_x() == 1 && s.ghost_y() == 1);
   assert(eq3(h, {n.x + 2, n.y + 2, n.z + 2}));
@@ -1112,7 +1127,7 @@ check_brick_storage(const ddd::Span& s,
         const BrickPlacement p = brick_placement(bx, by, bz, n, pitch);
         const auto ri = static_cast<size_t>(p.region);
         const ddd::Idx idx = s.make_idx(bx, by, bz);
-        assert(eq3(idx.cell(), {bx, by, bz}));
+        assert(eq3(int64_3d(idx.cell()), {bx, by, bz}));
         for (int c = 0; c < components; ++c) {
           const int64_t want = first[ri] * cc + c * dim[ri] + p.local;
           const int64_t got = s.linear_offset(idx, components, c);
@@ -1197,8 +1212,8 @@ check_brick_storage(const ddd::Span& s,
 
 auto
 check_brick_views(const ddd::Span& s) -> void {
-  const int64_3d n = s.logic_extent();
-  const int64_3d es = s.iter_extent(DataView::Standard);
+  const auto n = s.logic_extent();
+  const auto es = s.iter_extent(DataView::Standard);
   assert(eq3(es, n));
   for (int64_t iz = 0; iz <= es.z; ++iz) {
     for (int64_t iy = 0; iy < es.y; ++iy) {
@@ -1221,7 +1236,7 @@ check_brick_views(const ddd::Span& s) -> void {
           {ddd::kBoundaryRowWidth, (nb + ddd::kBoundaryRowWidth - 1) / ddd::kBoundaryRowWidth, 1}));
   std::vector<int> owned_hits(static_cast<size_t>(n.x * n.y * n.z), 0);
   for (const DataView view : {DataView::Internal, DataView::Boundary}) {
-    const int64_3d e = s.iter_extent(view);
+    const auto e = s.iter_extent(view);
     int prev_region = -1;
     int64_t prev = -1;
     int64_t valid_count = 0;
@@ -1239,9 +1254,9 @@ check_brick_views(const ddd::Span& s) -> void {
             continue;
           }
           ++valid_count;
-          const int64_3d c = v.idx.cell();
+          const auto c = v.idx.cell();
           assert(c.x >= 1 && c.x <= n.x && c.y >= 1 && c.y <= n.y && c.z >= 1 && c.z <= n.z);
-          assert(same_idx(v.idx, s.make_idx(c)));
+          assert(same_idx(v.idx, s.make_idx(c.x, c.y, c.z)));
           const BrickPlacement p = brick_placement(c.x, c.y, c.z, n, s.internal_pitch());
           assert((p.region == ddd::Region::Internal) == (view == DataView::Internal));
           if (view == DataView::Boundary) {
@@ -1267,7 +1282,7 @@ check_brick_views(const ddd::Span& s) -> void {
 
 auto
 check_brick_neighbours(const ddd::Span& s) -> void {
-  const int64_3d n = s.logic_extent();
+  const auto n = s.logic_extent();
   for (int64_t bz = 1; bz <= n.z; ++bz) {
     for (int64_t by = 1; by <= n.y; ++by) {
       for (int64_t bx = 1; bx <= n.x; ++bx) {
@@ -1299,7 +1314,7 @@ check_brick_neighbours(const ddd::Span& s) -> void {
 template <int Components>
 auto
 check_brick_read_pull(const ddd::Span& s) -> void {
-  const int64_3d n = s.logic_extent();
+  const auto n = s.logic_extent();
   std::vector<int64_t> buf(static_cast<size_t>(s.linear_storage_elements(Components)));
   for (size_t k = 0; k < buf.size(); ++k) {
     buf[k] = static_cast<int64_t>(k);
@@ -1345,12 +1360,12 @@ part_f_brick_storage() -> size_t {
         check_brick_views(s);
         check_brick_read_pull<1>(s);
         check_brick_read_pull<3>(s);
-        const int64_3d n = s.logic_extent();
+        const auto n = s.logic_extent();
         for (int64_t iz = 0; iz < n.z; ++iz) {
           for (int64_t iy = 0; iy < n.y; ++iy) {
             for (int64_t ix = 0; ix < n.x; ++ix) {
               const auto v = s.set_and_validate(DataView::Standard, ix, iy, iz);
-              const int64_3d g = s.global_location(v.idx);
+              const auto g = s.global_location(v.idx);
               ++covered[static_cast<size_t>(g.x + bc.global.x * (g.y + bc.global.y * g.z))];
             }
           }
@@ -1397,7 +1412,7 @@ ghost_expected_xyz(carbon::StencilSemantic semantic,
 auto
 brick_send_cells(const ddd::Span& s,
                  ddd::BrickDir d) -> std::vector<int64_3d> {
-  const int64_3d n = s.logic_extent();
+  const auto n = s.logic_extent();
   const auto range = [](int32_t dv, int64_t len) -> std::pair<int64_t, int64_t> {
     if (dv == 0) {
       return {1, len};
@@ -1440,7 +1455,7 @@ part_g_exchange(const BrickCase& bc,
   for (size_t r = 0; r < world; ++r) {
     const ddd::Span& s = spans[r];
     bufs[r].assign(static_cast<size_t>(s.linear_storage_elements(Components)), kSentinel);
-    const int64_3d n = s.logic_extent();
+    const auto n = s.logic_extent();
     for (int64_t iz = 0; iz < n.z; ++iz) {
       for (int64_t iy = 0; iy < n.y; ++iy) {
         for (int64_t ix = 0; ix < n.x; ++ix) {
@@ -1514,13 +1529,13 @@ part_g_exchange(const BrickCase& bc,
 
   for (size_t r = 0; r < world; ++r) {
     const ddd::Span& s = spans[r];
-    const int64_3d n = s.logic_extent();
-    const int64_3d h = s.haloed_extent();
+    const auto n = s.logic_extent();
+    const auto h = s.haloed_extent();
     for (int64_t bz = 0; bz < h.z; ++bz) {
       for (int64_t by = 0; by < h.y; ++by) {
         for (int64_t bx = 0; bx < h.x; ++bx) {
           const ddd::Idx idx = s.make_idx(bx, by, bz);
-          const int64_3d g = s.global_location(idx);
+          const auto g = s.global_location(idx);
           const bool owned = bx >= 1 && bx <= n.x && by >= 1 && by <= n.y && bz >= 1 && bz <= n.z;
           int64_3d w{};
           const bool inside = wrap_global(g, bc.global, bc.mode, w);
@@ -1599,12 +1614,12 @@ check_grid_halo(carbon::System& sys,
     halo.launch_on_host(stream);
   }
 
-  const int64_3d global = grid.global_extent();
+  const auto global = grid.global_extent();
   const BoundaryModeDistributed mode = grid.boundary_mode();
   for (size_t i = 0; i < n_gpus; ++i) {
     const ddd::Span& s = spans[i];
-    const int64_3d n = s.logic_extent();
-    const int64_3d h = s.haloed_extent();
+    const auto n = s.logic_extent();
+    const auto h = s.haloed_extent();
     const int64_t gx = s.ghost_x();
     const int64_t gy = s.ghost_y();
     const float* buf = f.cpu_buffers()[i].data();
@@ -1612,7 +1627,7 @@ check_grid_halo(carbon::System& sys,
       for (int64_t by = 0; by < h.y; ++by) {
         for (int64_t bx = 0; bx < h.x; ++bx) {
           const ddd::Idx idx = s.make_idx(bx, by, bz);
-          const int64_3d g = s.global_location(idx);
+          const auto g = s.global_location(idx);
           const bool owned =
               bx >= gx && bx < gx + n.x && by >= gy && by < gy + n.y && bz >= 1 && bz <= n.z;
           int64_3d w{};
@@ -1668,8 +1683,8 @@ check_dense_value_parity(carbon::System& sys1,
     const ddd::Span& sa = grid.spans()[i];
     const auto& sb = dense.spans()[i];
     assert(eq3(sa.logic_extent(), sb.logic_extent()));
-    const int64_3d n = sa.logic_extent();
-    const int64_3d hb = sb.halo();
+    const auto n = sa.logic_extent();
+    const int64_3d hb(sb.halo());
     for (int64_t z = 0; z < n.z; ++z) {
       for (int64_t y = 0; y < n.y; ++y) {
         for (int64_t x = 0; x < n.x; ++x) {
@@ -1707,12 +1722,12 @@ check_pencil_grid(carbon::System& sys,
   for (size_t i = 0; i < grid.spans().size(); ++i) {
     const ddd::Span& s = grid.spans()[i];
     assert(s.ghost_y() == (pencil_storage ? 1 : 0));
-    const int64_3d n = s.logic_extent();
+    const auto n = s.logic_extent();
     for (int64_t z = 0; z < n.z; ++z) {
       for (int64_t y = 0; y < n.y; ++y) {
         for (int64_t x = 0; x < n.x; ++x) {
           const ddd::Idx idx = s.set_and_validate(DataView::Standard, x, y, z).idx;
-          const int64_3d g = s.global_location(idx);
+          const auto g = s.global_location(idx);
           ++covered[static_cast<size_t>(g.x + global.x * (g.y + global.y * g.z))];
           for (int c = 0; c < 3; ++c) {
             assert(f.cpu_buffers()[i].data()[s.linear_offset(idx, 3, c)] ==
@@ -1757,12 +1772,12 @@ check_brick_grid(carbon::System& sys,
     const auto dense = carbon::detail::dense_distributed::rank_chunk(
         global, pg, pg.coords_of(static_cast<int32_t>(i)), int64_3d{1, 1, 1});
     assert(eq3(s.logic_extent(), dense.owned));
-    const int64_3d n = s.logic_extent();
+    const auto n = s.logic_extent();
     for (int64_t z = 0; z < n.z; ++z) {
       for (int64_t y = 0; y < n.y; ++y) {
         for (int64_t x = 0; x < n.x; ++x) {
           const ddd::Idx idx = s.set_and_validate(DataView::Standard, x, y, z).idx;
-          const int64_3d g = s.global_location(idx);
+          const auto g = s.global_location(idx);
           assert(eq3(g, {dense.offset.x + 1 + x, dense.offset.y + 1 + y, dense.offset.z + 1 + z}));
           ++covered[static_cast<size_t>(g.x + global.x * (g.y + global.y * g.z))];
           for (int c = 0; c < 3; ++c) {

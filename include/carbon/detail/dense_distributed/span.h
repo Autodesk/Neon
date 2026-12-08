@@ -1,22 +1,71 @@
 #pragma once
 
 #include <carbon/boundary_mode_distributed.h>
+#include <carbon/cuda_annotation.h>
 #include <carbon/data_view.h>
-#include <carbon/detail/dense/idx.h>
 #include <carbon/detail/validated_idx.h>
 #include <carbon/floating3d.h>
+#include <carbon/integer3d.h>
 
 #include <carbon/process_grid.h>
 
-#include <stdint.h>
+#include <cassert>
+#include <cstdint>
+#include <limits>
+#ifndef __CUDACC_RTC__
+#include <stdexcept>
+#include <string>
+#endif
+#include <type_traits>
 
 namespace carbon::detail::dense_distributed {
 
 /**
- * Cell index shared with the Z-slab @c Dense family: @c Idx carries only the buffer-relative cell
- * coordinates, so it has no per-family state and a second copy of the type would add nothing.
+ * Per-axis index type, shared with @c carbon::detail::dense : extents, cell coordinates, chunk
+ * offsets, halos and neighbour candidates. Memory offsets and element counts are @c int64_t;
+ * widen every term to @c int64_t before multiplying. Spans whose per-axis values do not fit are
+ * rejected on the host by @c Span::checked.
  */
-using Idx = ::carbon::detail::dense::Idx;
+using dense_index_t = std::int32_t;
+using dense_index_3d = Integer3d<dense_index_t>;
+
+/**
+ * Buffer-relative cell coordinates @c (ix, iy, iz) plus the component-0 element offset of that
+ * cell in the chunk buffer: @c lead_pad + cell.z * xy_slab_elements + cell.y * y_stride + cell.x .
+ * Same layout as @c dense::Idx . The offset is valid for every field of the partition (pitch is
+ * grid-level); component @c c adds @c c * linear_storage_elements() . Only @ref Span constructs
+ * @c Idx so the offset cannot go stale relative to the cell.
+ */
+class Idx {
+  dense_index_3d cell_{};
+  int64_t offset_{};
+
+public:
+  CARBON_HD constexpr Idx() noexcept = default;
+
+  /**
+   * @p cell is buffer-relative; @p offset is its component-0 element address in the buffer.
+   * Prefer @c Span::make_idx / @c Span::set_and_validate over building this by hand.
+   */
+  CARBON_HD constexpr Idx(dense_index_3d cell,
+                          int64_t offset) noexcept
+      : cell_(cell),
+        offset_(offset) {}
+
+  [[nodiscard]] CARBON_HD constexpr auto
+  cell() const noexcept -> dense_index_3d {
+    return cell_;
+  }
+
+  /** Component-0 element offset of @ref cell in the chunk buffer. */
+  [[nodiscard]] CARBON_HD constexpr auto
+  offset() const noexcept -> int64_t {
+    return offset_;
+  }
+};
+
+static_assert(sizeof(Idx) == 24,
+              "dense_distributed::Idx is a 32-bit cell plus a 64-bit offset");
 
 /**
  * Result of @ref Span::set_and_validate: the buffer-relative @ref Idx and a flag indicating
@@ -43,8 +92,8 @@ enum class StorageKind : uint8_t {
  * box's first cell and @c extent its size; an axis with a non-positive extent makes the box empty.
  */
 struct ViewWindow {
-  int64_3d origin{};
-  int64_3d extent{};
+  dense_index_3d origin{};
+  dense_index_3d extent{};
 
   [[nodiscard]] CARBON_HD constexpr auto
   empty() const noexcept -> bool {
@@ -53,7 +102,9 @@ struct ViewWindow {
 
   [[nodiscard]] CARBON_HD constexpr auto
   volume() const noexcept -> int64_t {
-    return empty() ? 0 : extent.x * extent.y * extent.z;
+    return empty() ? 0
+                   : static_cast<int64_t>(extent.x) * static_cast<int64_t>(extent.y) *
+                         static_cast<int64_t>(extent.z);
   }
 };
 
@@ -88,8 +139,8 @@ struct ViewWindowSet {
  * (full X, middle Z); X-low, X-high (middle Y, middle Z).
  */
 struct ShellBands {
-  int64_3d lo{};
-  int64_3d hi{};
+  dense_index_3d lo{};
+  dense_index_3d hi{};
   int64_t vol[6]{};
   int64_t prefix[7]{};
   int64_t total{0};
@@ -117,16 +168,25 @@ struct ShellBands {
  *
  * Kernels that iterate owned cells should drive their loop bounds from @ref logic_extent().
  * Pointer math (@ref linear_offset, @ref linear_storage_elements) uses the haloed view.
+ *
+ * Per-axis quantities (extents, offset, halo, window) are @ref dense_index_t; the pitches and the
+ * element offsets/counts derived from them are @c int64_t. Build spans from host-side @c int64_t
+ * values through @ref checked, which guarantees that every intermediate of @ref neighbour_idx
+ * and @ref global_location also fits @ref dense_index_t.
  */
 class Span {
-  int64_3d haloed_extent_{};
-  int64_3d global_extent_{};
+  dense_index_3d haloed_extent_{};
+  dense_index_3d global_extent_{};
   int64_t xy_slab_elements_{};
   int64_t y_stride_{};
   int64_t component_stride_{};
   int64_t lead_pad_{};
-  int64_3d offset_{};
-  int64_3d halo_{};
+  dense_index_3d offset_{};
+  dense_index_3d halo_{};
+  // Per-axis buffer range [valid_lo_, valid_lo_ + valid_extent_) a neighbour may land in (see
+  // neighbour_idx). Derived from the fields above at construction.
+  dense_index_3d valid_lo_{};
+  dense_index_3d valid_extent_{};
   BoundaryModeDistributed boundary_mode_{BoundaryModeDistributed::Open};
   bool legacy_slab_{false};
   float32_3d origin_{};
@@ -136,17 +196,17 @@ class Span {
   // launcher swaps it per launch via with_window(). Carried *in the span* (not as a separate kernel
   // argument) because that is the encoding ptxas turns into the leanest address math -- see
   // dense_grid_kernel.
-  int64_3d window_origin_{};
-  int64_3d window_extent_{};
+  dense_index_3d window_origin_{};
+  dense_index_3d window_extent_{};
 
 public:
   CARBON_HD constexpr Span() noexcept = default;
 
-  CARBON_HD constexpr Span(int64_3d haloed_extent,
-                           int64_3d global_extent,
+  CARBON_HD constexpr Span(dense_index_3d haloed_extent,
+                           dense_index_3d global_extent,
                            int64_t xy_slab_elements,
-                           int64_3d offset,
-                           int64_3d halo = {},
+                           dense_index_3d offset,
+                           dense_index_3d halo = {},
                            BoundaryModeDistributed boundary_mode = BoundaryModeDistributed::Open,
                            bool legacy_slab = false,
                            float32_3d origin = {},
@@ -157,9 +217,10 @@ public:
       : haloed_extent_(haloed_extent),
         global_extent_(global_extent),
         xy_slab_elements_(xy_slab_elements),
-        y_stride_(y_stride > 0 ? y_stride : haloed_extent.x),
+        y_stride_(y_stride > 0 ? y_stride : static_cast<int64_t>(haloed_extent.x)),
         component_stride_(component_stride > 0 ? component_stride
-                                               : lead_pad + haloed_extent.z * xy_slab_elements),
+                                               : lead_pad + static_cast<int64_t>(haloed_extent.z) *
+                                                                xy_slab_elements),
         lead_pad_(lead_pad),
         offset_(offset),
         halo_(halo),
@@ -172,9 +233,16 @@ public:
                             offset,
                             halo)),
         window_origin_(halo),
-        window_extent_(int64_3d{haloed_extent.x - 2 * halo.x,
-                                haloed_extent.y - 2 * halo.y,
-                                haloed_extent.z - 2 * halo.z}) {}
+        window_extent_(dense_index_3d{haloed_extent.x - 2 * halo.x,
+                                      haloed_extent.y - 2 * halo.y,
+                                      haloed_extent.z - 2 * halo.z}) {
+    set_valid_axis_(haloed_extent.x, global_extent.x, offset.x,
+                    is_periodic(boundary_mode, ::carbon::Axis::X), valid_lo_.x, valid_extent_.x);
+    set_valid_axis_(haloed_extent.y, global_extent.y, offset.y,
+                    is_periodic(boundary_mode, ::carbon::Axis::Y), valid_lo_.y, valid_extent_.y);
+    set_valid_axis_(haloed_extent.z, global_extent.z, offset.z,
+                    is_periodic(boundary_mode, ::carbon::Axis::Z), valid_lo_.z, valid_extent_.z);
+  }
 
   /**
    * Construct a span over its @b storage (haloed) extent.
@@ -208,11 +276,11 @@ public:
    */
   /** Z-only convenience overload: equivalent to full @c offset={0,0,z_offset} and
    *  @c halo={0,0,halo_z}. @p legacy_slab defaults to false; pass true for a legacy z-slab. */
-  CARBON_HD constexpr Span(int64_3d haloed_extent,
-                           int64_3d global_extent,
+  CARBON_HD constexpr Span(dense_index_3d haloed_extent,
+                           dense_index_3d global_extent,
                            int64_t xy_slab_elements,
-                           int64_t z_offset,
-                           int64_t halo_z = 0,
+                           dense_index_t z_offset,
+                           dense_index_t halo_z = 0,
                            BoundaryModeDistributed boundary_mode = BoundaryModeDistributed::Open,
                            bool legacy_slab = false,
                            float32_3d origin = {},
@@ -223,12 +291,12 @@ public:
       : Span(haloed_extent,
              global_extent,
              xy_slab_elements,
-             int64_3d{0,
-                      0,
-                      z_offset},
-             int64_3d{0,
-                      0,
-                      halo_z},
+             dense_index_3d{0,
+                            0,
+                            z_offset},
+             dense_index_3d{0,
+                            0,
+                            halo_z},
              boundary_mode,
              legacy_slab,
              origin,
@@ -237,15 +305,66 @@ public:
              component_stride,
              lead_pad) {}
 
+  /**
+   * Largest per-axis extent a span accepts. Leaves room for the widest @c int8_3d neighbour
+   * offset so @c cell + offset in @ref neighbour_idx cannot overflow @ref dense_index_t.
+   */
+  static constexpr int64_t max_extent = std::numeric_limits<dense_index_t>::max() - 256;
+
+#ifndef __CUDACC_RTC__
+  /**
+   * Host-side factory taking @c int64_t geometry. Throws @c std::overflow_error when a per-axis
+   * value does not fit @ref dense_index_t: every component of @p haloed_extent,
+   * @p global_extent, @p offset and @p halo, and the per-axis global reach of the buffer
+   * @c |offset| + haloed_extent , must be <= @ref max_extent. Same parameters as the full
+   * constructor.
+   */
+  [[nodiscard]] static auto
+  checked(int64_3d haloed_extent,
+          int64_3d global_extent,
+          int64_t xy_slab_elements,
+          int64_3d offset,
+          int64_3d halo = {},
+          BoundaryModeDistributed boundary_mode = BoundaryModeDistributed::Open,
+          bool legacy_slab = false,
+          float32_3d origin = {},
+          float spacing = 1.0F,
+          int64_t y_stride = 0,
+          int64_t component_stride = 0,
+          int64_t lead_pad = 0) -> Span {
+    const auto narrow = [](int64_t v, const char* what) -> dense_index_t {
+      if (v < -max_extent || v > max_extent) {
+        throw std::overflow_error(
+            std::string("dense_distributed::Span: ") + what + " = " + std::to_string(v) +
+            " does not fit the 32-bit dense index (limit " + std::to_string(max_extent) + ")");
+      }
+      return static_cast<dense_index_t>(v);
+    };
+    const auto narrow_3d = [&](int64_3d v, const char* what) -> dense_index_3d {
+      return {narrow(v.x, what), narrow(v.y, what), narrow(v.z, what)};
+    };
+    const auto reach = [](int64_t o, int64_t n) {
+      return (o < 0 ? -o : o) + n;
+    };
+    narrow(reach(offset.x, haloed_extent.x), "|offset.x| + haloed_extent.x");
+    narrow(reach(offset.y, haloed_extent.y), "|offset.y| + haloed_extent.y");
+    narrow(reach(offset.z, haloed_extent.z), "|offset.z| + haloed_extent.z");
+    return Span(narrow_3d(haloed_extent, "haloed_extent"),
+                narrow_3d(global_extent, "global_extent"), xy_slab_elements,
+                narrow_3d(offset, "offset"), narrow_3d(halo, "halo"), boundary_mode, legacy_slab,
+                origin, spacing, y_stride, component_stride, lead_pad);
+  }
+#endif  // __CUDACC_RTC__
+
   /** Storage extent (includes halo layers on every axis where @ref halo() is non-zero). */
   [[nodiscard]] CARBON_HD constexpr auto
-  haloed_extent() const noexcept -> int64_3d {
+  haloed_extent() const noexcept -> dense_index_3d {
     return haloed_extent_;
   }
 
   /** Full Cartesian grid extent shared by every slab. */
   [[nodiscard]] CARBON_HD constexpr auto
-  global_extent() const noexcept -> int64_3d {
+  global_extent() const noexcept -> dense_index_3d {
     return global_extent_;
   }
 
@@ -255,9 +374,26 @@ public:
    * Use @ref iter_extent if you need the iteration shape for a specific @ref DataView.
    */
   [[nodiscard]] CARBON_HD constexpr auto
-  logic_extent() const noexcept -> int64_3d {
-    return int64_3d{haloed_extent_.x - 2 * halo_.x, haloed_extent_.y - 2 * halo_.y,
-                    haloed_extent_.z - 2 * halo_.z};
+  logic_extent() const noexcept -> dense_index_3d {
+    return dense_index_3d{haloed_extent_.x - 2 * halo_.x, haloed_extent_.y - 2 * halo_.y,
+                          haloed_extent_.z - 2 * halo_.z};
+  }
+
+  /**
+   * First buffer cell, per axis, that @ref neighbour_idx accepts. With @ref valid_extent this is
+   * the buffer @c [0, haloed_extent()) on a periodic axis (the exchange has wrapped the opposite
+   * face into the halo) and the buffer clipped to the global domain
+   * @c [-offset(), global_extent() - offset()) on an open axis.
+   */
+  [[nodiscard]] CARBON_HD constexpr auto
+  valid_lo() const noexcept -> dense_index_3d {
+    return valid_lo_;
+  }
+
+  /** Per-axis length of the range starting at @ref valid_lo (zero when empty). */
+  [[nodiscard]] CARBON_HD constexpr auto
+  valid_extent() const noexcept -> dense_index_3d {
+    return valid_extent_;
   }
 
   /**
@@ -287,11 +423,14 @@ public:
    * The ranges are non-overlapping, so dispatching Internal and Boundary back-to-back
    * (in any order) writes every owned cell exactly once — same coverage as a single
    * Standard launch.
+   *
+   * Returned as @c int64_3d (a launch shape, not a cell): the Boundary box is derived from a
+   * shell cell count, which is not bounded by @ref max_extent.
    */
   template <::carbon::DataView View>
   [[nodiscard]] CARBON_HD constexpr auto
   iter_extent() const noexcept -> int64_3d {
-    const int64_3d owned = logic_extent();
+    const int64_3d owned(logic_extent());
     if constexpr (View == ::carbon::DataView::Standard) {
       return owned;
     } else if constexpr (View == ::carbon::DataView::Internal) {
@@ -301,7 +440,7 @@ public:
       return int64_3d{ix > 0 ? ix : 0, iy > 0 ? iy : 0, iz > 0 ? iz : 0};
     } else {
       if (legacy_slab_ && halo_.x == 0 && halo_.y == 0) {
-        return int64_3d{owned.x, owned.y, halo_.z > 0 ? 2 * halo_.z : 0};
+        return int64_3d{owned.x, owned.y, halo_.z > 0 ? 2 * static_cast<int64_t>(halo_.z) : 0};
       }
       const int64_t shell = make_shell_bands_(haloed_extent_, halo_).total;
       if (shell == 0) {
@@ -322,7 +461,7 @@ public:
       case ::carbon::DataView::Boundary:
         return iter_extent<::carbon::DataView::Boundary>();
     }
-    return logic_extent();
+    return int64_3d(logic_extent());
   }
 
   /**
@@ -347,54 +486,54 @@ public:
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  offset() const noexcept -> int64_3d {
+  offset() const noexcept -> dense_index_3d {
     return offset_;
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  x_offset() const noexcept -> int64_t {
+  x_offset() const noexcept -> dense_index_t {
     return offset_.x;
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  y_offset() const noexcept -> int64_t {
+  y_offset() const noexcept -> dense_index_t {
     return offset_.y;
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  z_offset() const noexcept -> int64_t {
+  z_offset() const noexcept -> dense_index_t {
     return offset_.z;
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  halo() const noexcept -> int64_3d {
+  halo() const noexcept -> dense_index_3d {
     return halo_;
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  halo_x() const noexcept -> int64_t {
+  halo_x() const noexcept -> dense_index_t {
     return halo_.x;
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  halo_y() const noexcept -> int64_t {
+  halo_y() const noexcept -> dense_index_t {
     return halo_.y;
   }
 
   [[nodiscard]] CARBON_HD constexpr auto
-  halo_z() const noexcept -> int64_t {
+  halo_z() const noexcept -> dense_index_t {
     return halo_.z;
   }
 
   /** Buffer-relative first cell of the box this span iterates over (see @ref with_window). */
   [[nodiscard]] CARBON_HD constexpr auto
-  window_origin() const noexcept -> int64_3d {
+  window_origin() const noexcept -> dense_index_3d {
     return window_origin_;
   }
 
   /** Per-axis size of the box this span iterates over (see @ref with_window). */
   [[nodiscard]] CARBON_HD constexpr auto
-  window_extent() const noexcept -> int64_3d {
+  window_extent() const noexcept -> dense_index_3d {
     return window_extent_;
   }
 
@@ -416,12 +555,12 @@ public:
   /** Owned cells at least @c halo() away from every owned face (empty if the chunk is too thin). */
   [[nodiscard]] CARBON_HD constexpr auto
   internal_window() const noexcept -> ViewWindow {
-    const int64_3d n = logic_extent();
-    const int64_t ex = n.x - 2 * halo_.x;
-    const int64_t ey = n.y - 2 * halo_.y;
-    const int64_t ez = n.z - 2 * halo_.z;
-    return ViewWindow{int64_3d{2 * halo_.x, 2 * halo_.y, 2 * halo_.z},
-                      int64_3d{ex > 0 ? ex : 0, ey > 0 ? ey : 0, ez > 0 ? ez : 0}};
+    const dense_index_3d n = logic_extent();
+    const dense_index_t ex = n.x - 2 * halo_.x;
+    const dense_index_t ey = n.y - 2 * halo_.y;
+    const dense_index_t ez = n.z - 2 * halo_.z;
+    return ViewWindow{dense_index_3d{2 * halo_.x, 2 * halo_.y, 2 * halo_.z},
+                      dense_index_3d{ex > 0 ? ex : 0, ey > 0 ? ey : 0, ez > 0 ? ez : 0}};
   }
 
   /** Per-axis low / high Boundary band thickness and box volumes (see @ref ShellBands). */
@@ -438,21 +577,22 @@ public:
    */
   [[nodiscard]] CARBON_HD constexpr auto
   boundary_windows() const noexcept -> ViewWindowSet {
-    const int64_3d n = logic_extent();
+    const dense_index_3d n = logic_extent();
     const ShellBands b = make_shell_bands_(haloed_extent_, halo_);
-    const int64_t mz = n.z - b.lo.z - b.hi.z;
-    const int64_t my = n.y - b.lo.y - b.hi.y;
+    const dense_index_t mz = n.z - b.lo.z - b.hi.z;
+    const dense_index_t my = n.y - b.lo.y - b.hi.y;
+    const dense_index_3d h = halo_;
     ViewWindowSet set;
-    set.push(ViewWindow{int64_3d{halo_.x, halo_.y, halo_.z}, int64_3d{n.x, n.y, b.lo.z}});
+    set.push(ViewWindow{dense_index_3d{h.x, h.y, h.z}, dense_index_3d{n.x, n.y, b.lo.z}});
     set.push(
-        ViewWindow{int64_3d{halo_.x, halo_.y, halo_.z + n.z - b.hi.z}, int64_3d{n.x, n.y, b.hi.z}});
-    set.push(ViewWindow{int64_3d{halo_.x, halo_.y, halo_.z + b.lo.z}, int64_3d{n.x, b.lo.y, mz}});
-    set.push(ViewWindow{int64_3d{halo_.x, halo_.y + n.y - b.hi.y, halo_.z + b.lo.z},
-                        int64_3d{n.x, b.hi.y, mz}});
-    set.push(ViewWindow{int64_3d{halo_.x, halo_.y + b.lo.y, halo_.z + b.lo.z},
-                        int64_3d{b.lo.x, my, mz}});
-    set.push(ViewWindow{int64_3d{halo_.x + n.x - b.hi.x, halo_.y + b.lo.y, halo_.z + b.lo.z},
-                        int64_3d{b.hi.x, my, mz}});
+        ViewWindow{dense_index_3d{h.x, h.y, h.z + n.z - b.hi.z}, dense_index_3d{n.x, n.y, b.hi.z}});
+    set.push(ViewWindow{dense_index_3d{h.x, h.y, h.z + b.lo.z}, dense_index_3d{n.x, b.lo.y, mz}});
+    set.push(ViewWindow{dense_index_3d{h.x, h.y + n.y - b.hi.y, h.z + b.lo.z},
+                        dense_index_3d{n.x, b.hi.y, mz}});
+    set.push(ViewWindow{dense_index_3d{h.x, h.y + b.lo.y, h.z + b.lo.z},
+                        dense_index_3d{b.lo.x, my, mz}});
+    set.push(ViewWindow{dense_index_3d{h.x + n.x - b.hi.x, h.y + b.lo.y, h.z + b.lo.z},
+                        dense_index_3d{b.hi.x, my, mz}});
     return set;
   }
 
@@ -483,14 +623,12 @@ public:
    * Runtime storage/decomposition kind used to stamp a @ref TypedSpan at kernel entry.
    *
    * - @c Slab: no x/y halo and a chunk that spans the full global x/y domain with buffer x/y
-   *   origin zero. This is the legacy z-slab case, and it is exactly the invariant that lets
-   *   @ref neighbour_idx skip the per-neighbour x/y global-domain checks (buffer x/y coordinates
-   *   are then always inside the global domain).
+   *   origin zero. This is the legacy z-slab case.
    * - @c Pencil: no x halo but a y halo.
-   * - @c Brick: an x halo (and therefore no Slab/Pencil shortcut).
+   * - @c Brick: an x halo (and therefore no Slab/Pencil Boundary launch).
    *
    * Spans that do not satisfy the Slab invariant (for example a translated, halo-free subvolume)
-   * deliberately report @c Brick, so the generic bounds path is used.
+   * deliberately report @c Brick.
    */
   [[nodiscard]] CARBON_HD constexpr auto
   storage_kind() const noexcept -> StorageKind {
@@ -545,30 +683,31 @@ public:
   }
 
   /**
-   * Build an @ref Idx for local coordinates @p (ix, iy, iz). Typical use: pass indices derived
-   * from @c blockIdx / @c threadIdx. The slab's z-origin is not carried on @ref Idx; use
-   * @ref global_location on this span when global coordinates are needed.
+   * Build an @ref Idx for buffer-relative coordinates @p (ix, iy, iz), including its component-0
+   * element offset. The chunk origin is not carried on @ref Idx; use @ref global_location on
+   * this span when global coordinates are needed.
    */
   [[nodiscard]] CARBON_HD constexpr auto
-  make_idx(int64_t ix,
-           int64_t iy,
-           int64_t iz) const noexcept -> Idx;
+  make_idx(dense_index_t ix,
+           dense_index_t iy,
+           dense_index_t iz) const noexcept -> Idx;
 
   /** Same as @ref make_idx(cell.x, cell.y, cell.z). */
   [[nodiscard]] CARBON_HD constexpr auto
-  make_idx(int64_3d cell) const noexcept -> Idx;
+  make_idx(dense_index_3d cell) const noexcept -> Idx;
 
   /**
-   * Global location of @p idx within the grid: @c cell + offset(), component-wise.
+   * Global location of @p idx within the grid: @c cell + offset(), component-wise. On a periodic
+   * axis a halo cell maps outside @c [0, global_extent()) .
    */
   [[nodiscard]] CARBON_HD constexpr auto
-  global_location(const Idx& idx) const noexcept -> int64_3d;
+  global_location(const Idx& idx) const noexcept -> dense_index_3d;
 
   /**
    * Element offset (in units of @c T) from the start of a partition buffer to the cell at @p idx
    * for component @p component_id, using this span's SoA dense layout:
-   * @c component_id * linear_storage_elements() + lead_pad() + iz * xy_slab_elements() +
-   * iy * y_stride() + ix.
+   * @c component_id * linear_storage_elements() + idx.offset() , where the stored offset is
+   * @c lead_pad() + iz * xy_slab_elements() + iy * y_stride() + ix .
    *
    * Matches Neon's @c dPartition::getPitch with its default pitch. No bounds checking.
    */
@@ -611,27 +750,69 @@ private:
   /** Row width of the 2-D Boundary launch box (two full 64-wide blocks per row). */
   static constexpr int64_t kShellRowWidth = 128;
 
+  /** Component-0 element address of @p cell: @c lead_pad + z * xy_slab + y * y_stride + x. */
+  [[nodiscard]] CARBON_HD constexpr auto
+  cell_offset_(dense_index_3d cell) const noexcept -> int64_t {
+    return lead_pad_ + static_cast<int64_t>(cell.z) * xy_slab_elements_ +
+           static_cast<int64_t>(cell.y) * y_stride_ + static_cast<int64_t>(cell.x);
+  }
+
+  /**
+   * Buffer range one axis accepts in @ref neighbour_idx: the whole buffer @c [0, haloed) when the
+   * axis is periodic, otherwise the buffer clipped to the global domain
+   * @c [-offset, global - offset) . Computed in @c int64_t; the result lies within the buffer.
+   */
+  static CARBON_HD constexpr void
+  set_valid_axis_(dense_index_t haloed,
+                  dense_index_t global,
+                  dense_index_t offset,
+                  bool periodic,
+                  dense_index_t& lo,
+                  dense_index_t& extent) noexcept {
+    int64_t l = 0;
+    int64_t h = haloed;
+    if (!periodic) {
+      const int64_t g_lo = -static_cast<int64_t>(offset);
+      const int64_t g_hi = static_cast<int64_t>(global) - static_cast<int64_t>(offset);
+      l = g_lo > l ? g_lo : l;
+      h = g_hi < h ? g_hi : h;
+    }
+    if (h < l) {
+      h = l;
+    }
+    if (l > haloed) {
+      l = haloed;
+      h = haloed;
+    }
+    lo = static_cast<dense_index_t>(l);
+    extent = static_cast<dense_index_t>(h - l);
+  }
+
   [[nodiscard]] static CARBON_HD constexpr auto
-  make_shell_bands_(int64_3d haloed_extent,
-                    int64_3d halo) noexcept -> ShellBands {
-    const int64_3d n{haloed_extent.x - 2 * halo.x, haloed_extent.y - 2 * halo.y,
-                     haloed_extent.z - 2 * halo.z};
+  make_shell_bands_(dense_index_3d haloed_extent,
+                    dense_index_3d halo) noexcept -> ShellBands {
+    const dense_index_3d n{haloed_extent.x - 2 * halo.x, haloed_extent.y - 2 * halo.y,
+                           haloed_extent.z - 2 * halo.z};
     ShellBands b;
-    b.lo = int64_3d{halo.x < n.x ? halo.x : n.x, halo.y < n.y ? halo.y : n.y,
-                    halo.z < n.z ? halo.z : n.z};
-    const int64_t rx = n.x - b.lo.x;
-    const int64_t ry = n.y - b.lo.y;
-    const int64_t rz = n.z - b.lo.z;
-    b.hi =
-        int64_3d{halo.x < rx ? halo.x : rx, halo.y < ry ? halo.y : ry, halo.z < rz ? halo.z : rz};
-    const int64_t mz = n.z - b.lo.z - b.hi.z;  // middle extents (>= 0 by the clamps)
-    const int64_t my = n.y - b.lo.y - b.hi.y;
-    b.vol[0] = n.x * n.y * b.lo.z;
-    b.vol[1] = n.x * n.y * b.hi.z;
-    b.vol[2] = n.x * b.lo.y * mz;
-    b.vol[3] = n.x * b.hi.y * mz;
-    b.vol[4] = b.lo.x * my * mz;
-    b.vol[5] = b.hi.x * my * mz;
+    b.lo = dense_index_3d{halo.x < n.x ? halo.x : n.x, halo.y < n.y ? halo.y : n.y,
+                          halo.z < n.z ? halo.z : n.z};
+    const dense_index_t rx = n.x - b.lo.x;
+    const dense_index_t ry = n.y - b.lo.y;
+    const dense_index_t rz = n.z - b.lo.z;
+    b.hi = dense_index_3d{halo.x < rx ? halo.x : rx, halo.y < ry ? halo.y : ry,
+                          halo.z < rz ? halo.z : rz};
+    // Volumes in int64: the per-axis extents fit dense_index_t, their products need not.
+    const int64_3d w(n);
+    const int64_3d lo(b.lo);
+    const int64_3d hi(b.hi);
+    const int64_t mz = w.z - lo.z - hi.z;  // middle extents (>= 0 by the clamps)
+    const int64_t my = w.y - lo.y - hi.y;
+    b.vol[0] = w.x * w.y * lo.z;
+    b.vol[1] = w.x * w.y * hi.z;
+    b.vol[2] = w.x * lo.y * mz;
+    b.vol[3] = w.x * hi.y * mz;
+    b.vol[4] = lo.x * my * mz;
+    b.vol[5] = hi.x * my * mz;
     b.prefix[0] = 0;
     for (int i = 0; i < 6; ++i) {
       b.prefix[i + 1] = b.prefix[i] + b.vol[i];
@@ -641,10 +822,10 @@ private:
   }
 
   [[nodiscard]] static CARBON_HD constexpr auto
-  compute_kind_(int64_3d haloed_extent,
-                int64_3d global_extent,
-                int64_3d offset,
-                int64_3d halo) noexcept -> StorageKind {
+  compute_kind_(dense_index_3d haloed_extent,
+                dense_index_3d global_extent,
+                dense_index_3d offset,
+                dense_index_3d halo) noexcept -> StorageKind {
     if (halo.x != 0) {
       return StorageKind::Brick;
     }
@@ -661,18 +842,18 @@ private:
   /** Owned-local cell of linear shell index @p t in [0, bands.total); x varies fastest. */
   [[nodiscard]] CARBON_HD constexpr auto
   shell_cell_(const ShellBands& b,
-              int64_t t) const noexcept -> int64_3d {
-    const int64_3d n = logic_extent();
+              int64_t t) const noexcept -> dense_index_3d {
+    const dense_index_3d n = logic_extent();
     int box = 0;
     while (box < 5 && t >= b.prefix[box + 1]) {
       ++box;
     }
     t -= b.prefix[box];
-    int64_t bx = 0;  // box origin
-    int64_t by = 0;
-    int64_t bz = 0;
-    int64_t w = n.x;  // box XY footprint
-    int64_t h = n.y;
+    dense_index_t bx = 0;  // box origin
+    dense_index_t by = 0;
+    dense_index_t bz = 0;
+    dense_index_t w = n.x;  // box XY footprint
+    dense_index_t h = n.y;
     switch (box) {
       case 0:
         break;
@@ -702,36 +883,40 @@ private:
         h = n.y - b.lo.y - b.hi.y;
         break;
     }
+    // t < box volume, so t % w, (t / w) % h and t / (w * h) all fit dense_index_t.
     const int64_t x = t % w;
     const int64_t r = t / w;
-    return int64_3d{bx + x, by + r % h, bz + r / h};
+    return dense_index_3d{bx + static_cast<dense_index_t>(x),
+                          by + static_cast<dense_index_t>(r % h),
+                          bz + static_cast<dense_index_t>(r / h)};
   }
 };
 
 [[nodiscard]] CARBON_HD constexpr auto
-Span::make_idx(int64_t ix,
-               int64_t iy,
-               int64_t iz) const noexcept -> Idx {
-  return Idx(ix, iy, iz);
+Span::make_idx(dense_index_t ix,
+               dense_index_t iy,
+               dense_index_t iz) const noexcept -> Idx {
+  return make_idx(dense_index_3d{ix, iy, iz});
 }
 
 [[nodiscard]] CARBON_HD constexpr auto
-Span::make_idx(int64_3d cell) const noexcept -> Idx {
-  return Idx(cell);
+Span::make_idx(dense_index_3d cell) const noexcept -> Idx {
+  return Idx(cell, cell_offset_(cell));
 }
 
 [[nodiscard]] CARBON_HD constexpr auto
-Span::global_location(const Idx& idx) const noexcept -> int64_3d {
-  const int64_3d cell = idx.cell();
+Span::global_location(const Idx& idx) const noexcept -> dense_index_3d {
+  const dense_index_3d cell = idx.cell();
   return {cell.x + offset_.x, cell.y + offset_.y, cell.z + offset_.z};
 }
 
 [[nodiscard]] CARBON_HD constexpr auto
 Span::linear_offset(const Idx& idx,
                     int component_id) const noexcept -> int64_t {
-  const int64_3d cell = idx.cell();
-  return static_cast<int64_t>(component_id) * component_stride_ + lead_pad_ +
-         cell.z * xy_slab_elements_ + cell.y * y_stride_ + cell.x;
+#ifndef NDEBUG
+  assert(idx.offset() == cell_offset_(idx.cell()));
+#endif
+  return static_cast<int64_t>(component_id) * component_stride_ + idx.offset();
 }
 
 template <::carbon::DataView View>
@@ -743,16 +928,20 @@ Span::set_and_validate(int64_t ix,
   if (ix < 0 || iy < 0 || iz < 0 || ix >= ext.x || iy >= ext.y || iz >= ext.z) {
     return ValidatedIdx{Idx{}, false};
   }
+  // Past the range check every thread coordinate is below an owned extent, so it fits.
+  const auto jx = static_cast<dense_index_t>(ix);
+  const auto jy = static_cast<dense_index_t>(iy);
+  const auto jz = static_cast<dense_index_t>(iz);
 
   if constexpr (View == ::carbon::DataView::Standard) {
-    return ValidatedIdx{Idx(halo_.x + ix, halo_.y + iy, halo_.z + iz), true};
+    return ValidatedIdx{make_idx(halo_.x + jx, halo_.y + jy, halo_.z + jz), true};
   } else if constexpr (View == ::carbon::DataView::Internal) {
-    return ValidatedIdx{Idx(2 * halo_.x + ix, 2 * halo_.y + iy, 2 * halo_.z + iz), true};
+    return ValidatedIdx{make_idx(2 * halo_.x + jx, 2 * halo_.y + jy, 2 * halo_.z + jz), true};
   } else {
     if (legacy_slab_ && halo_.x == 0 && halo_.y == 0) {
-      const int64_t owned_z = logic_extent().z;
-      const int64_t bz = (iz < halo_.z) ? (halo_.z + iz) : (owned_z - halo_.z + iz);
-      return ValidatedIdx{Idx(ix, iy, bz), true};
+      const dense_index_t owned_z = logic_extent().z;
+      const dense_index_t bz = (jz < halo_.z) ? (halo_.z + jz) : (owned_z - halo_.z + jz);
+      return ValidatedIdx{make_idx(jx, jy, bz), true};
     }
 
     // Compact shell: thread (ix, iy) is the linear shell index t (iz is 0 by the range check
@@ -762,8 +951,8 @@ Span::set_and_validate(int64_t ix,
     if (t >= bands.total) {
       return ValidatedIdx{Idx{}, false};
     }
-    const int64_3d c = shell_cell_(bands, t);
-    return ValidatedIdx{Idx(halo_.x + c.x, halo_.y + c.y, halo_.z + c.z), true};
+    const dense_index_3d c = shell_cell_(bands, t);
+    return ValidatedIdx{make_idx(halo_.x + c.x, halo_.y + c.y, halo_.z + c.z), true};
   }
 }
 
@@ -786,8 +975,8 @@ Span::set_and_validate(::carbon::DataView view,
 /**
  * Result of resolving a neighbour offset against a @c Span: the neighbour's @c Idx and a
  * @c valid flag indicating whether the neighbour is reachable (in-buffer @b and inside the
- * global Cartesian grid). Internal helper struct for @ref neighbour_idx; not part of the
- * user-facing API.
+ * global Cartesian grid, or in an exchanged periodic halo). Internal helper struct for
+ * @ref neighbour_idx; not part of the user-facing API.
  */
 struct NeighbourIdx {
   Idx idx{};
@@ -800,81 +989,63 @@ struct NeighbourIdx {
  * partition's @c neighbour() member is purely the data-access half (pointer dereference +
  * SoA stride math via @c Span::linear_offset).
  *
- * Two checks combine:
- * - @b Buffer (storage) bounds: @c (cell + offset) must be inside @c span.haloed_extent() on
- *   every axis. This also bounds the offset to @c [-halo(), +halo()].
- * - @b Global-domain bounds: @c cell + offset + span.offset() must lie in
- *   @c [0, span.global_extent()) on every axis — rejecting halo cells that map outside the
- *   global grid on an open face.
+ * One unsigned compare per axis with a non-zero offset, as in @c dense::neighbour_idx : the
+ * neighbour's buffer coordinate must lie in @c [span.valid_lo(), span.valid_lo() +
+ * span.valid_extent()) . The span precomputes that range per axis from its boundary mode:
+ * - @b Open axis: the buffer @c [0, haloed_extent()) clipped to the global domain
+ *   @c [-offset(), global_extent() - offset()) . This rejects halo cells past an open face and,
+ *   on a split axis, cells beyond the chunk's halo (with halo 0, the neighbouring rank's cells).
+ *   On a legacy z-slab this is exactly Dense's global z test.
+ * - @b Periodic axis ( @c PeriodicX / @c PeriodicY / @c PeriodicZ , any combination): the whole
+ *   buffer. A halo cell whose global coordinate lies outside @c [0, global_extent) is reachable
+ *   because the halo exchange has filled it with the wrapped data.
+ * - An axis whose offset is zero stays on the centre cell and is not tested.
+ *
+ * Precondition (asserted in debug builds): @p idx is an owned cell, as produced by
+ * @c Span::make_idx over a window or @c Span::set_and_validate .
  *
  * Lives at namespace scope (not on @c Span) so the Span class's public surface stays minimal;
  * grid families that need different resolution semantics (block grids, sparse grids) provide
  * their own @c neighbour_idx overload taking their own @c Span and @c Idx types and ADL picks
  * the right one inside their family's @c Partition.
- *
- * Boundary modes:
- * - @c BoundaryModeDistributed::Open: out-of-domain reads return @c valid = false (no neighbour).
- * - @c BoundaryModeDistributed::PeriodicX / @c PeriodicY / @c PeriodicZ: the corresponding axis wraps. A
- *   halo cell whose global coordinate lies outside @c [0, global_extent) is still reachable
- *   because the halo exchange has filled it with the wrapped data; the buffer-local index is
- *   accepted and @c valid = true is returned.
  */
-template <typename SpanT>
 [[nodiscard]] CARBON_HD constexpr auto
-neighbour_idx(const SpanT& span,
+neighbour_idx(const Span& span,
               const Idx& idx,
               ::carbon::int8_3d offset) noexcept -> NeighbourIdx {
-  const int64_3d cell = idx.cell();
-  const int64_3d haloed = span.haloed_extent();
-  const int64_t bx = cell.x + static_cast<int64_t>(offset.x);
-  const int64_t by = cell.y + static_cast<int64_t>(offset.y);
-  const int64_t bz = cell.z + static_cast<int64_t>(offset.z);
-  if (bx < 0 || bx >= haloed.x || by < 0 || by >= haloed.y || bz < 0 || bz >= haloed.z) {
+  // One unsigned compare per axis covers both 0 <= b and b < n (n >= 0).
+  const auto in_range = [](dense_index_t b, dense_index_t n) {
+    using U = std::make_unsigned_t<dense_index_t>;
+    return static_cast<U>(b) < static_cast<U>(n);
+  };
+  const dense_index_3d cell = idx.cell();
+  const dense_index_3d lo = span.valid_lo();
+  const dense_index_3d n = span.valid_extent();
+  const dense_index_t bx = cell.x + offset.x;
+  const dense_index_t by = cell.y + offset.y;
+  const dense_index_t bz = cell.z + offset.z;
+#ifndef NDEBUG
+  const dense_index_3d halo = span.halo();
+  const dense_index_3d owned = span.logic_extent();
+  assert(in_range(cell.x - halo.x, owned.x) && in_range(cell.y - halo.y, owned.y) &&
+         in_range(cell.z - halo.z, owned.z) && "neighbour_idx: idx is not an owned cell");
+#endif
+  const bool x_ok = offset.x == 0 || in_range(bx - lo.x, n.x);
+  const bool y_ok = offset.y == 0 || in_range(by - lo.y, n.y);
+  const bool z_ok = offset.z == 0 || in_range(bz - lo.z, n.z);
+  if (!x_ok || !y_ok || !z_ok) {
     return {};
   }
-  const int64_3d global_extent = span.global_extent();
-  const int64_3d off = span.offset();
-  const BoundaryModeDistributed mode = span.boundary_mode();
-
-  if constexpr (requires { SpanT::kind; }) {
-    if constexpr (SpanT::kind == StorageKind::Slab) {
-      const int64_t gz = bz + off.z;
-      if ((gz < 0 || gz >= global_extent.z) && !is_periodic(mode, Axis::Z)) {
-        return {};
-      }
-      return NeighbourIdx{Idx(bx, by, bz), true};
-    }
-  } else if (span.storage_kind() == StorageKind::Slab) {
-    const int64_t gz = bz + off.z;
-    if ((gz < 0 || gz >= global_extent.z) && !is_periodic(mode, Axis::Z)) {
-      return {};
-    }
-    return NeighbourIdx{Idx(bx, by, bz), true};
-  }
-
-  const int64_t gx = bx + off.x;
-  if ((gx < 0 || gx >= global_extent.x) && !is_periodic(mode, Axis::X)) {
-    return {};
-  }
-
-  const int64_t gy = by + off.y;
-  if ((gy < 0 || gy >= global_extent.y) && !is_periodic(mode, Axis::Y)) {
-    return {};
-  }
-
-  const int64_t gz = bz + off.z;
-  if ((gz < 0 || gz >= global_extent.z) && !is_periodic(mode, Axis::Z)) {
-    return {};
-  }
-
-  return NeighbourIdx{Idx(bx, by, bz), true};
+  const int64_t ngh_offset = idx.offset() + static_cast<int64_t>(offset.x) +
+                             static_cast<int64_t>(offset.y) * span.y_stride() +
+                             static_cast<int64_t>(offset.z) * span.xy_slab_elements();
+  return NeighbourIdx{Idx({bx, by, bz}, ngh_offset), true};
 }
 
 /**
- * Device-launch wrapper that stamps @p Kind onto a @ref Span so @c Partition hot paths can
- * @c if constexpr -specialise (the slab path matches @c Dense's z-only neighbour checks).
- * Constructed from the runtime @ref Span at kernel entry; user lambdas should take the span as
- * @c auto .
+ * Device-launch wrapper that stamps @p Kind onto a @ref Span so the Pencil / Brick Boundary
+ * kernels and user code can @c if constexpr -specialise on the decomposition. Constructed from
+ * the runtime @ref Span at kernel entry; user lambdas should take the span as @c auto .
  */
 template <StorageKind Kind>
 struct TypedSpan : Span {

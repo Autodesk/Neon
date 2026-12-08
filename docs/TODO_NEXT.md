@@ -17,11 +17,13 @@ followed the review.
   coarsest level, and `read_child` on a voxel without children, return 0.
 
 - **Periodic-z Dense grids cannot be created from Python.** `carbonpy_dense_new`
-  (`libcarbonpy/src/dense.cpp` ~line 90) hardcodes `carbon::BoundaryMode::Open`. The device
-  code handles `PeriodicZ` (`carbon_dense_neighbour_idx_valid` in `warp_dense.h`), but no
-  Python path reaches it and nothing tests it.
+  (`libcarbonpy/src/dense.cpp` ~line 90) hardcodes `carbon::BoundaryMode::Open`, and the
+  Warp Dense ops call the native `Partition::neighbour` with its default
+  `BoundaryMode::Open` template argument (`carbon_dense_neighbour` in `warp_dense.h`).
   Fix: add a `boundary_mode` argument to `carbonpy_dense_new` (`carbonpy.h`, ctypes argtypes
-  in `py/carbon/gate.py`) and a `periodic_z: bool = False` keyword on `carbon.Dense`.
+  in `py/carbon/gate.py`) and a `periodic_z: bool = False` keyword on `carbon.Dense`, and
+  route `neighbour` / `read_ngh` on such grids to `neighbour<BoundaryMode::PeriodicZ>` (for
+  example a mode chosen when the kernel is stamped, so Open grids keep the branch-free path).
   Test: on a periodic grid, after a halo update, `neighbour(idx, 0, 0, +1)` on the top plane
   is valid and returns the bottom plane's value (1 and 2 GPUs).
 
@@ -38,14 +40,15 @@ followed the review.
   `warp_block.h` ignore `span.mem_*`, which `block.cpp` fills from `SBlock::MemX/Y/Z`.
   Fix: `static_assert(SBlock::MemX == 8 && SBlock::MemY == 8 && SBlock::MemZ == 8)` in
   `block.cpp`.
-- **Dense span gaps.** `halo_x` / `halo_y` are always 0 (the halo is z-only);
-  `origin` / `spacing` from `carbon::detail::dense::Span` are not carried, so kernels cannot
-  compute physical coordinates; `get_x/y/z` in `warp_carbon.h` truncate to `int32`.
+- **Dense span gaps.** `CarbonDenseSpan` mirrors `origin` / `spacing`, but they are not
+  registered as kernel-visible fields, so kernels cannot compute physical coordinates;
+  `get_x/y/z` in `warp_carbon.h` truncate to `int32`.
 
 ## Minor findings (from the review agents, not yet verified)
 
-- `set_from_thread` / `thread_coords` are CUDA-only (`#if defined(__CUDA_ARCH__)` in
-  `warp_carbon.h`); fine while kernels are CUDA-only.
+- `set_from_thread` / `thread_coords` / `launch::thread_ijk` are CUDA-only
+  (`#if defined(__CUDA_ARCH__)` in `warp_carbon.h` / `warp_launch.h`); fine while kernels are
+  CUDA-only.
 - `carbonpy_shutdown` is a no-op and Python never calls it.
 - `carbonpy_skeleton_run` ignores `stream_idx`; an unknown OCC mode silently becomes `None`
   (`libcarbonpy/src/skeleton.cpp`).

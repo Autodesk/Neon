@@ -23,8 +23,10 @@ constexpr int kIters = 80;
 
 auto
 make_stencil_step(carbon::Dense& dense,
-                  carbon::Dense::Field<float, 1>& in,
-                  carbon::Dense::Field<float, 1>& out,
+                  carbon::Dense::Field<float,
+                                       1>& in,
+                  carbon::Dense::Field<float,
+                                       1>& out,
                   std::string name) -> carbon::Kernel {
   return carbon::Kernel::compute(
       dense,
@@ -33,8 +35,9 @@ make_stencil_step(carbon::Dense& dense,
         const auto o = loader.write(out);
         return [i, o] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
           const float c = i.read(s, idx, 0);
-          const auto zp = i.neighbour(s, idx, carbon::int8_3d{0, 0, +1}, 0);
-          const auto zm = i.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
+          constexpr auto kMode = carbon::BoundaryMode::PeriodicZ;
+          const auto zp = i.neighbour<kMode>(s, idx, carbon::int8_3d{0, 0, +1}, 0);
+          const auto zm = i.neighbour<kMode>(s, idx, carbon::int8_3d{0, 0, -1}, 0);
           const float up = zp.valid ? zp.value : c;
           const float dn = zm.valid ? zm.value : c;
           o.write(s, idx, 0, 0.5F * c + 0.25F * up + 0.25F * dn);
@@ -46,7 +49,8 @@ make_stencil_step(carbon::Dense& dense,
 
 auto
 download_field(carbon::System& sys,
-               carbon::Dense::Field<float, 1>& field) -> std::vector<float> {
+               carbon::Dense::Field<float,
+                                    1>& field) -> std::vector<float> {
   carbon::Stream dl = sys.stream();
   carbon::Transfer<float>(sys, field.gpu_buffers(), field.cpu_buffers())(dl);
   dl.wait();
@@ -72,7 +76,9 @@ run_occ(carbon::System& sys,
   a.fill_owned_host([&](carbon::int64_3d loc, int) {
     return static_cast<float>((loc.x + 3 * loc.y + 5 * loc.z) % 13) * 0.1F;
   });
-  b.fill_owned_host([&](carbon::int64_3d, int) { return 0.0F; });
+  b.fill_owned_host([&](carbon::int64_3d, int) {
+    return 0.0F;
+  });
 
   carbon::Stream up = sys.stream();
   carbon::Transfer<float>(sys, a.cpu_buffers(), a.gpu_buffers())(up);
@@ -140,8 +146,9 @@ main() -> int {
   const auto graph = run_occ(sys, dense, /*use_graph=*/true, engaged_graph, streams_graph);
 
   if (streams_eager < 2U || streams_graph < 2U) {
-    CARBON_LOG_ERROR("test_skeleton_cuda_graph_occ: expected multi-stream OCC schedule, got {} / {}",
-                     streams_eager, streams_graph);
+    CARBON_LOG_ERROR(
+        "test_skeleton_cuda_graph_occ: expected multi-stream OCC schedule, got {} / {}",
+        streams_eager, streams_graph);
     return 1;
   }
   if (!engaged_graph) {
@@ -155,9 +162,8 @@ main() -> int {
   }
   for (size_t i = 0; i < eager.size(); ++i) {
     if (eager[i] != graph[i]) {
-      CARBON_LOG_ERROR(
-          "test_skeleton_cuda_graph_occ: mismatch at {}: eager={} graph={}", i, eager[i],
-          graph[i]);
+      CARBON_LOG_ERROR("test_skeleton_cuda_graph_occ: mismatch at {}: eager={} graph={}", i,
+                       eager[i], graph[i]);
       return 1;
     }
   }

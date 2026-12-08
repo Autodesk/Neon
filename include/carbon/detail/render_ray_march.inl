@@ -232,7 +232,7 @@ sample_density_field(const Span& span,
                      float32_3d world) -> FieldSample {
   const float sp = span.spacing();
   const float32_3d origin = span.origin();
-  const int64_3d ge = span.global_extent();
+  const int64_3d ge(span.global_extent());
 
   const float fx = (world.x - origin.x) / sp;
   const float fy = (world.y - origin.y) / sp;
@@ -265,7 +265,7 @@ sample_field_trilinear(const detail::dense::Partition<T,
                        float32_3d world) -> float {
   const float sp = span.spacing();
   const float32_3d origin = span.origin();
-  const int64_3d ge = span.global_extent();
+  const int64_3d ge(span.global_extent());
 
   const float fx = (world.x - origin.x) / sp;
   const float fy = (world.y - origin.y) / sp;
@@ -1046,7 +1046,7 @@ ray_march_world_frame(const Grid& grid,
       return false;
     }
     spacing = grid.spans().front().spacing();
-    extent = grid.spans().front().global_extent();
+    extent = int64_3d(grid.spans().front().global_extent());
   } else {
     spacing = opts.world_spacing;
     if constexpr (grid_is_multi_res_v<Grid>) {

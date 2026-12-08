@@ -109,18 +109,21 @@ public:
    * per-region precomputed fields that @c dense_disg::neighbour_idx populates on the
    * returned @ref Idx ).
    *
-   * Valid iff the neighbour lies inside the global Cartesian grid (under
-   * @c BoundaryMode::Open ) or anywhere the halo exchange has already wrapped it into
-   * the buffer (under @c BoundaryMode::PeriodicZ ). Same x/y boundary semantics as
-   * the aggregated dense grid (storage is z-haloed only; x/y out-of-domain reads stay
-   * invalid).
+   * Under @c BoundaryMode::Open , @c valid is @c true iff the neighbour lies inside the
+   * global Cartesian grid (z tested as @c bz + z_offset against @c global_extent().z ).
+   * Under @c BoundaryMode::PeriodicZ the z test is against the haloed buffer, where the
+   * halo exchange has wrapped the opposite face. x and y stay Open. @p Mode selects this
+   * at compile time and must match the grid's @c BoundaryMode ; the default is @c Open ,
+   * so a kernel on a @c PeriodicZ grid that reads across the global z faces calls
+   * @c neighbour<BoundaryMode::PeriodicZ> .
    */
+  template <BoundaryMode Mode = BoundaryMode::Open>
   [[nodiscard]] CARBON_HD constexpr auto
   neighbour(const Span& span,
             const Idx& idx,
             int8_3d offset,
             int component_id) const noexcept -> NeighbourValue<T> {
-    const NeighbourIdx r = neighbour_idx(span, idx, offset);
+    const NeighbourIdx r = neighbour_idx<Mode>(span, idx, offset);
     if (!r.valid) {
       return {};
     }

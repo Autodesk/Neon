@@ -3,30 +3,60 @@
 // The transport PODs shared by libcarbonpy (host, C ABI) and Warp-compiled kernels (device).
 // libcarbonpy fills them; Python mirrors them in py/carbon/warp_types.py and Warp passes
 // them to kernels as byte snapshots. carbonpy.h aliases them into the global namespace.
+//
+// The Dense PODs are byte mirrors of the native carbon::detail::dense types (field for field,
+// same order); warp_native.h converts between the two and pod_layout_checks.h pins the sizes.
 
 #include "carbonpy/warp_common.h"
 
 namespace carbon_warp {
 
-/** Dense span for one (GPU, data view). @c ext_* is the view's launch extent. */
+/** Mirror of carbon::detail::dense::Span: one GPU's haloed slab, independent of the data view. */
 struct CarbonDenseSpan {
-  int64_t ext_x;
-  int64_t ext_y;
-  int64_t ext_z;
-  int64_t logic_x;
-  int64_t logic_y;
-  int64_t logic_z;
-  int64_t pitch_xy;
-  int64_t z_offset;
-  int32_t halo_x;
-  int32_t halo_y;
+  int32_t haloed_x;
+  int32_t haloed_y;
+  int32_t haloed_z;
+  int32_t global_x;
+  int32_t global_y;
+  int32_t global_z;
+  int64_t xy_slab_elements;
+  int32_t z_offset;
   int32_t halo_z;
-  int64_t global_x;
-  int64_t global_y;
-  int64_t global_z;
-  int32_t boundary_mode;
-  int32_t data_view;
+  uint8_t boundary_mode;
+  float origin_x;
+  float origin_y;
+  float origin_z;
+  float spacing;
   CARBON_WARP_POD_CTOR(CarbonDenseSpan)
+};
+
+/** Dense kernel argument for one (GPU, data view): the span plus the carbon::DataView it
+ * iterates, the pair native dense_grid_kernel receives. */
+struct CarbonDenseLaunchSpan {
+  CarbonDenseSpan span;
+  uint8_t data_view;
+  CARBON_WARP_POD_CTOR(CarbonDenseLaunchSpan)
+};
+
+/** Mirror of carbon::detail::dense::Idx: buffer-relative cell plus its component-0 element
+ * offset. SubGrid lane tables store native Idx values, so they read back as this type. */
+struct CarbonDenseIdx {
+  int32_t x;
+  int32_t y;
+  int32_t z;
+  int64_t offset;
+  CARBON_WARP_POD_CTOR(CarbonDenseIdx)
+};
+
+/** Mirror of carbon::detail::dense::Partition<T, C> (the layout does not depend on T or C). */
+struct CarbonDensePartitionData {
+  uint64_t ptr;
+  uint8_t data_view;
+  float origin_x;
+  float origin_y;
+  float origin_z;
+  float spacing;
+  CARBON_WARP_POD_CTOR(CarbonDensePartitionData)
 };
 
 /** Block span (StaticBlock<8,8,8>) for one (GPU, data view). */
@@ -46,12 +76,11 @@ struct CarbonBlockSpan {
 };
 
 /** Span of a carbon::SubGrid<Dense> for one (GPU, data view). The lane table holds
- * carbon::Dense::Idx entries (int64 x, y, buffer-relative z) on the device. */
+ * carbon::Dense::Idx entries (read as CarbonDenseIdx) on the device. */
 struct CarbonSubDenseSpan {
   uint64_t table_ptr;
   int64_t lane_offset;
   int64_t lane_count;
-  int64_t halo_z;
   CARBON_WARP_POD_CTOR(CarbonSubDenseSpan)
 };
 
@@ -82,7 +111,7 @@ struct CarbonSubDenseSpan {
 
 // The embedded span lets partition methods address memory from the partition alone.
 CARBON_WARP_DTYPE_FAMILY(CarbonDensePartition,
-                         uint64_t data_ptr;
+                         CarbonDensePartitionData data;
                          CarbonDenseSpan span;)
 
 // The embedded span is the GPU's Standard-view span.

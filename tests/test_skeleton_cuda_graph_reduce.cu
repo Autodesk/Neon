@@ -114,7 +114,8 @@ main() -> int {
     bool engaged = false;
     const std::vector<double> eager = run_reduce_loop(sys, dense, /*use_graph=*/false, engaged);
     bool graph_engaged = false;
-    const std::vector<double> graph = run_reduce_loop(sys, dense, /*use_graph=*/true, graph_engaged);
+    const std::vector<double> graph =
+        run_reduce_loop(sys, dense, /*use_graph=*/true, graph_engaged);
 
     if (!graph_engaged) {
       CARBON_LOG_ERROR("test_skeleton_cuda_graph_reduce: use_cuda_graph did not engage");

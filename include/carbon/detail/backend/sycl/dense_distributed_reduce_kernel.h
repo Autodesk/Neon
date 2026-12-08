@@ -101,7 +101,9 @@ launch_dense_reduce_windows(sycl::queue& queue,
             const int64_t rest = local / w.extent.x;
             const int64_t iy = rest % w.extent.y;
             const int64_t iz = rest / w.extent.y;
-            red.combine(fn(span, Idx(w.origin.x + ix, w.origin.y + iy, w.origin.z + iz)));
+            red.combine(fn(span, span.make_idx(w.origin.x + static_cast<dense_index_t>(ix),
+                                               w.origin.y + static_cast<dense_index_t>(iy),
+                                               w.origin.z + static_cast<dense_index_t>(iz))));
           });
     });
   } catch (const sycl::exception& ex) {
@@ -215,7 +217,9 @@ launch_dense_reduce_block_atomic(sycl::queue& queue,
           const int64_t rest = local / w.extent.x;
           const int64_t iy = rest % w.extent.y;
           const int64_t iz = rest / w.extent.y;
-          value = fn(span, Idx(w.origin.x + ix, w.origin.y + iy, w.origin.z + iz));
+          value = fn(span, span.make_idx(w.origin.x + static_cast<dense_index_t>(ix),
+                                         w.origin.y + static_cast<dense_index_t>(iy),
+                                         w.origin.z + static_cast<dense_index_t>(iz)));
         }
       }
       const T group_sum = sycl::reduce_over_group(it.get_group(), value, sycl::plus<T>());

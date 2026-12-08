@@ -33,9 +33,11 @@ constexpr std::uint8_t kFace = 1;
 constexpr std::uint8_t kBall = 2;
 constexpr int kIters = 3;
 
+template <typename I,
+          typename J>
 [[nodiscard]] auto
-label_of(carbon::int64_3d g,
-         carbon::int64_3d ext) -> std::uint8_t {
+label_of(carbon::Integer3d<I> g,
+         carbon::Integer3d<J> ext) -> std::uint8_t {
   if (g.x == 0 || g.y == 0 || g.z == 0 || g.x == ext.x - 1 || g.y == ext.y - 1 ||
       g.z == ext.z - 1) {
     return kFace;
@@ -208,12 +210,12 @@ compare_owned(const Dense& dense,
     const auto& pa = a.host_partitions()[g];
     const auto& pb = b.host_partitions()[g];
     const int64_t h = span.halo_z();
-    const carbon::int64_3d ext = span.haloed_extent();
+    const auto ext = span.haloed_extent();
     int64_t bad = 0;
     for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
       for (int64_t y = 0; y < ext.y; ++y) {
         for (int64_t x = 0; x < ext.x; ++x) {
-          const Dense::Idx idx(carbon::int64_3d{x, y, z});
+          const Dense::Idx idx = span.make_idx(x, y, z);
           bad += pa.read(span, idx, 0) != pb.read(span, idx, 0) ? 1 : 0;
         }
       }
@@ -364,7 +366,7 @@ subtest_disjoint(carbon::System& sys,
       continue;
     }
     transfer(sys, v, stream, false);
-    const carbon::int64_3d ext = dense.global_extent();
+    const auto ext = dense.global_extent();
     for (size_t g = 0; g < dense.gpu_count(); ++g) {
       const auto& span = dense.spans()[g];
       const auto& pv = v.host_partitions()[g];
@@ -373,7 +375,7 @@ subtest_disjoint(carbon::System& sys,
       for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
         for (int64_t y = 0; y < ext.y; ++y) {
           for (int64_t x = 0; x < ext.x; ++x) {
-            const Dense::Idx idx(carbon::int64_3d{x, y, z});
+            const Dense::Idx idx = span.make_idx(x, y, z);
             const std::uint8_t label = label_of(span.global_location(idx), ext);
             const int want = label == kFace ? 1 : (label == kBall ? 2 : -1);
             bad += pv.read(span, idx, 0) != want ? 1 : 0;

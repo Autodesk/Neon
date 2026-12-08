@@ -47,24 +47,26 @@ launch_disg_reduce(sycl::queue& queue,
     return;
   }
 
-  const ::carbon::int64_3d ext = span.iter_extent(view);
+  const ::carbon::int64_3d ext(span.iter_extent(view));
 
   try {
     queue.submit([&](sycl::handler& cgh) {
       auto reducer =
           sycl::reduction(out, init, op, sycl::property::reduction::initialize_to_identity{});
-      cgh.parallel_for(sycl::range<1>(static_cast<size_t>(total_cells)), reducer,
-                       [=](sycl::id<1> i, auto& red) {
-                         const int64_t flat = static_cast<int64_t>(i[0]);
-                         const int64_t ix = flat % ext.x;
-                         const int64_t rest = flat / ext.x;
-                         const int64_t iy = rest % ext.y;
-                         const int64_t iz = rest / ext.y;
-                         const ValidatedIdx vi = span.set_and_validate(view, ix, iy, iz);
-                         if (vi.valid) {
-                           red.combine(fn(span, vi.idx));
-                         }
-                       });
+      cgh.parallel_for(
+          sycl::range<1>(static_cast<size_t>(total_cells)), reducer, [=](sycl::id<1> i, auto& red) {
+            const int64_t flat = static_cast<int64_t>(i[0]);
+            const int64_t ix = flat % ext.x;
+            const int64_t rest = flat / ext.x;
+            const int64_t iy = rest % ext.y;
+            const int64_t iz = rest / ext.y;
+            const ValidatedIdx vi = span.set_and_validate(view, static_cast<dense_index_t>(ix),
+                                                          static_cast<dense_index_t>(iy),
+                                                          static_cast<dense_index_t>(iz));
+            if (vi.valid) {
+              red.combine(fn(span, vi.idx));
+            }
+          });
     });
   } catch (const sycl::exception& ex) {
     ::carbon::log::throw_with_log<std::runtime_error>(

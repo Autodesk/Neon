@@ -217,7 +217,7 @@ launch_dense_grid_reduce_window_2d(int block_dim_x,
         "Kernel::reduce: unsupported 2D reduce block {}x{} (currently only {}x{})", block_dim_x,
         block_dim_y, BlockDimX, BlockDimY);
   }
-  const ::carbon::int64_3d ext = span.window_extent();
+  const ::carbon::int64_3d ext(span.window_extent());
   const unsigned grid_x =
       static_cast<unsigned>((ext.x + static_cast<int64_t>(BlockDimX) - 1) / BlockDimX);
   const int64_t yz_extent = ext.y * ext.z;
@@ -301,7 +301,7 @@ launch_dense_grid_reduce_block_atomic_window_2d(int block_dim_x,
         "Kernel::reduce: unsupported 2D reduce block {}x{} (currently only {}x{})", block_dim_x,
         block_dim_y, BlockDimX, BlockDimY);
   }
-  const ::carbon::int64_3d ext = span.window_extent();
+  const ::carbon::int64_3d ext(span.window_extent());
   const unsigned grid_x =
       static_cast<unsigned>((ext.x + static_cast<int64_t>(BlockDimX) - 1) / BlockDimX);
   const int64_t yz_extent = ext.y * ext.z;

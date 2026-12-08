@@ -41,12 +41,35 @@ carbonpy_kernel_set_arg(void* kernel_handle,
                         const void* data,
                         size_t size) -> int;
 
-/** Number of threads launched for (@p gpu, @p data_view); 0 skips the launch. */
+/** 1-D launch of @p threads threads for (@p gpu, @p data_view); 0 skips the launch. */
 CARBONPY_API auto
 carbonpy_kernel_set_launch_size(void* kernel_handle,
                                 int gpu,
                                 int data_view,
                                 uint64_t threads) -> int;
+
+/**
+ * 3-D launch covering @p extent_* for (@p gpu, @p data_view). The requested block is shrunk to
+ * the shape that keeps the most warps resident for the function loaded on @p gpu, so call this
+ * after @ref carbonpy_kernel_load_function. An empty extent skips the launch.
+ */
+CARBONPY_API auto
+carbonpy_kernel_set_launch_shape(void* kernel_handle,
+                                 int gpu,
+                                 int data_view,
+                                 int64_t extent_x,
+                                 int64_t extent_y,
+                                 int64_t extent_z,
+                                 uint32_t block_x,
+                                 uint32_t block_y,
+                                 uint32_t block_z) -> int;
+
+/** Write the launch grid then block for (@p gpu, @p data_view) to @p out_shape[6]. */
+CARBONPY_API auto
+carbonpy_kernel_get_launch_shape(void* kernel_handle,
+                                 int gpu,
+                                 int data_view,
+                                 uint32_t* out_shape) -> int;
 
 /** Load @p symbol from the module at @p path on @p gpu (shared by all data views). */
 CARBONPY_API auto

@@ -22,29 +22,51 @@ def _dtype_family(family: str, layout) -> dict:
 
 
 class CarbonDenseSpan(ctypes.Structure):
+    """Byte mirror of ``carbon::detail::dense::Span`` (one GPU's haloed slab)."""
+
     _fields_ = [
-        ("ext_x", ctypes.c_int64),
-        ("ext_y", ctypes.c_int64),
-        ("ext_z", ctypes.c_int64),
-        ("logic_x", ctypes.c_int64),
-        ("logic_y", ctypes.c_int64),
-        ("logic_z", ctypes.c_int64),
-        ("pitch_xy", ctypes.c_int64),
-        ("z_offset", ctypes.c_int64),
-        ("halo_x", ctypes.c_int32),
-        ("halo_y", ctypes.c_int32),
+        ("haloed_x", ctypes.c_int32),
+        ("haloed_y", ctypes.c_int32),
+        ("haloed_z", ctypes.c_int32),
+        ("global_x", ctypes.c_int32),
+        ("global_y", ctypes.c_int32),
+        ("global_z", ctypes.c_int32),
+        ("xy_slab_elements", ctypes.c_int64),
+        ("z_offset", ctypes.c_int32),
         ("halo_z", ctypes.c_int32),
-        ("global_x", ctypes.c_int64),
-        ("global_y", ctypes.c_int64),
-        ("global_z", ctypes.c_int64),
-        ("boundary_mode", ctypes.c_int32),
-        ("data_view", ctypes.c_int32),
+        ("boundary_mode", ctypes.c_uint8),
+        ("origin_x", ctypes.c_float),
+        ("origin_y", ctypes.c_float),
+        ("origin_z", ctypes.c_float),
+        ("spacing", ctypes.c_float),
+    ]
+
+
+class CarbonDenseLaunchSpan(ctypes.Structure):
+    """Dense kernel argument for one (GPU, data view): the span plus the view it iterates."""
+
+    _fields_ = [
+        ("span", CarbonDenseSpan),
+        ("data_view", ctypes.c_uint8),
+    ]
+
+
+class CarbonDensePartitionData(ctypes.Structure):
+    """Byte mirror of ``carbon::detail::dense::Partition<T, C>``."""
+
+    _fields_ = [
+        ("ptr", ctypes.c_uint64),
+        ("data_view", ctypes.c_uint8),
+        ("origin_x", ctypes.c_float),
+        ("origin_y", ctypes.c_float),
+        ("origin_z", ctypes.c_float),
+        ("spacing", ctypes.c_float),
     ]
 
 
 class _CarbonDensePartitionLayout(ctypes.Structure):
     _fields_ = [
-        ("data_ptr", ctypes.c_uint64),
+        ("data", CarbonDensePartitionData),
         ("span", CarbonDenseSpan),
     ]
 
@@ -101,10 +123,13 @@ class CarbonIndex3(ctypes.Structure):
 
 
 class CarbonDenseIdx(ctypes.Structure):
+    """Byte mirror of ``carbon::detail::dense::Idx``: buffer-relative cell and its offset."""
+
     _fields_ = [
-        ("ix", ctypes.c_int64),
-        ("iy", ctypes.c_int64),
-        ("iz", ctypes.c_int64),
+        ("x", ctypes.c_int32),
+        ("y", ctypes.c_int32),
+        ("z", ctypes.c_int32),
+        ("offset", ctypes.c_int64),
     ]
 
 
@@ -122,7 +147,6 @@ class CarbonSubDenseSpan(ctypes.Structure):
         ("table_ptr", ctypes.c_uint64),
         ("lane_offset", ctypes.c_int64),
         ("lane_count", ctypes.c_int64),
-        ("halo_z", ctypes.c_int64),
     ]
 
 
@@ -148,7 +172,7 @@ NEIGHBOUR_VALUE_BY_SUFFIX = {
     suffix: type(
         f"CarbonNeighbourValue{suffix.upper()}",
         (ctypes.Structure,),
-        {"_fields_": [("value", ctype), ("valid", ctypes.c_int32)]},
+        {"_fields_": [("value", ctype), ("valid", ctypes.c_bool)]},
     )
     for suffix, ctype in _DTYPE_CTYPES.items()
 }

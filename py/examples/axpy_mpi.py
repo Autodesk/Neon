@@ -81,9 +81,9 @@ def main() -> int:
     skeleton.run()  # same kernel through the skeleton
 
     # to_numpy() is global-shaped but holds only this rank's slab: check owned z only.
-    span = grid.get_span(0)
+    span = grid.get_span(0).span
     z0 = int(span.z_offset) + int(span.halo_z)
-    z1 = z0 + int(span.logic_z)
+    z1 = z0 + int(span.haloed_z) - 2 * int(span.halo_z)
     xs = x.to_numpy()[..., z0:z1]
     ys = y.to_numpy()[..., z0:z1]
 

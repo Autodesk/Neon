@@ -190,6 +190,7 @@ carbon_add_cuda_unit_test(reduce_atomic)
 carbon_add_cuda_unit_test(reduce_fused_stencil)
 carbon_add_cuda_unit_test(reduce_scalar_read)
 carbon_add_cuda_unit_test(render_density)
+carbon_add_cuda_unit_test(render_fused_stencil)
 carbon_add_cuda_unit_test(render_surfel)
 carbon_add_cuda_unit_test(render_ray_march)
 carbon_add_cuda_unit_test(render_ray_march_sparse)
@@ -371,6 +372,12 @@ carbon_add_cuda_unit_test(native_io)
 # round-trip and a Dense -> DenseDisg cross-family read into the same global_extent.
 carbon_add_cuda_unit_test(native_io_disg)
 carbon_add_cuda_unit_test(checkpoint_dense)
+# Checkpoints on the other grids: DenseDisg (native file, GPU-count relayout), sparse Block and
+# the Mgrid tower (canonical brick order, topology check, bin / npy / npz, single-level save,
+# load_block / load_mgrid rebuild on a different GPU count).
+carbon_add_cuda_unit_test(checkpoint_dense_disg)
+carbon_add_cuda_unit_test(checkpoint_block)
+carbon_add_cuda_unit_test(checkpoint_mgrid)
 carbon_add_cuda_unit_test(hdf5_io)
 carbon_add_cuda_unit_test(nanovdb_io)
 carbon_add_cuda_unit_test(vtk_io)
@@ -380,6 +387,7 @@ carbon_add_cuda_unit_test(vtk_io)
 carbon_add_cuda_unit_test(dense_kernel)
 carbon_add_cuda_unit_test(partition_read)
 carbon_add_cuda_unit_test(partition_cursor)
+carbon_add_cuda_unit_test(stencil_halo_guard)
 carbon_add_cuda_unit_test(transfer_cuda)
 carbon_add_cuda_unit_test(integration)
 carbon_add_cuda_unit_test(partition_halo)
@@ -432,7 +440,9 @@ set(_carbon_multi_gpu_tests
   skeleton_scalar_pattern_multi_gpu
   skeleton_graph_executor
   mgrid_halo
+  stencil_halo_guard
   render_density
+  render_fused_stencil
   render_surfel
   render_ray_march
   render_ray_march_sparse)
@@ -578,6 +588,10 @@ if(CARBON_ENABLE_MPI AND MPI_FOUND)
   # CheckpointWriter::commit), per-rank shard layout (.bin.rankN), step / time
   # round-trip, and the global_extent-mismatch reader-ctor throw.
   carbon_add_mpi_cuda_test(checkpoint_dense_dist 2)
+  # Block / Mgrid checkpoints under MPI: per-rank payload + topology shards, the rank-0 global
+  # topology id, and load_block / load_mgrid reading every rank's topology shard.
+  carbon_add_mpi_cuda_test(checkpoint_block_dist 2)
+  carbon_add_mpi_cuda_test(checkpoint_mgrid_dist 2)
   # mgrid_dist: cross-rank (one-rank-per-GPU) MultiResBlock co-resident cross-level test.
   # Projects the coarsest z-cut down every level so a parent brick + all descendants share a
   # rank; verifies every owned cross-level read resolves locally (no halo / DistTransfer / NCCL
@@ -641,6 +655,7 @@ if(CARBON_ENABLE_PYTHON)
   carbon_add_py_test(pod_layout CPU)
   carbon_add_py_test(mgrid_activation CPU)
 
+  carbon_add_py_test(checkpoint)
   carbon_add_py_test(fields)
   carbon_add_py_test(kernel_array)
   carbon_add_py_test(kernel_axpy)

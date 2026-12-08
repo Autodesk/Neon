@@ -64,8 +64,9 @@ struct Geo {
   int64_t nx;
   int64_t nz;
 
+  template <typename I>
   [[nodiscard]] CARBON_HD auto
-  label(const carbon::int64_3d& g) const -> std::uint8_t {
+  label(const carbon::Integer3d<I>& g) const -> std::uint8_t {
     if (g.x == 0 || g.x == nx - 1) {
       return kWall;
     }

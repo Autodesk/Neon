@@ -78,16 +78,16 @@ requires dense_kernel_fn_for<F,
     __global__ void
     dense_grid_kernel(TypedSpan<Kind> span,
                       F fn) {
-  const int64_t ix = static_cast<int64_t>(blockIdx.x * blockDim.x + threadIdx.x);
-  const int64_t iy = static_cast<int64_t>(blockIdx.y * blockDim.y + threadIdx.y);
-  const int64_t iz = static_cast<int64_t>(blockIdx.z * blockDim.z + threadIdx.z);
+  const auto ix = static_cast<dense_index_t>(blockIdx.x * blockDim.x + threadIdx.x);
+  const auto iy = static_cast<dense_index_t>(blockIdx.y * blockDim.y + threadIdx.y);
+  const auto iz = static_cast<dense_index_t>(blockIdx.z * blockDim.z + threadIdx.z);
   const TypedSpan<Kind> local{span};
-  const int64_3d e = local.window_extent();
-  const int64_3d o = local.window_origin();
+  const dense_index_3d e = local.window_extent();
+  const dense_index_3d o = local.window_origin();
   if (ix >= e.x || iy >= e.y || iz >= e.z) {
     return;
   }
-  fn(local, Idx(o.x + ix, o.y + iy, o.z + iz));
+  fn(local, local.make_idx(o.x + ix, o.y + iy, o.z + iz));
 }
 
 /**
@@ -104,13 +104,13 @@ requires dense_kernel_fn_for<F,
                                  F fn) {
   const TypedSpan<StorageKind::Pencil> local{span};
   const PencilBoundaryLayout l = pencil_boundary_layout(local);
-  int64_3d c{};
+  dense_index_3d c{};
   if (!pencil_boundary_cell(l, blockIdx.x, blockIdx.y, blockIdx.z, threadIdx.x, threadIdx.y,
                             blockDim.x, blockDim.y, c)) {
     return;
   }
-  const int64_3d h = local.halo();
-  fn(local, Idx(h.x + c.x, h.y + c.y, h.z + c.z));
+  const dense_index_3d h = local.halo();
+  fn(local, local.make_idx(h.x + c.x, h.y + c.y, h.z + c.z));
 }
 
 /**
@@ -127,13 +127,13 @@ requires dense_kernel_fn_for<F,
                                 F fn) {
   const TypedSpan<StorageKind::Brick> local{span};
   const BrickBoundaryLayout l = brick_boundary_layout(local);
-  int64_3d c{};
+  dense_index_3d c{};
   if (!brick_boundary_cell(l, blockIdx.x, blockIdx.y, blockIdx.z, threadIdx.x, threadIdx.y,
                            blockDim.x, blockDim.y, c)) {
     return;
   }
-  const int64_3d h = local.halo();
-  fn(local, Idx(h.x + c.x, h.y + c.y, h.z + c.z));
+  const dense_index_3d h = local.halo();
+  fn(local, local.make_idx(h.x + c.x, h.y + c.y, h.z + c.z));
 }
 
 #endif

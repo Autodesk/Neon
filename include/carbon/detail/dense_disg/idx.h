@@ -8,6 +8,16 @@
 namespace carbon::detail::dense_disg {
 
 /**
+ * Per-axis index type, matching @c carbon::detail::dense::dense_index_t : extents, cell
+ * coordinates, neighbour candidates and global z. Memory offsets (@c offset_local_no_card
+ * and the pitch formula) stay @c int64_t ; widen every term to @c int64_t before multiplying.
+ * Grids whose per-axis values do not fit are rejected on the host when the @c Span is built
+ * (see @c Span::checked).
+ */
+using dense_index_t = std::int32_t;
+using dense_index_3d = Integer3d<dense_index_t>;
+
+/**
  * Local logical index for a CUDA thread / cell on a @b disaggregated dense grid. Mirrors
  * Neon's @c dIndex from @c Neon::domain::details::disaggregated::dGrid (under
  * @c Neon-disg/libNeonDomain/include/Neon/domain/details/dGridDisg/dIndex.h).
@@ -43,7 +53,7 @@ namespace carbon::detail::dense_disg {
  * read) matches Neon's design and keeps the per-cell device math branch-free.
  */
 class Idx {
-  int64_3d cell_{};
+  dense_index_3d cell_{};
   int64_t offset_local_no_card_{};
   int32_t region_first_z_{};
   int32_t region_z_dim_{};
@@ -60,9 +70,9 @@ public:
    * @param region_first_z First z-slab of the cell's region; see class docs.
    * @param region_z_dim Number of z-slabs in the cell's region; see class docs.
    */
-  CARBON_HD constexpr Idx(int64_t ix,
-                          int64_t iy,
-                          int64_t iz,
+  CARBON_HD constexpr Idx(dense_index_t ix,
+                          dense_index_t iy,
+                          dense_index_t iz,
                           int64_t offset_local_no_card,
                           int32_t region_first_z,
                           int32_t region_z_dim) noexcept
@@ -75,7 +85,7 @@ public:
 
   /** Local extent holding @c (ix, iy, iz). */
   [[nodiscard]] CARBON_HD constexpr auto
-  cell() const noexcept -> int64_3d {
+  cell() const noexcept -> dense_index_3d {
     return cell_;
   }
 
@@ -97,5 +107,8 @@ public:
     return region_z_dim_;
   }
 };
+
+static_assert(sizeof(Idx) == 32,
+              "dense_disg::Idx is cell (int32_3d) + int64 offset + two int32 region fields");
 
 }  // namespace carbon::detail::dense_disg

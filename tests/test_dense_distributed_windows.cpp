@@ -49,9 +49,11 @@ std::string g_ctx;
     }                                                                                     \
   } while (0)
 
+template <typename A,
+          typename B>
 auto
-eq3(const int64_3d& a,
-    const int64_3d& b) -> bool {
+eq3(const carbon::Integer3d<A>& a,
+    const carbon::Integer3d<B>& b) -> bool {
   return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
@@ -71,9 +73,10 @@ struct Visits {
   int64_3d haloed;
   std::vector<int> count;
 
-  explicit Visits(const int64_3d& h)
+  template <typename I>
+  explicit Visits(const carbon::Integer3d<I>& h)
       : haloed(h),
-        count(static_cast<size_t>(h.x * h.y * h.z),
+        count(static_cast<size_t>(haloed.x * haloed.y * haloed.z),
               0) {}
 
   auto
@@ -90,7 +93,7 @@ auto
 legacy_cells(const dd::Span& span,
              DataView view) -> Visits {
   Visits v(span.haloed_extent());
-  const int64_3d e = span.iter_extent(view);
+  const auto e = span.iter_extent(view);
   for (int64_t iz = 0; iz < e.z; ++iz) {
     for (int64_t iy = 0; iy < e.y; ++iy) {
       for (int64_t ix = 0; ix < e.x; ++ix) {
@@ -118,8 +121,8 @@ window_cells(const dd::Span& span,
     CHECK(!w.empty());  // empty boxes must have been dropped
     volume += w.volume();
     const dd::Span s = span.with_window(w);
-    const int64_3d e = s.window_extent();
-    const int64_3d o = s.window_origin();
+    const int64_3d e(s.window_extent());
+    const int64_3d o(s.window_origin());
     for (int64_t iz = 0; iz < e.z; ++iz) {
       for (int64_t iy = 0; iy < e.y; ++iy) {
         for (int64_t ix = 0; ix < e.x; ++ix) {
@@ -142,13 +145,13 @@ pencil_launch_cells(const dd::Span& span,
   const dd::PencilBoundaryLayout l = dd::pencil_boundary_layout(span);
   const carbon::LaunchShape grid = dd::pencil_boundary_grid(l, block);
   CHECK(grid.volume() == 0U || grid.z == static_cast<std::uint32_t>(dd::pencil_boundary_slices(l)));
-  const int64_3d h = span.halo();
+  const int64_3d h(span.halo());
   for (std::uint32_t bz = 0; bz < grid.z; ++bz) {
     for (std::uint32_t by = 0; by < grid.y; ++by) {
       for (std::uint32_t bx = 0; bx < grid.x; ++bx) {
         for (std::uint32_t ty = 0; ty < block.y; ++ty) {
           for (std::uint32_t tx = 0; tx < block.x; ++tx) {
-            int64_3d c{};
+            dd::dense_index_3d c{};
             if (dd::pencil_boundary_cell(l, bx, by, bz, tx, ty, block.x, block.y, c)) {
               v.at(h.x + c.x, h.y + c.y, h.z + c.z) += 1;
             }
@@ -167,8 +170,9 @@ check_pencil_launch(const int64_3d& owned,
                     const int64_3d& halo) {
   const int64_3d haloed{owned.x + 2 * halo.x, owned.y + 2 * halo.y, owned.z + 2 * halo.z};
   const int64_3d global{owned.x * 2, owned.y * 2, owned.z * 2};
-  const dd::Span span(haloed, global, haloed.x * haloed.y, int64_3d{0, 0, 0}, halo,
-                      BoundaryModeDistributed::Open, /*legacy_slab=*/false);
+  const dd::Span span =
+      dd::Span::checked(haloed, global, haloed.x * haloed.y, int64_3d{0, 0, 0}, halo,
+                        BoundaryModeDistributed::Open, /*legacy_slab=*/false);
   g_ctx = describe(owned, halo, false);
   CHECK(span.storage_kind() == dd::StorageKind::Pencil);
   CHECK(!dd::uses_pencil_boundary_launch(span, carbon::LaunchShape{32U, 4U, 2U}));
@@ -197,13 +201,13 @@ brick_launch_cells(const dd::Span& span,
   const dd::BrickBoundaryLayout l = dd::brick_boundary_layout(span);
   const carbon::LaunchShape grid = dd::brick_boundary_grid(l, block);
   CHECK(grid.volume() == 0U || grid.z == static_cast<std::uint32_t>(dd::brick_boundary_slices(l)));
-  const int64_3d h = span.halo();
+  const int64_3d h(span.halo());
   for (std::uint32_t bz = 0; bz < grid.z; ++bz) {
     for (std::uint32_t by = 0; by < grid.y; ++by) {
       for (std::uint32_t bx = 0; bx < grid.x; ++bx) {
         for (std::uint32_t ty = 0; ty < block.y; ++ty) {
           for (std::uint32_t tx = 0; tx < block.x; ++tx) {
-            int64_3d c{};
+            dd::dense_index_3d c{};
             if (dd::brick_boundary_cell(l, bx, by, bz, tx, ty, block.x, block.y, c)) {
               v.at(h.x + c.x, h.y + c.y, h.z + c.z) += 1;
             }
@@ -226,8 +230,8 @@ check_brick_launch(const int64_3d& owned,
                                                      0}) {
   const int64_3d haloed{owned.x + 2 * halo.x, owned.y + 2 * halo.y, owned.z + 2 * halo.z};
   const int64_3d global{owned.x * 2, owned.y * 2, owned.z * 2};
-  const dd::Span span(haloed, global, haloed.x * haloed.y, offset, halo,
-                      BoundaryModeDistributed::Open, /*legacy_slab=*/false);
+  const dd::Span span = dd::Span::checked(haloed, global, haloed.x * haloed.y, offset, halo,
+                                          BoundaryModeDistributed::Open, /*legacy_slab=*/false);
   g_ctx = describe(owned, halo, false) + " brick";
   CHECK(span.storage_kind() == dd::StorageKind::Brick);
   CHECK(!dd::uses_brick_boundary_launch(span, carbon::LaunchShape{32U, 4U, 2U}));
@@ -254,8 +258,8 @@ check_span(const int64_3d& owned,
   g_ctx = describe(owned, halo, legacy_slab);
   const int64_3d haloed{owned.x + 2 * halo.x, owned.y + 2 * halo.y, owned.z + 2 * halo.z};
   const int64_3d global{owned.x * 2, owned.y * 2, owned.z * 2};
-  const dd::Span span(haloed, global, haloed.x * haloed.y, int64_3d{0, 0, 0}, halo,
-                      BoundaryModeDistributed::Open, legacy_slab);
+  const dd::Span span = dd::Span::checked(haloed, global, haloed.x * haloed.y, int64_3d{0, 0, 0},
+                                          halo, BoundaryModeDistributed::Open, legacy_slab);
 
   // Default window = Standard window = all owned cells.
   CHECK(eq3(span.window_origin(), halo));
@@ -265,7 +269,7 @@ check_span(const int64_3d& owned,
 
   // with_window changes only the window.
   {
-    const dd::ViewWindow w{int64_3d{1, 2, 3}, int64_3d{4, 5, 6}};
+    const dd::ViewWindow w{dd::dense_index_3d{1, 2, 3}, dd::dense_index_3d{4, 5, 6}};
     const dd::Span t = span.with_window(w);
     CHECK(eq3(t.window_origin(), w.origin) && eq3(t.window_extent(), w.extent));
     CHECK(eq3(t.haloed_extent(), span.haloed_extent()) && eq3(t.halo(), span.halo()));

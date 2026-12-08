@@ -908,7 +908,7 @@ struct DensitySplatCellFn {
     const float splat_density = density / (n_f * n_f * n_f);
 
     if constexpr (grid_has_dense_iteration_v<Grid>) {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       const float sp = span.spacing();
       const float32_3d origin = span.origin();
       for (int iz = 0; iz < n; ++iz) {
@@ -924,7 +924,7 @@ struct DensitySplatCellFn {
         }
       }
     } else {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       for (int iz = 0; iz < n; ++iz) {
         for (int iy = 0; iy < n; ++iy) {
           for (int ix = 0; ix < n; ++ix) {
@@ -966,6 +966,22 @@ struct DensitySplatCellFn {
  *
  * @p splat_sigma_px sets the screen-space Gaussian splat radius in pixels
  * ( @c 0 = single-pixel nearest-neighbour; @c 1.5 – @c 2 typical for anti-aliasing ).
+ * The Gaussian weights are not normalised: one sample deposits about
+ * @c 2·pi·sigma² times its density over the footprint.
+ *
+ * @p name labels the kernel in @ref Skeleton diagnostics ( @c export_dot , schedule dumps).
+ *
+ * <b>Fused stencil + render.</b> The per-cell callable may do arbitrary work before it
+ * returns the splat density, including reading neighbours with
+ * @c loader.read_stencil and writing other fields. A simulation step can therefore
+ * render a scalar it already holds in registers in the same launch: the loading lambda
+ * records the step's tokens (so a @ref Skeleton still auto-inserts its halo and orders it
+ * against neighbouring kernels) and the callable returns the scalar after writing the
+ * step's output. Under OCC the Internal and Boundary halves splat concurrently into the
+ * same framebuffer; the splat uses @c atomic_add , so that is safe. The framebuffer is not
+ * a tracked resource: run the skeleton, wait for it, then @ref DensityImage::combine and
+ * @ref DensityImage::clear before the next fused run.
+ * @c examples/wind_tunnel_fused_render.h does this for an LBM step.
  */
 template <typename Grid,
           typename DensityLoader>
@@ -977,7 +993,8 @@ make_density_kernel(const Grid& grid,
                     float32_3d block_origin = {},
                     float block_spacing = 1.0F,
                     int samples_per_axis = 1,
-                    float splat_sigma_px = 0.0F) -> Kernel;
+                    float splat_sigma_px = 0.0F,
+                    std::string name = {}) -> Kernel;
 
 /**
  * Build a compute @ref Kernel that splats near-surface voxels into @p image .

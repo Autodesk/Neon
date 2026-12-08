@@ -89,8 +89,9 @@ run_case(carbon::System& sys,
         const auto in = loader.read_stencil(a);
         const auto out = loader.write(b);
         return [in, out] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
-          const auto zp = in.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
-          const auto zm = in.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
+          constexpr auto kMode = carbon::BoundaryMode::PeriodicZ;
+          const auto zp = in.neighbour<kMode>(s, idx, carbon::int8_3d{0, 0, 1}, 0);
+          const auto zm = in.neighbour<kMode>(s, idx, carbon::int8_3d{0, 0, -1}, 0);
           out.write(s, idx, 0,
                     (zp.valid ? zp.value : -1.0e6F) + 2.0F * (zm.valid ? zm.value : -1.0e6F));
         };

@@ -55,6 +55,7 @@
 #include "d3q19.h"
 #include "d3q27.h"
 #include "lbm_kernels.h"
+#include "wind_tunnel_fused_render.h"
 
 #include <carbon/carbon.h>
 #include <carbon/dense.h>
@@ -69,12 +70,16 @@
 #include <carbon/system.h>
 #include <carbon/transfer.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -104,6 +109,39 @@ using carbon::bench::lbm::LbmParameters;
 using carbon::bench::lbm::make_compute_wall_mask_kernel;
 using carbon::bench::lbm::make_iteration_kernel;
 using carbon::bench::lbm::make_macroscopic_kernel;
+using carbon::examples::wind_tunnel::make_iteration_render_loader;
+using carbon::examples::wind_tunnel::make_population_render_loader;
+
+// Splat density for the --render-every frames: |u - u_inf| / ulb inside the wake clip box,
+// dropped below `threshold` so the free stream stays empty, scaled by `gain` so a fixed
+// DensityNormalize::Clamp01 range holds across frames.
+struct WakeSplatEpilogue {
+  carbon::float32_3d free_stream;
+  float inv_ulb;
+  float threshold;
+  float gain;
+  carbon::float32_3d clip_min;
+  carbon::float32_3d clip_max;
+
+  CARBON_HD auto
+  operator()(carbon::Dense::Span span,
+             carbon::Dense::Idx idx,
+             float /*rho*/,
+             float ux,
+             float uy,
+             float uz) const -> float {
+    const auto gc = span.global_location(idx);
+    const float x = static_cast<float>(gc.x);
+    const float y = static_cast<float>(gc.y);
+    const float z = static_cast<float>(gc.z);
+    if (x < clip_min.x || x > clip_max.x || y < clip_min.y || y > clip_max.y || z < clip_min.z ||
+        z > clip_max.z) {
+      return 0.0F;
+    }
+    const float s = carbon::render::speed_deviation({ux, uy, uz}, free_stream, inv_ulb);
+    return (s > threshold) ? s * gain : 0.0F;
+  }
+};
 
 #ifdef CARBON_HAVE_MPI_NCCL
 [[nodiscard]] auto
@@ -255,7 +293,7 @@ build_inout_bc_kernel(const carbon::Dense& dense,
   return dense.make_kernel([&field, global, u_max](carbon::KernelLoader& loader) {
     auto io = loader.read_write(field);
     return [io, global, u_max] CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-      const carbon::int64_3d gc = span.global_location(idx);
+      const auto gc = span.global_location(idx);
       if (gc.x == global.x - 1) {
         const carbon::int8_3d back{-1, 0, 0};
         float rho = 0.0F;
@@ -301,7 +339,7 @@ build_sdf_init_kernel(const carbon::Dense& dense,
     auto out = loader.write(sdf);
     return [out, cx, cy, radius]
            CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-             const carbon::int64_3d gc = span.global_location(idx);
+             const auto gc = span.global_location(idx);
              const float sp = span.spacing();
              const carbon::float32_3d origin = span.origin();
              const float px = origin.x + static_cast<float>(gc.x) * sp;
@@ -499,6 +537,13 @@ print_usage(const char* prog) -> void {
                "  --multi-gpu, --all-gpus   Partition the grid across every visible GPU\n"
                "                            (default: first GPU only). Same as\n"
                "                            CARBON_WT_MULTI_GPU=1.\n"
+               "  --render-every N          Render a wake frame every N iterations from a\n"
+               "                            fused LBM step + density splat (0 = off).\n"
+               "  --frame-prefix PREFIX     Frame path prefix (default \"wt_frame_\"); frames\n"
+               "                            are PREFIX00000.ppm, PREFIX00001.ppm, ...\n"
+               "  --render-bench K          After the solve, time K plain, fused, and\n"
+               "                            plain + separate-splat iterations and check that\n"
+               "                            the fused step matches the plain one.\n"
                "  --interactive             Open the desktop viewer (needs a display).\n"
 #ifdef CARBON_HAVE_VIEWER_WEB
                "  --web                     Serve the browser viewer on --port.\n"
@@ -509,6 +554,8 @@ print_usage(const char* prog) -> void {
                "Environment (grid / physics overrides):\n"
                "  CARBON_WT_NX, CARBON_WT_NY, CARBON_WT_NZ   Domain extent\n"
                "  CARBON_WT_PERT                             Spanwise seed amplitude\n"
+               "  CARBON_WT_ITERS                            Iteration count override\n"
+               "  CARBON_WT_RENDER_GAIN                      Multiplier on the frame gain\n"
                "  CARBON_WT_MULTI_GPU=1                      Same as --multi-gpu\n",
                prog);
   std::exit(EXIT_SUCCESS);
@@ -529,6 +576,9 @@ main(int argc,
   const std::string cp_out_path = "render_cp.ppm";
   bool interactive = false;
   bool want_multi_gpu = false;
+  int64_t render_every = 0;
+  std::string frame_prefix = "wt_frame_";
+  int64_t render_bench = 0;
 #ifdef CARBON_HAVE_VIEWER_WEB
   bool web = false;
   int web_port = 5000;
@@ -540,6 +590,12 @@ main(int argc,
       print_usage(argv[0]);
     } else if (arg == "--multi-gpu" || arg == "--all-gpus") {
       want_multi_gpu = true;
+    } else if (arg == "--render-every" && i + 1 < argc) {
+      render_every = std::max<int64_t>(0, std::atoll(argv[++i]));
+    } else if (arg == "--frame-prefix" && i + 1 < argc) {
+      frame_prefix = argv[++i];
+    } else if (arg == "--render-bench" && i + 1 < argc) {
+      render_bench = std::max<int64_t>(0, std::atoll(argv[++i]));
     } else if (arg == "--interactive") {
       interactive = true;
 #ifdef CARBON_HAVE_VIEWER_WEB
@@ -739,6 +795,139 @@ main(int argc,
   sk_ab.compile();
   sk_ba.compile();
 
+  constexpr int k_frame_w = 1920;
+  constexpr int k_frame_h = 1080;
+  constexpr int k_samples_per_axis = 2;
+  constexpr float k_splat_sigma_px = 1.75F;
+  // Top-down view (look along -z, the span): flow runs +x left-to-right, +y is
+  // up in frame, and the thin periodic span is integrated through — the classic
+  // 2D presentation of a von Kármán street. Aspect ~ 23R × 12R ≈ 16:9.
+  const float zmax = static_cast<float>(extent.z);
+  const carbon::float32_3d bounds_min{cx - 3.0F * radius, cy - 6.0F * radius, 0.0F};
+  const carbon::float32_3d bounds_max{cx + 20.0F * radius, cy + 6.0F * radius, zmax};
+
+  // Clip to the wake box so the inlet/outlet/far-field planes never contribute
+  // to the volume integral; the full span is kept.
+  const carbon::float32_3d clip_min{cx - 2.5F * radius, cy - 6.0F * radius, -1.0F};
+  const carbon::float32_3d clip_max{cx + 22.0F * radius, cy + 6.0F * radius, zmax + 1.0F};
+  const carbon::float32_3d free_stream{static_cast<float>(k_ulb), 0.0F, 0.0F};
+
+  // --render-every / --render-bench: a fused LBM step + wake splat replaces the plain step
+  // on render iterations, and a plain step + separate splat of the written populations is
+  // the unfused baseline the bench compares it against. Animation frames use a lighter
+  // resolution and a single-sample splat than the stills, so a frame costs little next to
+  // the step it rides on.
+  constexpr int k_anim_w = 960;
+  constexpr int k_anim_h = 540;
+  constexpr int k_anim_samples_per_axis = 1;
+  constexpr float k_anim_sigma_px = 1.0F;
+  // Above the ~5-7 % spanwise seed ripple, which otherwise fills the whole box for thousands
+  // of iterations.
+  constexpr float k_anim_threshold = 0.1F;
+  // A pixel sums every cell of its column through the span, each splatted over a Gaussian
+  // footprint of ~2·pi·sigma² pixels; pixels-per-cell² spreads it back out. Scale so a
+  // full-span deviation of one free-stream speed reaches the top of the Clamp01 range.
+  constexpr float k_anim_full_scale = 1.0F;
+  const bool want_fused = render_every > 0 || render_bench > 0;
+  std::optional<carbon::DensityImage> anim_image;
+  std::unique_ptr<carbon::Skeleton> sk_fused_ab;
+  std::unique_ptr<carbon::Skeleton> sk_fused_ba;
+  std::unique_ptr<carbon::Skeleton> sk_split_ab;
+  std::unique_ptr<carbon::Skeleton> sk_split_ba;
+  if (want_fused) {
+    const carbon::Camera anim_camera =
+        carbon::Camera::frame_bounds(bounds_min, bounds_max, {0.0F, 0.0F, 1.0F}, {0.0F, 1.0F, 0.0F},
+                                     0.785398F, k_anim_w, k_anim_h);
+    float px_lo = 0.0F;
+    float px_hi = 0.0F;
+    float py_unused = 0.0F;
+    float depth_unused = 0.0F;
+    (void)anim_camera.project_pixel({bounds_min.x, cy, 0.5F * zmax}, px_lo, py_unused,
+                                    depth_unused);
+    (void)anim_camera.project_pixel({bounds_max.x, cy, 0.5F * zmax}, px_hi, py_unused,
+                                    depth_unused);
+    const float px_per_cell = std::abs(px_hi - px_lo) / (bounds_max.x - bounds_min.x);
+    const float footprint_px = 2.0F * 3.14159265F * k_anim_sigma_px * k_anim_sigma_px;
+    float gain = (px_per_cell * px_per_cell) /
+                 (static_cast<float>(extent.z) * footprint_px * k_anim_full_scale);
+    if (const char* e = std::getenv("CARBON_WT_RENDER_GAIN"); e != nullptr) {
+      gain *= static_cast<float>(std::atof(e));
+    }
+    // Keep off the faces build_inout_bc_kernel rewrites after the step: the fused splat reads
+    // the pre-BC velocity there, the separate splat the post-BC one.
+    const carbon::float32_3d anim_clip_min{std::max(clip_min.x, 1.0F), std::max(clip_min.y, 1.0F),
+                                           clip_min.z};
+    const carbon::float32_3d anim_clip_max{std::min(clip_max.x, static_cast<float>(extent.x - 2)),
+                                           std::min(clip_max.y, static_cast<float>(extent.y - 2)),
+                                           clip_max.z};
+    const WakeSplatEpilogue epilogue{free_stream, 1.0F / ulb_f,  k_anim_threshold,
+                                     gain,        anim_clip_min, anim_clip_max};
+    anim_image.emplace(sys, k_anim_w, k_anim_h);
+    const auto fused = [&](carbon::Dense::Field<float, D3Q27::Q>& f_in,
+                           carbon::Dense::Field<float, D3Q27::Q>& f_out, const char* name) {
+      auto sk = std::make_unique<carbon::Skeleton>(sys);
+      sk->add(carbon::make_density_kernel(
+          dense, *anim_image, anim_camera,
+          make_iteration_render_loader<carbon::Dense, D3Q27, BgkCollision>(dense, f_in, f_out,
+                                                                           cells, params, epilogue),
+          {}, 1.0F, k_anim_samples_per_axis, k_anim_sigma_px, name));
+      sk->add(build_inout_bc_kernel<D3Q27>(dense, f_out, extent, ulb_f));
+      sk->compile();
+      return sk;
+    };
+    const auto split = [&](carbon::Dense::Field<float, D3Q27::Q>& f_in,
+                           carbon::Dense::Field<float, D3Q27::Q>& f_out, const char* step_name,
+                           const char* splat_name) {
+      auto sk = std::make_unique<carbon::Skeleton>(sys);
+      sk->add(make_iteration_kernel<carbon::Dense, D3Q27, BgkCollision>(dense, f_in, f_out, cells,
+                                                                        params, step_name));
+      sk->add(build_inout_bc_kernel<D3Q27>(dense, f_out, extent, ulb_f));
+      sk->add(carbon::make_density_kernel(
+          dense, *anim_image, anim_camera,
+          make_population_render_loader<carbon::Dense, D3Q27, float>(f_out, cells, epilogue), {},
+          1.0F, k_anim_samples_per_axis, k_anim_sigma_px, splat_name));
+      sk->compile();
+      return sk;
+    };
+    sk_fused_ab = fused(pop_a, pop_b, "wt_step_render_ab");
+    sk_fused_ba = fused(pop_b, pop_a, "wt_step_render_ba");
+    sk_split_ab = split(pop_a, pop_b, "wt_step_ab", "wt_splat_b");
+    sk_split_ba = split(pop_b, pop_a, "wt_step_ba", "wt_splat_a");
+    anim_image->clear(stream);
+    stream.wait();
+    CARBON_LOG_INFO(
+        "render_wind_tunnel: fused render {}x{} ({:.3f} px/cell) gain={:.4g} every={} bench={}",
+        k_anim_w, k_anim_h, px_per_cell, gain, render_every, render_bench);
+  }
+
+  double frame_host_ms = 0.0;
+  int64_t frames_written = 0;
+  float frame_peak = 0.0F;
+  // Folds the fused step's splat on the host, writes it, and re-arms the framebuffer. The
+  // clear is drained here so the next fused run, on the skeleton anchor stream, cannot
+  // splat into a framebuffer that is still being zeroed.
+  const auto write_frame = [&]() -> bool {
+    const auto t0 = std::chrono::steady_clock::now();
+    anim_image->combine(stream);
+    anim_image->clear(stream);
+    stream.wait();
+    for (float v : anim_image->host_frame()) {
+      frame_peak = std::max(frame_peak, v);
+    }
+    char suffix[32];
+    std::snprintf(suffix, sizeof(suffix), "%05lld.ppm", static_cast<long long>(frames_written));
+    const std::string path = frame_prefix + suffix;
+    if (!anim_image->write_ppm(path, {0.05F, 0.12F, 0.40F}, {1.0F, 1.0F, 1.0F},
+                               carbon::DensityNormalize::Clamp01)) {
+      CARBON_LOG_ERROR("render_wind_tunnel: failed to write {}", path);
+      return false;
+    }
+    ++frames_written;
+    frame_host_ms +=
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return true;
+  };
+
   CARBON_LOG_INFO(
       "render_wind_tunnel: LBM D3Q27+BGK N={}x{}x{} Re={:.1f} u_max={:.4g} "
       "nu={:.5g} omega={:.4g} passes={:.1f} iters={}",
@@ -749,12 +938,135 @@ main(int argc,
   // sat on independent streams with nothing between them, and iteration N+1's
   // cross-GPU halo peer-copy could read a population iteration N was still writing —
   // which blew up a thick-span 3D wake on > 1 GPU.)
+  const auto solve_t0 = std::chrono::steady_clock::now();
   for (int64_t it = 0; it < k_iters; ++it) {
-    carbon::Skeleton& sk = (it % 2 == 0) ? sk_ab : sk_ba;
+    const bool even = (it % 2 == 0);
+    if (render_every > 0 && it % render_every == 0) {
+      carbon::Skeleton& sk = even ? *sk_fused_ab : *sk_fused_ba;
+      sk.run();
+      sk.wait();
+      if (!write_frame()) {
+        return EXIT_FAILURE;
+      }
+      continue;
+    }
+    carbon::Skeleton& sk = even ? sk_ab : sk_ba;
     sk.run();
   }
   sk_ab.wait();
   sk_ba.wait();
+  if (render_every > 0) {
+    const double solve_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - solve_t0)
+            .count();
+    CARBON_LOG_INFO(
+        "render_wind_tunnel: solve {:.1f} ms, {} frames ({}*.ppm), host combine+write {:.1f} ms "
+        "({:.2f} ms/frame), frame peak {:.3g} (Clamp01 saturates at 1)",
+        solve_ms, frames_written, frame_prefix, frame_host_ms,
+        frames_written > 0 ? frame_host_ms / static_cast<double>(frames_written) : 0.0, frame_peak);
+  }
+
+  if (render_bench > 0) {
+    const int64_t n = render_bench + (render_bench % 2);
+    const auto time_steps = [&](carbon::Skeleton& even, carbon::Skeleton& odd) -> double {
+      for (int w = 0; w < 2; ++w) {
+        ((w % 2 == 0) ? even : odd).run();
+      }
+      even.wait();
+      odd.wait();
+      const auto t0 = std::chrono::steady_clock::now();
+      for (int64_t i = 0; i < n; ++i) {
+        ((i % 2 == 0) ? even : odd).run();
+      }
+      even.wait();
+      odd.wait();
+      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                 .count() /
+             static_cast<double>(n);
+    };
+    const double plain_ms = time_steps(sk_ab, sk_ba);
+    const double fused_ms = time_steps(*sk_fused_ab, *sk_fused_ba);
+    anim_image->clear(stream);
+    stream.wait();
+    const double split_ms = time_steps(*sk_split_ab, *sk_split_ba);
+    anim_image->clear(stream);
+    stream.wait();
+
+    constexpr int k_combine_reps = 5;
+    const auto combine_t0 = std::chrono::steady_clock::now();
+    for (int r = 0; r < k_combine_reps; ++r) {
+      anim_image->combine(stream);
+      anim_image->clear(stream);
+      stream.wait();
+    }
+    const double combine_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - combine_t0)
+            .count() /
+        k_combine_reps;
+
+    // One step from the same pop_a through both paths: f_out must agree (the fused body is a
+    // copy of the benchmark's), and the two frames differ only where the BC kernel rewrites
+    // cells after the fused splat has already read their pre-BC velocity.
+    const auto download_pop_b = [&]() -> std::vector<float> {
+      carbon::Transfer<float>(sys, pop_b.gpu_buffers(), pop_b.cpu_buffers())(stream);
+      stream.wait();
+      int64_t z0 = 0;
+      int64_t z1 = 0;
+      return gather_owned<D3Q27::Q>(dense, pop_b, z0, z1);
+    };
+    sk_fused_ab->run();
+    sk_fused_ab->wait();
+    const std::vector<float> fused_b = download_pop_b();
+    anim_image->combine(stream);
+    const std::vector<float> fused_frame = anim_image->host_frame();
+    anim_image->clear(stream);
+    stream.wait();
+    sk_split_ab->run();
+    sk_split_ab->wait();
+    const std::vector<float> split_b = download_pop_b();
+    anim_image->combine(stream);
+    const std::vector<float> split_frame = anim_image->host_frame();
+    anim_image->clear(stream);
+    stream.wait();
+    sk_ba.run();
+    sk_ba.wait();
+
+    double pop_max_diff = 0.0;
+    int64_t pop_mismatches = 0;
+    for (size_t i = 0; i < fused_b.size(); ++i) {
+      const double d = std::abs(static_cast<double>(fused_b[i]) - static_cast<double>(split_b[i]));
+      pop_max_diff = std::max(pop_max_diff, d);
+      pop_mismatches += (d != 0.0) ? 1 : 0;
+    }
+    double frame_peak_ref = 0.0;
+    double frame_max_diff = 0.0;
+    double frame_sum_diff = 0.0;
+    for (size_t i = 0; i < split_frame.size(); ++i) {
+      frame_peak_ref = std::max(frame_peak_ref, static_cast<double>(split_frame[i]));
+      const double d =
+          std::abs(static_cast<double>(fused_frame[i]) - static_cast<double>(split_frame[i]));
+      frame_max_diff = std::max(frame_max_diff, d);
+      frame_sum_diff += d;
+    }
+    const double frame_mean_diff =
+        split_frame.empty() ? 0.0 : frame_sum_diff / static_cast<double>(split_frame.size());
+
+    CARBON_LOG_INFO(
+        "render_wind_tunnel: render bench over {} iterations ({} GPU(s)): plain step {:.3f} ms, "
+        "fused step+splat {:.3f} ms, plain step + separate splat {:.3f} ms, host combine "
+        "{:.3f} ms/frame",
+        n, sys.gpu_group().size(), plain_ms, fused_ms, split_ms, combine_ms);
+    CARBON_LOG_INFO(
+        "render_wind_tunnel: per rendered frame, fused saves {:.3f} ms vs separate splat "
+        "({:.1f}% of a plain step); render cost over plain: fused {:.3f} ms, separate {:.3f} ms",
+        split_ms - fused_ms, 100.0 * (split_ms - fused_ms) / plain_ms, fused_ms - plain_ms,
+        split_ms - plain_ms);
+    CARBON_LOG_INFO(
+        "render_wind_tunnel: fused vs plain f_out: max |diff| {:.3g}, {} of {} values differ; "
+        "frame: peak {:.4g}, max |diff| {:.3g}, mean |diff| {:.3g}",
+        pop_max_diff, pop_mismatches, fused_b.size(), frame_peak_ref, frame_max_diff,
+        frame_mean_diff);
+  }
 
   // After k_iters (even), the freshest populations live in pop_a. Extract the
   // macroscopic velocity magnitude field for rendering.
@@ -830,7 +1142,7 @@ main(int argc,
           const auto field = loader.read(density);
           return [field, ref_x0, ref_x1]
                  CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                   const carbon::int64_3d gc = span.global_location(idx);
+                   const auto gc = span.global_location(idx);
                    const float x = static_cast<float>(gc.x);
                    return (x < ref_x0 || x > ref_x1) ? 0.0F : field.read(span, idx, 0);
                  };
@@ -862,7 +1174,7 @@ main(int argc,
           const auto field = loader.read(qpos);
           return [field, wake_x0, wake_x1, wake_y0, wake_y1, wake_z0, wake_z1]
                  CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                   const carbon::int64_3d gc = span.global_location(idx);
+                   const auto gc = span.global_location(idx);
                    const float x = static_cast<float>(gc.x);
                    const float y = static_cast<float>(gc.y);
                    const float z = static_cast<float>(gc.z);
@@ -879,22 +1191,6 @@ main(int argc,
     q_wake_max = q_pos_max.host_value();
     CARBON_LOG_INFO("render_wind_tunnel: Q+ wake max={:.6g}", q_wake_max);
   }
-
-  constexpr int k_frame_w = 1920;
-  constexpr int k_frame_h = 1080;
-  constexpr int k_samples_per_axis = 2;
-  constexpr float k_splat_sigma_px = 1.75F;
-  // Top-down view (look along -z, the span): flow runs +x left-to-right, +y is
-  // up in frame, and the thin periodic span is integrated through — the classic
-  // 2D presentation of a von Kármán street. Aspect ~ 23R × 12R ≈ 16:9.
-  const float zmax = static_cast<float>(extent.z);
-  const carbon::float32_3d bounds_min{cx - 3.0F * radius, cy - 6.0F * radius, 0.0F};
-  const carbon::float32_3d bounds_max{cx + 20.0F * radius, cy + 6.0F * radius, zmax};
-
-  // Clip to the wake box so the inlet/outlet/far-field planes never contribute
-  // to the volume integral; the full span is kept.
-  const carbon::float32_3d clip_min{cx - 2.5F * radius, cy - 6.0F * radius, -1.0F};
-  const carbon::float32_3d clip_max{cx + 22.0F * radius, cy + 6.0F * radius, zmax + 1.0F};
 
   carbon::RayMarchImage vel_image(sys, k_frame_w, k_frame_h);
   carbon::RayMarchImage q_image(sys, k_frame_w, k_frame_h);
@@ -962,7 +1258,6 @@ main(int argc,
   // red over the shoulders where it was accelerated around the body. Rendering |u| instead
   // spends most of the colour range on the free stream and leaves the two signs
   // indistinguishable.
-  const carbon::float32_3d free_stream{static_cast<float>(k_ulb), 0.0F, 0.0F};
   carbon::RayMarchOptions wake_opts{};
   wake_opts.step_size = 0.0F;
   wake_opts.max_steps = 512;
@@ -1023,7 +1318,7 @@ main(int argc,
           return [rho, cx, cy, radius, k_cp_scale,
                   rho_inf] CARBON_HD(carbon::Dense::Span span,
                                      carbon::Dense::Idx idx) -> carbon::SurfelSample {
-            const carbon::int64_3d gc = span.global_location(idx);
+            const auto gc = span.global_location(idx);
             const float px = static_cast<float>(gc.x) + 0.5F - cx;
             const float py = static_cast<float>(gc.y) + 0.5F - cy;
             const float r = std::sqrt(px * px + py * py);
@@ -1093,7 +1388,7 @@ main(int argc,
             const auto field = loader.read(velocity);
             return [field, inv_ulb, clip_min, clip_max, want_wake, free_stream]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float x = static_cast<float>(gc.x);
                      const float y = static_cast<float>(gc.y);
                      const float z = static_cast<float>(gc.z);
@@ -1124,7 +1419,7 @@ main(int argc,
             const auto field = loader.read(qpos);
             return [field, cx, cy, radius, q_gain, q_clip_min, q_clip_max]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float x = static_cast<float>(gc.x);
                      const float y = static_cast<float>(gc.y);
                      const float z = static_cast<float>(gc.z);
@@ -1218,7 +1513,7 @@ main(int argc,
             const auto field = loader.read(qpos);
             return [field, cx, cy, radius, q_gain]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float dx = static_cast<float>(gc.x) - cx;
                      const float dy = static_cast<float>(gc.y) - cy;
                      if (dx * dx + dy * dy < radius * radius) {
@@ -1250,7 +1545,7 @@ main(int argc,
             const auto field = loader.read(qpos);
             return [field, cx, cy, radius, q_gain]
                    CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> float {
-                     const carbon::int64_3d gc = span.global_location(idx);
+                     const auto gc = span.global_location(idx);
                      const float dx = static_cast<float>(gc.x) - cx;
                      const float dy = static_cast<float>(gc.y) - cy;
                      if (dx * dx + dy * dy < radius * radius) {

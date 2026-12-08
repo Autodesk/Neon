@@ -361,6 +361,20 @@ CARBON_API void
 validate_native_header(const NativeFileHeader& hdr,
                        const DenseDisg& dense_disg);
 
+/**
+ * As @ref validate_native_header , but a single-process file and grid that both cover the
+ * whole z range may differ in slab count: the payload is component-major then global z
+ * order, so the bytes do not depend on how the slabs were cut. Used by the checkpoint
+ * reader so a checkpoint written on N GPUs loads on any GPU count.
+ */
+CARBON_API void
+validate_native_header_relayout(const NativeFileHeader& hdr,
+                                const Dense& dense);
+
+CARBON_API void
+validate_native_header_relayout(const NativeFileHeader& hdr,
+                                const DenseDisg& dense_disg);
+
 }  // namespace detail
 
 /**

@@ -70,9 +70,9 @@ launch_disg_grid(const ::carbon::DenseDisg& grid,
 
   try {
     queue.parallel_for(sycl::nd_range<3>{global, local}, [=](sycl::nd_item<3> it) {
-      const int64_t ix = static_cast<int64_t>(it.get_global_id(2));
-      const int64_t iy = static_cast<int64_t>(it.get_global_id(1));
-      const int64_t iz = static_cast<int64_t>(it.get_global_id(0));
+      const dense_index_t ix = static_cast<dense_index_t>(it.get_global_id(2));
+      const dense_index_t iy = static_cast<dense_index_t>(it.get_global_id(1));
+      const dense_index_t iz = static_cast<dense_index_t>(it.get_global_id(0));
       const ValidatedIdx r = span.set_and_validate(view, ix, iy, iz);
       if (!r.valid) {
         return;

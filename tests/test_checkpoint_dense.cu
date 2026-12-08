@@ -248,6 +248,32 @@ main() {
     return 1;
   }
 
+  // 4b. Relayout: the checkpoint written over every GPU loads into the same extent on one GPU.
+  {
+    auto devices = carbon::get_all_devices();
+    devices.erase(devices.begin() + 1, devices.end());
+    carbon::System sys1(carbon::detail::GpuGroup{std::move(devices)});
+    carbon::Stencil stencil1(std::vector<carbon::int32_3d>{{0, 0, -1}, {0, 0, 1}},
+                             /*remove_center=*/true);
+    carbon::Dense dense1(sys1, global, std::move(stencil1));
+    auto scalar1 = dense1.newField<float, 1>(carbon::MemorySide::Host);
+    auto vec1 = dense1.newField<std::int32_t, 3>(carbon::MemorySide::Host);
+    fill_halo_sentinel_n(scalar1, static_cast<float>(kSentinel));
+    fill_halo_sentinel_n(vec1, static_cast<std::int32_t>(kSentinel));
+    try {
+      carbon::CheckpointReader r1(dir.string(), dense1);
+      r1.load("rho", scalar1);
+      r1.load("u", vec1);
+    } catch (const std::exception& e) {
+      CARBON_LOG_ERROR("test_checkpoint_dense: 1-GPU relayout load failed: {}", e.what());
+      return 1;
+    }
+    if (verify_scalar(dense1, scalar1) + verify_vec(dense1, vec1) > 0U) {
+      CARBON_LOG_ERROR("test_checkpoint_dense: mismatches after the {}->1 GPU relayout", n_gpus);
+      return 1;
+    }
+  }
+
   // 5a. Missing field name -> std::out_of_range.
   {
     auto missing = dense.newField<float, 1>(carbon::MemorySide::Host);

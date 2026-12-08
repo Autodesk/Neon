@@ -96,7 +96,7 @@ count_violations(const MGrid& mgrid,
         return [tower, level] CARBON_HD(Span span, Idx idx) -> int64_t {
           int64_t bad = 0;
           const auto& loc = tower.level_locator[level];
-          const carbon::int64_3d gc = span.global_location(idx);
+          const auto gc = span.global_location(idx);
           const carbon::float32_3d centre = loc.voxel_centre(gc);
 
           const auto by_voxel = loc.locate(span, gc);
@@ -156,7 +156,7 @@ count_level_selection_errors(const MGrid& mgrid,
       [&mgrid, coarse, refined_x_end, spacing](carbon::KernelLoader& loader) {
         const Tower tower = mgrid.locator(loader.relative_gpu_id(), kWorldOrigin, kBaseSpacing);
         return [tower, coarse, refined_x_end, spacing] CARBON_HD(Span span, Idx idx) -> int64_t {
-          const carbon::int64_3d gc = span.global_location(idx);
+          const auto gc = span.global_location(idx);
           const carbon::float32_3d centre = tower.level_locator[coarse].voxel_centre(gc);
 
           // Finest-level voxel column this coarse cell's centre falls in.

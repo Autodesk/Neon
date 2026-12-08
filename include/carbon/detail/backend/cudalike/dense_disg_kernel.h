@@ -43,9 +43,9 @@ requires disg_kernel_fn<F> __global__ void
 disg_grid_kernel(Span span,
                  ::carbon::DataView view,
                  F fn) {
-  const int64_t ix = static_cast<int64_t>(blockIdx.x * blockDim.x + threadIdx.x);
-  const int64_t iy = static_cast<int64_t>(blockIdx.y * blockDim.y + threadIdx.y);
-  const int64_t iz = static_cast<int64_t>(blockIdx.z * blockDim.z + threadIdx.z);
+  const dense_index_t ix = static_cast<dense_index_t>(blockIdx.x * blockDim.x + threadIdx.x);
+  const dense_index_t iy = static_cast<dense_index_t>(blockIdx.y * blockDim.y + threadIdx.y);
+  const dense_index_t iz = static_cast<dense_index_t>(blockIdx.z * blockDim.z + threadIdx.z);
   const ValidatedIdx r = span.set_and_validate(view, ix, iy, iz);
   if (!r.valid) {
     return;

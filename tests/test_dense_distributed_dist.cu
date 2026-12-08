@@ -185,6 +185,7 @@ run_halo_once(carbon::System& sys,
               BoundaryModeDistributed mode,
               const char* label,
               const int64_3d& global,
+              bool packed,
               carbon::StencilSemantic semantic = carbon::StencilSemantic::Standard) -> bool {
   const int32_3d dims = pg.dims();
   const int32_3d coords = pg.coords_of(rank);
@@ -216,10 +217,10 @@ run_halo_once(carbon::System& sys,
 
   DenseDistributed grid = make_grid(sys, global, pg, stencil, mode);
   const auto& span = grid.spans()[0];
-  const int64_3d halo = span.halo();
-  const int64_3d owned = span.logic_extent();
-  const int64_3d haloed = span.haloed_extent();
-  const int64_3d offset = span.offset();
+  const int64_3d halo(span.halo());
+  const int64_3d owned(span.logic_extent());
+  const int64_3d haloed(span.haloed_extent());
+  const int64_3d offset(span.offset());
 
   const auto same = [](const int64_3d& a, const int64_3d& b) -> bool {
     return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -250,7 +251,7 @@ run_halo_once(carbon::System& sys,
     for (int64_t z = 0; z < haloed.z; ++z) {
       for (int64_t y = 0; y < haloed.y; ++y) {
         for (int64_t x = 0; x < haloed.x; ++x) {
-          const int64_3d g = span.global_location(span.make_idx(x, y, z));
+          const auto g = span.global_location(span.make_idx(x, y, z));
           const int64_t off = z * pitch + y * haloed.x + x;
           for (int c = 0; c < Components; ++c) {
             h[c * per_comp + off] = is_owned_cell(x, y, z) ? encode(g.x, g.y, g.z, c) : kSentinel;
@@ -272,15 +273,48 @@ run_halo_once(carbon::System& sys,
     return false;
   }
 
+  // A periodic axis with one process coordinate wraps onto this rank itself. The run-based path
+  // copies each of its halo runs within the buffer, once per received component; the packed path
+  // carries the wrap in its packed faces. X and Y faces are always packed, a Z face only with
+  // several components or under the direct exchange.
+  const auto on_axis = [](const auto& v, Axis axis) -> int64_t {
+    return axis == Axis::X ? v.x : (axis == Axis::Y ? v.y : v.z);
+  };
+  const bool direct = packed && g_halo_exchange == carbon::HaloExchangeMode::Direct &&
+                      (halo.x > 0 || (halo.y > 0 && halo.z > 0));
+  size_t expected_pairs = 0;
+  for (const Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
+    const bool self_wrap =
+        carbon::is_periodic(mode, axis) && on_axis(dims, axis) == 1 && on_axis(halo, axis) > 0;
+    const bool axis_packed = packed && (axis != Axis::Z || Components > 1 || direct);
+    if (!self_wrap || axis_packed) {
+      continue;
+    }
+    const int64_t runs_per_side =
+        axis == Axis::X ? haloed.y * haloed.z : (axis == Axis::Y ? haloed.z : 1);
+    for (const bool upper : {false, true}) {
+      for (int c = 0; c < Components; ++c) {
+        const int64_t v = on_axis(stencil.points()[static_cast<size_t>(c)], axis);
+        const bool received =
+            semantic == carbon::StencilSemantic::Standard ||
+            (semantic == carbon::StencilSemantic::LatticeDistributed ? v != 0
+                                                                     : (upper ? v < 0 : v > 0));
+        if (received) {
+          expected_pairs += static_cast<size_t>(runs_per_side);
+        }
+      }
+    }
+  }
+
   carbon::HaloDistributed<int, Components> exchange(field, stencil, semantic);
   // A multi-rank layout always needs cross-rank transfers (X/Y faces fan out into several runs, so
   // the exact count is geometry dependent; correctness is enforced by the cell comparison below).
-  if (exchange.pair_count() != 0U || exchange.dist_entry_count() == 0U ||
+  if (exchange.pair_count() != expected_pairs || exchange.dist_entry_count() == 0U ||
       (exchange.dist_entry_count() % 2U) != 0U) {
     CARBON_LOG_ERROR(
-        "test_dense_distributed_dist[{}]: pair_count={} dist_entry_count={} (want 0 and a "
+        "test_dense_distributed_dist[{}]: pair_count={} dist_entry_count={} (want {} and a "
         "non-zero even count)",
-        label, exchange.pair_count(), exchange.dist_entry_count());
+        label, exchange.pair_count(), exchange.dist_entry_count(), expected_pairs);
     return false;
   }
   try {
@@ -315,7 +349,7 @@ run_halo_once(carbon::System& sys,
   for (int64_t z = 0; z < haloed.z; ++z) {
     for (int64_t y = 0; y < haloed.y; ++y) {
       for (int64_t x = 0; x < haloed.x; ++x) {
-        const int64_3d g = span.global_location(span.make_idx(x, y, z));
+        const auto g = span.global_location(span.make_idx(x, y, z));
         int64_t wx = 0;
         int64_t wy = 0;
         int64_t wz = 0;
@@ -398,7 +432,7 @@ run_halo(carbon::System& sys,
     const std::string tagged =
         label + "/c" + std::to_string(Components) + (pack ? "/packed" : "/runs") +
         (semantic == carbon::StencilSemantic::LatticeDistributed ? "/lattice-distributed" : "");
-    ok = run_halo_once<Components>(sys, rank, pg, mode, tagged.c_str(), global, semantic);
+    ok = run_halo_once<Components>(sys, rank, pg, mode, tagged.c_str(), global, pack, semantic);
     if (!ok) {
       break;
     }
@@ -425,9 +459,9 @@ run_stencil(carbon::System& sys,
             const int64_3d& global) -> bool {
   DenseDistributed grid = make_grid(sys, global, pg, six_point(), mode);
   const auto& span = grid.spans()[0];
-  const int64_3d halo = span.halo();
-  const int64_3d owned = span.logic_extent();
-  const int64_3d haloed = span.haloed_extent();
+  const int64_3d halo(span.halo());
+  const int64_3d owned(span.logic_extent());
+  const int64_3d haloed(span.haloed_extent());
   const int64_t pitch = span.xy_slab_elements();
 
   auto in = grid.newField<int, 1>(carbon::MemorySide::HostDevice, "in");
@@ -442,7 +476,7 @@ run_stencil(carbon::System& sys,
     for (int64_t z = 0; z < haloed.z; ++z) {
       for (int64_t y = 0; y < haloed.y; ++y) {
         for (int64_t x = 0; x < haloed.x; ++x) {
-          const int64_3d g = span.global_location(span.make_idx(x, y, z));
+          const auto g = span.global_location(span.make_idx(x, y, z));
           const int64_t off = z * pitch + y * haloed.x + x;
           hi[off] = is_owned_cell(x, y, z) ? encode(g.x, g.y, g.z) : kSentinel;
           ho[off] = kSentinel;
@@ -514,7 +548,7 @@ run_stencil(carbon::System& sys,
   for (int64_t z = 0; z < owned.z; ++z) {
     for (int64_t y = 0; y < owned.y; ++y) {
       for (int64_t x = 0; x < owned.x; ++x) {
-        const int64_3d g = span.global_location(span.make_idx(halo.x + x, halo.y + y, halo.z + z));
+        const auto g = span.global_location(span.make_idx(halo.x + x, halo.y + y, halo.z + z));
         int want = 0;
         for (const auto& d : kDirs) {
           int64_t wx = 0;
@@ -565,9 +599,9 @@ run_vtk(carbon::System& sys,
   try {
     DenseDistributed grid = make_grid(sys, global, pg, six_point(), mode);
     const auto& span = grid.spans()[0];
-    const int64_3d halo = span.halo();
-    const int64_3d owned = span.logic_extent();
-    const int64_3d haloed = span.haloed_extent();
+    const int64_3d halo(span.halo());
+    const int64_3d owned(span.logic_extent());
+    const int64_3d haloed(span.haloed_extent());
     const int64_t pitch = span.xy_slab_elements();
     const int64_t per_comp = span.linear_storage_elements();
     constexpr int kComps = 3;
@@ -586,7 +620,7 @@ run_vtk(carbon::System& sys,
       for (int64_t z = 0; z < haloed.z; ++z) {
         for (int64_t y = 0; y < haloed.y; ++y) {
           for (int64_t x = 0; x < haloed.x; ++x) {
-            const int64_3d gl = span.global_location(span.make_idx(x, y, z));
+            const auto gl = span.global_location(span.make_idx(x, y, z));
             const int64_t off = z * pitch + y * haloed.x + x;
             for (int c = 0; c < kComps; ++c) {
               hf[c * per_comp + off] = is_owned_cell(x, y, z)
@@ -635,7 +669,7 @@ run_vtk(carbon::System& sys,
           break;
         }
       }
-      const int64_3d o0 = span.global_location(span.make_idx(halo.x, halo.y, halo.z));
+      const auto o0 = span.global_location(span.make_idx(halo.x, halo.y, halo.z));
       if (whole[0] != 0 || whole[1] != owned.x - 1 || whole[2] != 0 || whole[3] != owned.y - 1 ||
           whole[4] != 0 || whole[5] != owned.z - 1 || org[0] != o0.x || org[1] != o0.y ||
           org[2] != o0.z) {
@@ -684,7 +718,7 @@ run_vtk(carbon::System& sys,
     for (int64_t z = 0; z < haloed.z; ++z) {
       for (int64_t y = 0; y < haloed.y; ++y) {
         for (int64_t x = 0; x < haloed.x; ++x) {
-          const int64_3d gl = span.global_location(span.make_idx(x, y, z));
+          const auto gl = span.global_location(span.make_idx(x, y, z));
           const int64_t off = z * pitch + y * haloed.x + x;
           for (int c = 0; c < kComps; ++c) {
             const float want = is_owned_cell(x, y, z)

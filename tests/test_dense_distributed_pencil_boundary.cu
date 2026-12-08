@@ -124,9 +124,9 @@ run_case(carbon::System& sys,
     carbon::Transfer<int>(sys, count_split.gpu_buffers(), count_split.cpu_buffers())(stream);
     stream.wait();
 
-    const int64_3d halo = span.halo();
-    const int64_3d owned = span.logic_extent();
-    const int64_3d haloed = span.haloed_extent();
+    const int64_3d halo(span.halo());
+    const auto owned = span.logic_extent();
+    const auto haloed = span.haloed_extent();
     const int* hs = count_std.cpu_buffers()[0].data();
     const int* hp = count_split.cpu_buffers()[0].data();
     size_t bad = 0;

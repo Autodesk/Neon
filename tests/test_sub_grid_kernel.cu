@@ -30,9 +30,11 @@ using carbon::DataView;
 constexpr std::uint8_t kFace = 1;
 constexpr std::uint8_t kBall = 2;
 
+template <typename I,
+          typename J>
 [[nodiscard]] auto
-label_of(carbon::int64_3d g,
-         carbon::int64_3d ext) -> std::uint8_t {
+label_of(carbon::Integer3d<I> g,
+         carbon::Integer3d<J> ext) -> std::uint8_t {
   if (g.x == 0 || g.y == 0 || g.z == 0 || g.x == ext.x - 1 || g.y == ext.y - 1 ||
       g.z == ext.z - 1) {
     return kFace;
@@ -215,7 +217,7 @@ main() {
       for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
         for (int64_t y = 0; y < ext.y; ++y) {
           for (int64_t x = 0; x < ext.x; ++x) {
-            const carbon::Dense::Idx idx(carbon::int64_3d{x, y, z});
+            const carbon::Dense::Idx idx = span.make_idx(x, y, z);
             const int want = label_of(span.global_location(idx), ext) == kFace ? 7 : 0;
             expect(mp.read(span, idx, 0) == want, "scatter to parent field");
           }
@@ -248,7 +250,7 @@ main() {
     download(sys, zsum, stream);
     for (size_t g = 0; g < n_gpus; ++g) {
       for (int64_t lane = 0; lane < faces.count(g); ++lane) {
-        const carbon::int64_3d c = faces.global_location(g, lane);
+        const auto c = faces.global_location(g, lane);
         float want = 0.0F;
         if (c.z + 1 < ext.z) {
           want += value_of({c.x, c.y, c.z + 1});

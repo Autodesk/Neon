@@ -180,7 +180,7 @@ public:
   [[nodiscard]] auto
   global_location(size_t gpu,
                   int64_t lane) const -> int64_3d {
-    return st_().host_spans[gpu].global_location(parent_idx(gpu, lane));
+    return int64_3d(st_().host_spans[gpu].global_location(parent_idx(gpu, lane)));
   }
 
   /**

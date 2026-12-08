@@ -74,14 +74,15 @@ main() {
   for (size_t g = 0; g < gpu_n; ++g) {
     auto h_field = carbon::Cpu::buffer<std::uint32_t>(field_counts[g]);
     const carbon::Dense::Span& span = dense.spans()[g];
-    const carbon::int64_3d local = span.haloed_extent();
+    const auto local = span.haloed_extent();
     const int64_t plane = span.xy_slab_elements();
     const int64_t per_component = span.linear_storage_elements();
     for (int64_t c = 0; c < cardinality; ++c) {
       for (int64_t z = 0; z < local.z; ++z) {
         for (int64_t y = 0; y < local.y; ++y) {
           for (int64_t x = 0; x < local.x; ++x) {
-            const int64_t off = c * per_component + z * plane + y * local.x + x;
+            const int64_t off =
+                c * per_component + z * plane + static_cast<int64_t>(y) * local.x + x;
             h_field.data()[static_cast<size_t>(off)] = encoded_value(x, y, z + span.z_offset(), c);
           }
         }
@@ -128,10 +129,11 @@ main() {
         const carbon::Dense::Partition<std::uint32_t, 1> part(field_ptr);
         return [part, result_ptr] CARBON_HOST_DEVICE(carbon::Dense::Span span,
                                                      carbon::Dense::Idx idx) {
-          const carbon::int64_3d cell = idx.cell();
-          const carbon::int64_3d lim = span.logic_extent();
+          const auto cell = idx.cell();
+          const auto lim = span.logic_extent();
           const int64_t owned_z = cell.z - span.halo_z();
-          const int64_t out_off = owned_z * lim.x * lim.y + cell.y * lim.x + cell.x;
+          const int64_t out_off = static_cast<int64_t>(owned_z) * lim.x * lim.y +
+                                  static_cast<int64_t>(cell.y) * lim.x + cell.x;
 
           std::uint32_t ok = 1U;
           for (int c = 0; c < cardinality; ++c) {

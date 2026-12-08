@@ -81,9 +81,9 @@ main() {
                        haloed.z, logic.z);
       return 1;
     }
-    if (span.xy_slab_elements() != haloed.x * haloed.y) {
+    if (span.xy_slab_elements() != static_cast<int64_t>(haloed.x) * haloed.y) {
       CARBON_LOG_ERROR("test_partition_halo: gpu {} xy_slab_elements {} != haloed.x*haloed.y {}", g,
-                       span.xy_slab_elements(), haloed.x * haloed.y);
+                       span.xy_slab_elements(), static_cast<int64_t>(haloed.x) * haloed.y);
       return 1;
     }
   }
@@ -109,7 +109,7 @@ main() {
   for (size_t g = 0; g < gpu_n; ++g) {
     auto h_field = carbon::Cpu::buffer<std::uint32_t>(field_counts[g]);
     const auto& span = dense.spans()[g];
-    const carbon::int64_3d haloed = span.haloed_extent();
+    const auto haloed = span.haloed_extent();
     const int64_t plane = span.xy_slab_elements();
     // Buffer-local z=0 maps to global span.z_offset(), so the lower halo (z=0), owned cells
     // (z in [1, 1+local_z)), and upper halo all carry the same encoding scheme.
@@ -117,7 +117,7 @@ main() {
       const int64_t global_z = span.z_offset() + z;
       for (int64_t y = 0; y < haloed.y; ++y) {
         for (int64_t x = 0; x < haloed.x; ++x) {
-          const int64_t off = z * plane + y * haloed.x + x;
+          const int64_t off = z * plane + static_cast<int64_t>(y) * haloed.x + x;
           h_field.data()[static_cast<size_t>(off)] = encoded_value(x, y, global_z);
         }
       }
@@ -163,12 +163,13 @@ main() {
         std::uint32_t* const result_ptr = d_result_ptrs[rel];
         const carbon::Dense::Partition<std::uint32_t, 1> part(field_ptr);
         return [part, result_ptr] CARBON_HOST_DEVICE(carbon::Dense::Span span, Idx idx) {
-          const carbon::int64_3d cell = idx.cell();
-          const carbon::int64_3d lim = span.logic_extent();
+          const auto cell = idx.cell();
+          const auto lim = span.logic_extent();
           // Owned cells live at buffer-local z in [halo_z, halo_z + lim.z); the launch grid
           // already iterates only owned cells, so cell.z is in that range.
           const int64_t owned_z = cell.z - span.halo_z();
-          const int64_t out_off = owned_z * lim.x * lim.y + cell.y * lim.x + cell.x;
+          const int64_t out_off = static_cast<int64_t>(owned_z) * lim.x * lim.y +
+                                  static_cast<int64_t>(cell.y) * lim.x + cell.x;
           const int64_t global_z = span.global_location(idx).z;
 
           std::uint32_t ok = 1U;
@@ -178,7 +179,7 @@ main() {
           }
           // -z neighbour (always inside the haloed buffer because owned z >= halo_z = 1)
           {
-            const Idx ng(cell.x, cell.y, cell.z - 1);
+            const Idx ng = span.make_idx(cell.x, cell.y, cell.z - 1);
             if (part.read(span, ng, 0) != encoded_value(cell.x, cell.y, global_z - 1)) {
               ok = 0U;
             }
@@ -186,7 +187,7 @@ main() {
           // +z neighbour (always inside the haloed buffer because owned z < halo_z + lim.z, so
           // cell.z + 1 < haloed.z = lim.z + 2)
           {
-            const Idx ng(cell.x, cell.y, cell.z + 1);
+            const Idx ng = span.make_idx(cell.x, cell.y, cell.z + 1);
             if (part.read(span, ng, 0) != encoded_value(cell.x, cell.y, global_z + 1)) {
               ok = 0U;
             }

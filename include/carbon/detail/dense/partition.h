@@ -26,8 +26,8 @@ public:
                              int64_t component_stride
 #ifndef NDEBUG
                              ,
-                             int64_3d centre,
-                             int64_3d haloed
+                             dense_index_3d centre,
+                             dense_index_3d haloed
 #endif
                              ) noexcept
       : base_(base),
@@ -57,9 +57,9 @@ public:
   pull(int8_3d offset,
        int component_id = 0) const noexcept -> const T& {
 #ifndef NDEBUG
-    const int64_t bx = centre_.x + static_cast<int64_t>(offset.x);
-    const int64_t by = centre_.y + static_cast<int64_t>(offset.y);
-    const int64_t bz = centre_.z + static_cast<int64_t>(offset.z);
+    const dense_index_t bx = centre_.x + offset.x;
+    const dense_index_t by = centre_.y + offset.y;
+    const dense_index_t bz = centre_.z + offset.z;
     assert(bx >= 0 && bx < haloed_.x && by >= 0 && by < haloed_.y && bz >= 0 && bz < haloed_.z);
 #endif
     const int64_t delta = static_cast<int64_t>(offset.x) +
@@ -83,8 +83,8 @@ private:
   int32_t z_stride_{};
   int64_t component_stride_{};
 #ifndef NDEBUG
-  int64_3d centre_{};
-  int64_3d haloed_{};
+  dense_index_3d centre_{};
+  dense_index_3d haloed_{};
 #endif
 };
 
@@ -194,21 +194,18 @@ public:
    * @ref NeighbourValue<T> so the caller can distinguish in-domain reads from out-of-domain
    * accesses without dropping into manual boundary checks.
    *
-   * @c valid is @c true iff the neighbour lies inside the @b global Cartesian grid @b and is
-   * reachable from this slab's storage. Two checks combine:
+   * Under @c BoundaryMode::Open, @c valid is @c true iff the neighbour lies inside the
+   * @b global Cartesian grid; each axis with a non-zero offset costs one compare (x and y
+   * against the haloed extent, which equals the global extent; z against
+   * @c span.global_extent().z after adding @c span.z_offset()). The upper z-halo of the
+   * top-most slab and the lower z-halo of the bottom-most slab lie outside the global grid and
+   * read @c valid = false even though the storage exists; at an interior slab boundary the halo
+   * holds the next slab's cells and, once exchanged, reads @c valid = true. Under
+   * @c BoundaryMode::PeriodicZ the z test is against the haloed extent instead.
    *
-   * - @b Buffer (storage) bounds: @c (cell + offset) must be inside @c span.haloed_extent(). For
-   *   @b x and @b y the haloed extent equals the global extent (no x/y halos), so this is the
-   *   only check needed there. For @b z, this enforces that the offset stays within
-   *   @c [-halo_z, +halo_z] of the slab — a stencil that exceeds the halo radius will read
-   *   @c valid = false at the slab edge.
-   * - @b Global-domain bounds on @b z: even in-buffer halo cells may live outside the global
-   *   grid. The upper z-halo of the top-most slab maps to global z = @c global_extent.z, and the
-   *   lower z-halo of the bottom-most slab to global z = -1; both are out-of-domain in a
-   *   non-toroidal grid (carbon's only mode today). Such reads return @c valid = false even
-   *   though the storage exists. For interior slabs the upper halo aliases the first owned
-   *   layer of the next slab — that cell @b is in the global domain, and once halos are
-   *   exchanged the read returns @c valid = true.
+   * @p idx must be an owned cell and the stencil reach must not exceed @c halo_z (both asserted
+   * in debug builds): the buffer is not tested separately, so reading further than the declared
+   * stencil on a multi-slab grid is out of bounds in release builds.
    *
    * Same SoA layout as @ref read; offset math via @ref Span::linear_offset. Mirrors Neon's
    * @c dPartition::getNghData; the offset type is @c int8_3d (radius up to ±127, common
@@ -219,15 +216,21 @@ public:
    * keeps @c Partition grid-family agnostic — the same template will work for sparse / block
    * grids, with each family providing its own @c neighbour_idx overload.
    *
+   * @p Mode selects the z-boundary semantics at compile time and must match the grid's
+   * @c BoundaryMode: the default @c Open tests z against the global grid, while a kernel on a
+   * @c PeriodicZ grid that reads across the global z faces must call
+   * @c neighbour<BoundaryMode::PeriodicZ>. See @c detail::dense::neighbour_idx.
+   *
    * Callable from host and device. @c CARBON_HD + @c constexpr so the compiler can inline
    * neighbour reads inside a stencil kernel without indirection.
    */
+  template <BoundaryMode Mode = BoundaryMode::Open>
   [[nodiscard]] CARBON_HD constexpr auto
   neighbour(const Span& span,
             const Idx& idx,
             int8_3d offset,
             int component_id) const noexcept -> NeighbourValue<T> {
-    const NeighbourIdx r = neighbour_idx(span, idx, offset);
+    const NeighbourIdx r = neighbour_idx<Mode>(span, idx, offset);
     if (!r.valid) {
       return {};
     }
@@ -256,11 +259,12 @@ public:
             const Idx& idx,
             int8_3d offset,
             int component_id) const noexcept -> const T& {
-    const int64_3d cell = idx.cell();
-    const Idx shifted(cell.x + static_cast<int64_t>(offset.x),
-                      cell.y + static_cast<int64_t>(offset.y),
-                      cell.z + static_cast<int64_t>(offset.z));
-    return ptr_[span.linear_offset(shifted, component_id)];
+    const int64_t delta =
+        static_cast<int64_t>(offset.x) +
+        static_cast<int64_t>(offset.y) * static_cast<int64_t>(span.haloed_extent().x) +
+        static_cast<int64_t>(offset.z) * span.xy_slab_elements();
+    return ptr_[static_cast<int64_t>(component_id) * span.linear_storage_elements() + idx.offset() +
+                delta];
   }
 
   /**
@@ -272,16 +276,16 @@ public:
          const Idx& idx) const noexcept -> Cursor<T,
                                                   Components> {
 #ifndef NDEBUG
-    return Cursor<T, Components>{ptr_ + span.linear_offset(idx, 0),
-                                 static_cast<int32_t>(span.haloed_extent().x),
+    return Cursor<T, Components>{ptr_ + idx.offset(),
+                                 span.haloed_extent().x,
                                  static_cast<int32_t>(span.xy_slab_elements()),
                                  span.linear_storage_elements(),
                                  idx.cell(),
                                  span.haloed_extent()};
 #else
-    return Cursor<T, Components>{
-        ptr_ + span.linear_offset(idx, 0), static_cast<int32_t>(span.haloed_extent().x),
-        static_cast<int32_t>(span.xy_slab_elements()), span.linear_storage_elements()};
+    return Cursor<T, Components>{ptr_ + idx.offset(), span.haloed_extent().x,
+                                 static_cast<int32_t>(span.xy_slab_elements()),
+                                 span.linear_storage_elements()};
 #endif
   }
 

@@ -45,10 +45,11 @@ struct ParentTraits<::carbon::Dense> {
   for_each_cell(const Span& span,
                 ::carbon::DataView view,
                 F&& fn) -> void {
-    const int64_3d ext = span.iter_extent(view);
-    for (int64_t z = 0; z < ext.z; ++z) {
-      for (int64_t y = 0; y < ext.y; ++y) {
-        for (int64_t x = 0; x < ext.x; ++x) {
+    using I = ::carbon::detail::dense::dense_index_t;
+    const auto ext = span.iter_extent(view);
+    for (I z = 0; z < ext.z; ++z) {
+      for (I y = 0; y < ext.y; ++y) {
+        for (I x = 0; x < ext.x; ++x) {
           const auto r = span.set_and_validate(view, x, y, z);
           if (r.valid) {
             fn(r.idx);

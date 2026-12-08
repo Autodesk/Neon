@@ -126,13 +126,15 @@ and which toolchain compiles the per-cell device code.
   (`scripts/docker-build-all.sh --only sycl-mpi --docker-env NCCL_P2P_DISABLE=1`,
   136 tests), not natively here.
 
-Adding `-DCARBON_ENABLE_MPI=ON` registers **28** further distributed tests (ctest
+Adding `-DCARBON_ENABLE_MPI=ON` registers **32** further distributed tests (ctest
 label `distributed`, one file per grid family × transport concern) on either
-backend, for **140** total on CUDA and **136** on SYCL. They cover intra-process multi-GPU + cross-rank
+backend, for **172** total on CUDA (last SYCL count: **136**, before the latest
+additions). They cover intra-process multi-GPU + cross-rank
 for every grid family, the `OverlapMode` matrix on every grid family
 (`skeleton_dist_overlap{,_disg,_block}`), multi-format I/O round-trip (`io_dist`),
 non-`Sum` reduction shapes on every grid family (`*_dist_reduce_ops`), and the
-Dense-checkpoint atomic-commit / manifest read path (`checkpoint_dense_dist`).
+checkpoint atomic-commit / manifest / topology-shard path
+(`checkpoint_{dense,block,mgrid}_dist`).
 `ctest --test-dir <build> -N -L distributed` prints the current list.
 
 The backend dispatcher lives at `include/carbon/detail/backend/select.h` and exposes
@@ -536,7 +538,12 @@ how a feature behaves at the edges, grep the changelog for the section name
   source file, runtime grid + transport + overlap selection);
   `examples/checkpoint_dense.cu` and `examples/checkpoint_sphere_image.cu`
   (Dense checkpoint I/O — the latter adds a sphere SDF field, restart
-  verification, downsampled slice, and PGM export).
+  verification, downsampled slice, and PGM export). `CheckpointWriter` /
+  `CheckpointReader` also cover DenseDisg, Block and Mgrid (brick topology in
+  `topology.bin`, payloads as `bin` / `npy` / `npz`, `checkpoint::load_block` /
+  `load_mgrid` rebuild the grid) and are exposed to Python as
+  `carbon.CheckpointWriter` / `CheckpointReader` (`tests/test_checkpoint*.cu`,
+  `tests/test_checkpoint.py`).
 
 ### Cross-grid concepts (lock the API contract)
 

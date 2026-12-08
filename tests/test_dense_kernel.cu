@@ -81,11 +81,11 @@ main() {
       [&d_ptrs](carbon::KernelLoader& loader) {
         std::uint32_t* const d_buf = d_ptrs[loader.relative_gpu_id()];
         return [d_buf] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
-          const carbon::int64_3d c = idx.cell();
-          const carbon::int64_3d lim = s.logic_extent();
+          const auto c = idx.cell();
+          const auto lim = s.logic_extent();
           const int64_t pitch = s.xy_slab_elements();
           const int64_t owned_z = c.z - s.halo_z();
-          const int64_t off = owned_z * pitch + c.y * lim.x + c.x;
+          const int64_t off = owned_z * pitch + static_cast<int64_t>(c.y) * lim.x + c.x;
           d_buf[static_cast<size_t>(off)] = 1U;
         };
       },

@@ -10,6 +10,46 @@ NX, NY, NZ = 8, 6, 10
 
 
 class CarbonKernelDense(CarbonCase):
+    def test_stencil_halo_guard_and_radius(self) -> None:
+        carbon, wp = self.carbon, self.wp
+
+        @carbon.kernel
+        def z_plus_one(loader, f, out):
+            fh = loader.read_stencil(f)
+            oh = loader.write(out)
+
+            @loader.compute
+            def body(idx: Any):
+                ok = bool(False)
+                val = fh.read_ngh(
+                    idx, carbon.ops.ngh_idx(wp.int8(0), wp.int8(0), wp.int8(1)), 0, wp.float32(-1.0), ok
+                )
+                oh.write(idx, 0, wp.where(ok, val, wp.float32(0.0)))
+
+        system1 = self.keep(self.carbon.System(self.gate, devices=[0]))
+        dense = self.keep(carbon.Dense(system1, NX, NY, NZ))
+        field = self.keep(dense.new_field(1, dtype=wp.float32))
+        out = self.keep(dense.new_field(1, dtype=wp.float32))
+        self.keep(z_plus_one(field, out))
+
+        if self.n_gpus < 2:
+            return
+
+        system2 = self.keep(self.carbon.System(self.gate, devices=[0, 1]))
+        dense_no_halo = self.keep(carbon.Dense(system2, NX, NY, NZ))
+        in0 = self.keep(dense_no_halo.new_field(1, dtype=wp.float32))
+        out0 = self.keep(dense_no_halo.new_field(1, dtype=wp.float32))
+        with self.assertRaisesRegex(ValueError, "needs a z halo"):
+            self.keep(z_plus_one(in0, out0))
+
+        dense_halo1 = self.keep(carbon.Dense(system2, NX, NY, NZ, halo_radius=1))
+        in1 = self.keep(dense_halo1.new_field(1, dtype=wp.float32))
+        out1 = self.keep(dense_halo1.new_field(1, dtype=wp.float32))
+        self.keep(z_plus_one(in1, out1))
+
+        dense_halo2 = self.keep(carbon.Dense(system2, NX, NY, NZ, halo_radius=2))
+        self.assertEqual(int(dense_halo2.get_span(0).span.halo_z), 2)
+
     def test_dtype_roundtrip(self) -> None:
         carbon, wp, np = self.carbon, self.wp, self.np
         dense = self.keep(carbon.Dense(self.system, NX, NY, NZ))
@@ -121,6 +161,53 @@ class CarbonKernelDense(CarbonCase):
         np.testing.assert_array_equal(ok[:, :, 1:-1], np.full((NX, NY, NZ - 2), 3, dtype=np.int32))
         np.testing.assert_array_equal(ok[:, :, 0], np.full((NX, NY), 1, dtype=np.int32))
         np.testing.assert_array_equal(ok[:, :, -1], np.full((NX, NY), 2, dtype=np.int32))
+
+    def test_odd_extent_3d_launch(self) -> None:
+        # Extents that are not multiples of any block edge: every cell is visited exactly once
+        # per view split, and padding threads of the 3D launch stay inactive.
+        carbon, wp, np = self.carbon, self.wp, self.np
+        nx, ny, nz = 70, 9, 13
+        dense = self.keep(carbon.Dense(self.system, nx, ny, nz, halo_radius=1))
+        field = self.keep(dense.new_field(1, dtype=wp.int32))
+        stamp_out = self.keep(dense.new_field(1, dtype=wp.int32))
+
+        @carbon.kernel
+        def bump(loader, f):
+            fh = loader.read_write(f)
+
+            @loader.compute
+            def body(idx: Any):
+                fh.write(idx, 0, fh.read(idx, 0) + 1)
+
+        @carbon.kernel
+        def stamp(loader, f):
+            fh = loader.write(f)
+
+            @loader.compute
+            def body(idx: Any):
+                g = fh.global_idx(idx)
+                fh.write(idx, 0, carbon.ops.get_x(g) + 10 * carbon.ops.get_y(g) + 100 * carbon.ops.get_z(g))
+
+        ones = np.ones((nx, ny, nz), dtype=np.int32)
+        k = self.keep(bump(field))
+        # GPUs split z into slabs; x and y are covered whole on every GPU.
+        shapes = [k.launch_shape(gpu, 0) for gpu in range(self.n_gpus)]
+        for grid, block in shapes:
+            self.assertGreater(grid[1], 1)
+            self.assertGreaterEqual(grid[0] * block[0], nx)
+            self.assertGreaterEqual(grid[1] * block[1], ny)
+        self.assertGreaterEqual(sum(grid[2] * block[2] for grid, block in shapes), nz)
+        for views in ((0,), (1, 2)):
+            with self.subTest(views=views):
+                field.fill_run(0)
+                for view in views:
+                    k.run(data_view=view)
+                np.testing.assert_array_equal(field.to_numpy()[0], ones)
+
+        with stamp(stamp_out) as ks:
+            ks.run()
+        x, y, z = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+        np.testing.assert_array_equal(stamp_out.to_numpy()[0], (x + 10 * y + 100 * z).astype(np.int32))
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@
 
 #include <carbon/boundary_mode_distributed.h>
 #include <carbon/detail/dense_distributed/layout.h>
+#include <carbon/detail/dense_distributed/partition.h>
 #include <carbon/detail/dense_distributed/span.h>
 #include <carbon/detail/halo_distributed_build.h>
 #include <carbon/detail/halo_pack_plan.h>
@@ -689,8 +690,17 @@ six() -> std::vector<int32_3d> {
   return {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 }
 
+template <typename A,
+          typename B>
 auto
-eq3(const int64_3d& a,
+eq3(const carbon::Integer3d<A>& a,
+    const carbon::Integer3d<B>& b) -> bool {
+  return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+template <typename A>
+auto
+eq3(const carbon::Integer3d<A>& a,
     const int64_3d& b) -> bool {
   return a.x == b.x && a.y == b.y && a.z == b.z;
 }
@@ -748,8 +758,8 @@ check_geometry(const GeomCase& c,
               {ch.owned.x + 2 * halo.x, ch.owned.y + 2 * halo.y, ch.owned.z + 2 * halo.z}));
     CHECK(ch.xy_pitch == ch.haloed.x * ch.haloed.y);
 
-    const dd::Span span(ch.haloed, global, ch.xy_pitch, ch.offset, ch.halo, bm,
-                        /*legacy_slab=*/legacy_slab);
+    const dd::Span span = dd::Span::checked(ch.haloed, global, ch.xy_pitch, ch.offset, ch.halo, bm,
+                                            /*legacy_slab=*/legacy_slab);
     CHECK(eq3(span.logic_extent(), ch.owned));
     CHECK(eq3(span.haloed_extent(), ch.haloed));
     CHECK(eq3(span.halo(), halo));
@@ -767,7 +777,7 @@ check_geometry(const GeomCase& c,
           const auto v = span.set_and_validate(carbon::DataView::Standard, ix, iy, iz);
           CHECK(v.valid);
           CHECK(eq3(v.idx.cell(), {halo.x + ix, halo.y + iy, halo.z + iz}));
-          const int64_3d g = span.global_location(v.idx);
+          const auto g = span.global_location(v.idx);
           CHECK(eq3(g, {own0.x + ix, own0.y + iy, own0.z + iz}));
           cover_at(g.x, g.y, g.z) += 1;
           ++cells;
@@ -781,7 +791,7 @@ check_geometry(const GeomCase& c,
     if (!(legacy_slab && ch.owned.z < 2 * halo.z)) {
       std::vector<int> mark(static_cast<size_t>(ch.owned.x * ch.owned.y * ch.owned.z), 0);
       for (const carbon::DataView view : {carbon::DataView::Internal, carbon::DataView::Boundary}) {
-        const int64_3d e = span.iter_extent(view);
+        const auto e = span.iter_extent(view);
         if (view == carbon::DataView::Boundary && legacy_slab) {
           CHECK(e.z == 2 * halo.z);
         }
@@ -810,7 +820,7 @@ check_geometry(const GeomCase& c,
                 continue;
               }
               ++valid_threads;
-              const int64_3d cell = v.idx.cell();
+              const auto cell = v.idx.cell();
               const int64_t lx = cell.x - halo.x;
               const int64_t ly = cell.y - halo.y;
               const int64_t lz = cell.z - halo.z;
@@ -857,11 +867,11 @@ check_geometry(const GeomCase& c,
             if (!want) {
               continue;
             }
-            const int64_3d cell = nb.idx.cell();
+            const auto cell = nb.idx.cell();
             CHECK(cell.x >= 0 && cell.x < ch.haloed.x && cell.y >= 0 && cell.y < ch.haloed.y &&
                   cell.z >= 0 && cell.z < ch.haloed.z);
             // The addressed cell is the (possibly halo) copy of the wrapped global cell.
-            const int64_3d ng = span.global_location(nb.idx);
+            const auto ng = span.global_location(nb.idx);
             int64_t ax = 0;
             int64_t ay = 0;
             int64_t az = 0;
@@ -992,6 +1002,177 @@ part_b_global_validation() -> size_t {
       dd::validate_global_halo_fit(global, pg, halo, /*legacy_slab=*/false, stencil);
     }));
     ++cases;
+  }
+  return cases;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Part C: neighbour edge cases, Span::checked limits, and the stored Idx offset.
+// ------------------------------------------------------------------------------------------------
+
+auto
+nb_of(const dd::Span& span,
+      int64_3d cell,
+      int dx,
+      int dy,
+      int dz) -> dd::NeighbourIdx {
+  const dd::Idx idx =
+      span.make_idx(static_cast<dd::dense_index_t>(cell.x), static_cast<dd::dense_index_t>(cell.y),
+                    static_cast<dd::dense_index_t>(cell.z));
+  return dd::neighbour_idx(
+      span, idx,
+      int8_3d{static_cast<int8_t>(dx), static_cast<int8_t>(dy), static_cast<int8_t>(dz)});
+}
+
+auto
+part_c_neighbour_edges() -> size_t {
+  size_t cases = 0;
+  // One chunk covering a 4^3 grid with a halo of 1: buffer x = 0 and x = 5 exist on every axis.
+  {
+    g_ctx = "part C open face";
+    const dd::Span open = dd::Span::checked({6, 6, 6}, {4, 4, 4}, 36, {-1, -1, -1}, {1, 1, 1},
+                                            BoundaryModeDistributed::Open);
+    CHECK(eq3(open.valid_lo(), int64_3d{1, 1, 1}) && eq3(open.valid_extent(), int64_3d{4, 4, 4}));
+    // The lower halo slot exists but lies outside the global grid on an open face.
+    CHECK(!nb_of(open, {1, 2, 2}, -1, 0, 0).valid);
+    CHECK(!nb_of(open, {2, 1, 2}, 0, -1, 0).valid);
+    CHECK(!nb_of(open, {2, 2, 4}, 0, 0, 1).valid);
+    CHECK(nb_of(open, {1, 2, 2}, 1, 0, 0).valid);
+    // An axis with a zero offset is not tested, whatever the other axes do.
+    const dd::NeighbourIdx in = nb_of(open, {1, 1, 1}, 1, 1, 1);
+    CHECK(in.valid && eq3(in.idx.cell(), int64_3d{2, 2, 2}));
+    cases += 6;
+
+    g_ctx = "part C periodic face";
+    const dd::Span per = dd::Span::checked({6, 6, 6}, {4, 4, 4}, 36, {-1, -1, -1}, {1, 1, 1},
+                                           BoundaryModeDistributed::PeriodicX);
+    CHECK(eq3(per.valid_lo(), int64_3d{0, 1, 1}) && eq3(per.valid_extent(), int64_3d{6, 4, 4}));
+    // The wrapped halo cell is accepted on the periodic axis, and only there.
+    const dd::NeighbourIdx wrap = nb_of(per, {1, 2, 2}, -1, 0, 0);
+    CHECK(wrap.valid && eq3(wrap.idx.cell(), int64_3d{0, 2, 2}));
+    CHECK(nb_of(per, {4, 2, 2}, 1, 0, 0).valid);
+    CHECK(!nb_of(per, {2, 1, 2}, 0, -1, 0).valid);
+    // A step past the exchanged halo has no storage and is rejected.
+    CHECK(!nb_of(per, {1, 2, 2}, -2, 0, 0).valid);
+    CHECK(!nb_of(per, {4, 2, 2}, 2, 0, 0).valid);
+    cases += 6;
+  }
+  // Second of two ranks split along x, halo 1: buffer x = 0 holds global x = 3 of rank 0.
+  {
+    g_ctx = "part C split axis halo 1";
+    const dd::Span split = dd::Span::checked({6, 6, 6}, {8, 4, 4}, 36, {3, -1, -1}, {1, 1, 1},
+                                             BoundaryModeDistributed::Open);
+    CHECK(eq3(split.valid_lo(), int64_3d{0, 1, 1}) && eq3(split.valid_extent(), int64_3d{5, 4, 4}));
+    const dd::NeighbourIdx peer = nb_of(split, {1, 2, 2}, -1, 0, 0);
+    CHECK(peer.valid && eq3(split.global_location(peer.idx), int64_3d{3, 1, 1}));
+    // Global x = 2 is inside the grid but beyond this chunk's halo.
+    CHECK(!nb_of(split, {1, 2, 2}, -2, 0, 0).valid);
+    // The upper x face is the open global face.
+    CHECK(!nb_of(split, {4, 2, 2}, 1, 0, 0).valid);
+    cases += 4;
+  }
+  // Same split with no halo: the neighbouring rank's cells are never exchanged into this buffer.
+  {
+    g_ctx = "part C split axis halo 0";
+    const dd::Span bare = dd::Span::checked({4, 4, 4}, {8, 4, 4}, 16, {4, 0, 0}, {0, 0, 0},
+                                            BoundaryModeDistributed::Open);
+    CHECK(eq3(bare.valid_lo(), int64_3d{0, 0, 0}) && eq3(bare.valid_extent(), int64_3d{4, 4, 4}));
+    CHECK(!nb_of(bare, {0, 1, 1}, -1, 0, 0).valid);
+    CHECK(nb_of(bare, {0, 1, 1}, 1, 0, 0).valid);
+    const dd::Span bare_px = dd::Span::checked({4, 4, 4}, {8, 4, 4}, 16, {4, 0, 0}, {0, 0, 0},
+                                               BoundaryModeDistributed::PeriodicX);
+    CHECK(!nb_of(bare_px, {3, 1, 1}, 1, 0, 0).valid);
+    cases += 3;
+  }
+  // Span::checked rejects per-axis values the 32-bit index cannot hold.
+  {
+    g_ctx = "part C Span::checked";
+    const int64_t m = dd::Span::max_extent;
+    const auto overflows = [](auto&& f) {
+      try {
+        f();
+      } catch (const std::overflow_error&) {
+        return true;
+      }
+      return false;
+    };
+    CHECK(!overflows([&] {
+      (void)dd::Span::checked({m, 1, 1}, {m, 1, 1}, m, {0, 0, 0});
+    }));
+    CHECK(overflows([&] {
+      (void)dd::Span::checked({m + 1, 1, 1}, {m + 1, 1, 1}, m + 1, {0, 0, 0});
+    }));
+    CHECK(overflows([&] {
+      (void)dd::Span::checked({4, 4, 4}, {4, 4, m + 1}, 16, {0, 0, 0});
+    }));
+    CHECK(overflows([&] {
+      (void)dd::Span::checked({4, 4, 4}, {4, 4, 4}, 16, {0, 0, 0}, {0, m + 1, 0});
+    }));
+    // The buffer's global reach |offset| + haloed must fit too, on every axis.
+    CHECK(overflows([&] {
+      (void)dd::Span::checked({4, 4, 4}, {4, 4, 4}, 16, {0, -(m - 2), 0});
+    }));
+    CHECK(!overflows([&] {
+      (void)dd::Span::checked({4, 4, 4}, {4, 4, 4}, 16, {0, 0, m - 4});
+    }));
+    cases += 6;
+  }
+  // Padded rows and a lead pad: the stored offset, linear_offset, read_pull, cursor and neighbour
+  // all address the same element.
+  {
+    g_ctx = "part C padded offset";
+    constexpr int kComps = 2;
+    const int64_3d haloed{6, 5, 4};
+    const int64_t y_stride = 8;
+    const int64_t xy = y_stride * haloed.y;
+    const int64_t lead = 3;
+    const int64_t comp_stride = lead + xy * haloed.z + 5;
+    const dd::Span span = dd::Span::checked(
+        haloed, {4, 3, 2}, xy, {-1, -1, -1}, {1, 1, 1}, BoundaryModeDistributed::PeriodicZ,
+        /*legacy_slab=*/false, {}, 1.0F, y_stride, comp_stride, lead);
+    CHECK(span.y_stride() == y_stride && span.linear_storage_elements() == comp_stride);
+    std::vector<int64_t> data(static_cast<size_t>(comp_stride * kComps));
+    for (size_t i = 0; i < data.size(); ++i) {
+      data[i] = static_cast<int64_t>(i);
+    }
+    const dd::Partition<int64_t, kComps> part(data.data());
+    const auto at = [&](int64_t x, int64_t y, int64_t z, int c) {
+      return c * comp_stride + lead + z * xy + y * y_stride + x;
+    };
+    for (int64_t z = 0; z < haloed.z; ++z) {
+      for (int64_t y = 0; y < haloed.y; ++y) {
+        for (int64_t x = 0; x < haloed.x; ++x) {
+          const dd::Idx idx =
+              span.make_idx(static_cast<dd::dense_index_t>(x), static_cast<dd::dense_index_t>(y),
+                            static_cast<dd::dense_index_t>(z));
+          CHECK(idx.offset() == at(x, y, z, 0));
+          CHECK(span.linear_offset(idx, 1) == at(x, y, z, 1));
+          ++cases;
+        }
+      }
+    }
+    for (int64_t z = 1; z < haloed.z - 1; ++z) {
+      for (int64_t y = 1; y < haloed.y - 1; ++y) {
+        for (int64_t x = 1; x < haloed.x - 1; ++x) {
+          const dd::Idx idx =
+              span.make_idx(static_cast<dd::dense_index_t>(x), static_cast<dd::dense_index_t>(y),
+                            static_cast<dd::dense_index_t>(z));
+          const auto cur = part.cursor(span, idx);
+          for (const int8_3d off :
+               {int8_3d{1, 0, 0}, int8_3d{0, -1, 0}, int8_3d{0, 0, 1}, int8_3d{-1, 1, -1}}) {
+            for (int c = 0; c < kComps; ++c) {
+              const int64_t want = at(x + off.x, y + off.y, z + off.z, c);
+              CHECK(part.read_pull(span, idx, off, c) == want);
+              CHECK(cur.pull(off, c) == want);
+              const carbon::NeighbourValue<int64_t> nv = part.neighbour(span, idx, off, c);
+              if (nv.valid) {
+                CHECK(nv.value == want);
+              }
+            }
+          }
+        }
+      }
+    }
   }
   return cases;
 }
@@ -1350,6 +1531,8 @@ main() {
       "geometry cases=%zu  owned cells checked=%zu  neighbour reads checked=%zu  "
       "global-validation cases=%zu\n",
       geom_cases, geom_cells, geom_neighbours, validation_cases);
+  const size_t edge_checks = part_c_neighbour_edges();
+  std::printf("neighbour / offset edge checks=%zu\n", edge_checks);
 
   size_t vtk_shards = 0;
   size_t vtk_empty = 0;

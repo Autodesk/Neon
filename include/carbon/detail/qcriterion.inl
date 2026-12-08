@@ -1,6 +1,11 @@
 // detail/qcriterion.inl — Q-criterion kernel for <carbon/qcriterion.h>.
 
+#include <carbon/boundary_mode.h>
+#include <carbon/dense.h>
+#include <carbon/dense_disg.h>
 #include <carbon/integer3d.h>
+
+#include <type_traits>
 
 namespace carbon {
 namespace detail {
@@ -17,21 +22,37 @@ frobenius_norm_sq(const T (&m)[3][3]) noexcept -> T {
   return sum;
 }
 
-}  // namespace detail
+// Dense and DenseDisg take the boundary mode as a template argument of neighbour. Every
+// other grid family resolves its boundary at run time and is always called through the
+// Open path.
+template <BoundaryMode Mode,
+          typename Partition,
+          typename Span,
+          typename Idx>
+[[nodiscard]] CARBON_HD constexpr auto
+qcriterion_neighbour(const Partition& u,
+                     const Span& span,
+                     const Idx& idx,
+                     int8_3d offset,
+                     int comp) {
+  if constexpr (Mode == BoundaryMode::Open) {
+    return u.neighbour(span, idx, offset, comp);
+  } else {
+    return u.template neighbour<Mode>(span, idx, offset, comp);
+  }
+}
 
-template <typename Grid,
+template <BoundaryMode Mode,
+          typename Grid,
           typename T,
           int VelocityComponents>
-inline auto
-make_qcriterion_kernel(const Grid& grid,
-                       typename Grid::template Field<T,
-                                                     VelocityComponents>& velocity,
-                       typename Grid::template Field<T,
-                                                     1>& q_out,
-                       T velocity_scale) -> Kernel {
-  static_assert(VelocityComponents == 3,
-                "make_qcriterion_kernel: velocity field must have exactly 3 components");
-
+auto
+make_qcriterion_kernel_impl(const Grid& grid,
+                            typename Grid::template Field<T,
+                                                          VelocityComponents>& velocity,
+                            typename Grid::template Field<T,
+                                                          1>& q_out,
+                            T velocity_scale) -> Kernel {
   return grid.make_kernel([&velocity, &q_out, velocity_scale](KernelLoader& loader) {
     const auto u = loader.read_stencil(velocity);
     auto out = loader.write(q_out);
@@ -50,8 +71,8 @@ make_qcriterion_kernel(const Grid& grid,
              T j[3][3]{};
              for (int spatial = 0; spatial < 3; ++spatial) {
                for (int comp = 0; comp < 3; ++comp) {
-                 const auto n_p = u.neighbour(span, idx, offs[spatial][0], comp);
-                 const auto n_m = u.neighbour(span, idx, offs[spatial][1], comp);
+                 const auto n_p = qcriterion_neighbour<Mode>(u, span, idx, offs[spatial][0], comp);
+                 const auto n_m = qcriterion_neighbour<Mode>(u, span, idx, offs[spatial][1], comp);
                  if (!n_p.valid || !n_m.valid) {
                    out.write(span, idx, 0, T{0});
                    return;
@@ -69,10 +90,36 @@ make_qcriterion_kernel(const Grid& grid,
                }
              }
 
-             const T q = T{0.5} * (detail::frobenius_norm_sq(omega) - detail::frobenius_norm_sq(s));
+             const T q = T{0.5} * (frobenius_norm_sq(omega) - frobenius_norm_sq(s));
              out.write(span, idx, 0, q);
            };
   });
+}
+
+}  // namespace detail
+
+template <typename Grid,
+          typename T,
+          int VelocityComponents>
+inline auto
+make_qcriterion_kernel(const Grid& grid,
+                       typename Grid::template Field<T,
+                                                     VelocityComponents>& velocity,
+                       typename Grid::template Field<T,
+                                                     1>& q_out,
+                       T velocity_scale) -> Kernel {
+  static_assert(VelocityComponents == 3,
+                "make_qcriterion_kernel: velocity field must have exactly 3 components");
+
+  if constexpr (std::is_same_v<Grid, Dense> || std::is_same_v<Grid, DenseDisg>) {
+    if (grid.boundary_mode() == BoundaryMode::PeriodicZ) {
+      return detail::make_qcriterion_kernel_impl<BoundaryMode::PeriodicZ, Grid, T,
+                                                 VelocityComponents>(grid, velocity, q_out,
+                                                                     velocity_scale);
+    }
+  }
+  return detail::make_qcriterion_kernel_impl<BoundaryMode::Open, Grid, T, VelocityComponents>(
+      grid, velocity, q_out, velocity_scale);
 }
 
 }  // namespace carbon

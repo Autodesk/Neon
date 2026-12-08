@@ -12,19 +12,45 @@ from pathlib import Path
 import warp as wp
 import warp.experimental.build
 
-from . import ops
+from . import launch, ops
 
 _INCLUDE_DIR = Path(__file__).resolve().parents[2] / "libcarbonpy" / "include"
 _HEADERS = (
     "carbonpy/warp_common.h",
     "carbonpy/warp_values.h",
     "carbonpy/warp_partition_types.h",
+    "carbonpy/warp_native.h",
     "carbonpy/warp_dense.h",
     "carbonpy/warp_block.h",
     "carbonpy/warp_mgrid.h",
     "carbonpy/warp_carbon.h",
     "carbonpy/warp_sub_grid.h",
+    "carbonpy/warp_launch.h",
 )
+# Native Carbon headers the Dense bindings include; Warp only hashes files it is told about.
+_NATIVE_INCLUDE_DIR = Path(__file__).resolve().parents[2] / "include"
+_NATIVE_HEADERS = (
+    "carbon/boundary_mode.h",
+    "carbon/cuda_annotation.h",
+    "carbon/data_view.h",
+    "carbon/floating3d.h",
+    "carbon/integer3d.h",
+    "carbon/neighbour_value.h",
+    "carbon/detail/validated_idx.h",
+    "carbon/detail/dense/idx.h",
+    "carbon/detail/dense/partition.h",
+    "carbon/detail/dense/span.h",
+)
+# NVRTC has no C++ standard library: virtual include name -> stub under carbonpy/nvrtc/.
+_NVRTC_STD_HEADERS = {
+    "cassert": "cassert.h",
+    "cstddef": "cstddef.h",
+    "cstdint": "cstdint.h",
+    "limits": "limits.h",
+    "stdint.h": "stdint.h",
+    "string.h": "string.h",
+    "type_traits": "type_traits.h",
+}
 
 _CONFIGURED_MODULES: set[str] = set()
 _CACHED_BUILD_OPTIONS: wp.ModuleBuildOptions | None = None
@@ -32,6 +58,7 @@ _CACHED_BUILD_OPTIONS: wp.ModuleBuildOptions | None = None
 
 NATIVE_NAMESPACE = "carbon_warp"
 _OPS_NAMESPACE = f"{NATIVE_NAMESPACE}::ops"
+_LAUNCH_NAMESPACE = f"{NATIVE_NAMESPACE}::launch"
 
 
 def add_type(ctype, name: str, *, fields: dict | None = None):
@@ -64,6 +91,20 @@ def add_builtin(name: str, *, input_types: dict, value_type, native_func: str | 
     return function
 
 
+def add_launch_builtin(name: str, *, input_types: dict, value_type, doc: str = ""):
+    """Expose ``carbon_warp::launch::<name>`` as ``carbon.launch.<name>`` (generated code only)."""
+    function = wp.experimental.build.add_builtin(
+        name,
+        dict(input_types),
+        value_type,
+        native_name=f"{_LAUNCH_NAMESPACE}::{name}",
+        scope=launch,
+        doc=doc,
+    )
+    setattr(launch, name, function)
+    return function
+
+
 def add_method(ctype, name: str, *, input_types: dict, value_type, native_func: str | None = None, doc: str = ""):
     """Expose ``carbon_warp::ops::<native_func>`` as ``value.<name>(...)`` on a native type.
 
@@ -80,23 +121,9 @@ def add_method(ctype, name: str, *, input_types: dict, value_type, native_func: 
 
 
 def _nvrtc_virtual_headers() -> dict[str, str]:
-    """Jitify-derived NVRTC stdlib stubs (same set Neon uses on this Warp preview)."""
-    # Prefer the stubs bundled with the Warp preview's Neon partner tree.
-    candidates = [
-        Path(__file__).resolve().parents[3] / "warp" / "partner" / "neon" / "py" / "neon" / "_nvrtc_headers",
-        Path(__file__).resolve().parents[2] / "warp" / "partner" / "neon" / "py" / "neon" / "_nvrtc_headers",
-    ]
-    for root in candidates:
-        init = root / "__init__.py"
-        if init.is_file():
-            import importlib.util
-
-            spec = importlib.util.spec_from_file_location("carbon._nvrtc_headers", init)
-            mod = importlib.util.module_from_spec(spec)
-            assert spec.loader is not None
-            spec.loader.exec_module(mod)
-            return mod.virtual_headers()
-    return {}
+    """The C++ standard library stubs the native Carbon headers need under NVRTC."""
+    root = _INCLUDE_DIR / "carbonpy" / "nvrtc"
+    return {name: (root / stub).read_text(encoding="utf-8") for name, stub in _NVRTC_STD_HEADERS.items()}
 
 
 def build_options() -> wp.ModuleBuildOptions:
@@ -104,11 +131,11 @@ def build_options() -> wp.ModuleBuildOptions:
     global _CACHED_BUILD_OPTIONS
     if _CACHED_BUILD_OPTIONS is not None:
         return _CACHED_BUILD_OPTIONS
-    include_dir = str(_INCLUDE_DIR)
     dependencies = [str(_INCLUDE_DIR / h) for h in _HEADERS]
+    dependencies += [str(_NATIVE_INCLUDE_DIR / h) for h in _NATIVE_HEADERS]
     _CACHED_BUILD_OPTIONS = wp.ModuleBuildOptions(
-        extra_cuda_include_dirs=[include_dir],
-        cuda_headers=["carbonpy/warp_carbon.h", "carbonpy/warp_sub_grid.h"],
+        extra_cuda_include_dirs=[str(_INCLUDE_DIR), str(_NATIVE_INCLUDE_DIR)],
+        cuda_headers=["carbonpy/warp_carbon.h", "carbonpy/warp_sub_grid.h", "carbonpy/warp_launch.h"],
         extra_cuda_headers=_nvrtc_virtual_headers(),
         extra_build_dependencies=dependencies,
     )

@@ -1,11 +1,13 @@
 #pragma once
 
+#ifndef __CUDACC_RTC__
 #include <carbon/export.h>
 
 #include <array>
-#include <cstdint>
 #include <iosfwd>
 #include <string_view>
+#endif
+#include <cstdint>
 
 namespace carbon {
 
@@ -28,6 +30,9 @@ enum class DataView : std::uint8_t {
 
 /** Number of valid DataView values. */
 inline constexpr size_t data_view_count = 3;
+
+// The string / stream helpers below are host-only; NVRTC (Warp kernels) sees just the enum.
+#ifndef __CUDACC_RTC__
 
 /**
  * Lower-case canonical name for @p v: "standard" | "internal" | "boundary".
@@ -64,5 +69,7 @@ data_view_options() noexcept -> std::array<DataView,
 CARBON_API auto
 operator<<(std::ostream& os,
            DataView v) -> std::ostream&;
+
+#endif  // __CUDACC_RTC__
 
 }  // namespace carbon

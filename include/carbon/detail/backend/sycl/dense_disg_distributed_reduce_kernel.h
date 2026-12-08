@@ -46,7 +46,7 @@ launch_disg_reduce(sycl::queue& queue,
     return;
   }
 
-  const ::carbon::int64_3d ext = span.iter_extent(view);
+  const ::carbon::int64_3d ext(span.iter_extent(view));
 
   try {
     queue.submit([&](sycl::handler& cgh) {

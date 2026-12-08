@@ -83,7 +83,8 @@ make_native_header_impl(const Grid& grid,
 template <typename Grid>
 void
 validate_native_header_impl(const ::carbon::io::detail::NativeFileHeader& hdr,
-                            const Grid& grid) {
+                            const Grid& grid,
+                            bool allow_relayout = false) {
   if (std::memcmp(hdr.magic, ::carbon::io::detail::kNativeMagic,
                   sizeof(::carbon::io::detail::kNativeMagic)) != 0) {
     ::carbon::log::throw_with_log<std::invalid_argument>(
@@ -108,17 +109,23 @@ validate_native_header_impl(const ::carbon::io::detail::NativeFileHeader& hdr,
         "({}, {}, {})",
         hdr.global_extent[0], hdr.global_extent[1], hdr.global_extent[2], ge.x, ge.y, ge.z);
   }
-  if (hdr.local_slab_offset != static_cast<std::uint64_t>(grid.local_slab_offset()) ||
-      hdr.local_slab_count != static_cast<std::uint64_t>(grid.gpu_count())) {
+  int64_t local_z_total = 0;
+  for (const auto& span : grid.spans()) {
+    local_z_total += span.logic_extent().z;
+  }
+  // The payload is component-major, then owned z rows in global order, so a file and a grid
+  // that both cover the whole z range hold the same bytes whatever their slab counts.
+  const bool whole_grid_both_sides =
+      grid.system().distributed() == nullptr && hdr.local_slab_offset == 0U &&
+      grid.local_slab_offset() == 0U && hdr.local_owned_extent[2] == ge.z && local_z_total == ge.z;
+  if (!(allow_relayout && whole_grid_both_sides) &&
+      (hdr.local_slab_offset != static_cast<std::uint64_t>(grid.local_slab_offset()) ||
+       hdr.local_slab_count != static_cast<std::uint64_t>(grid.gpu_count()))) {
     ::carbon::log::throw_with_log<std::invalid_argument>(
         "io::read_native: file slab range [{}, {}) does not match grid local slab range "
         "[{}, {})",
         hdr.local_slab_offset, hdr.local_slab_offset + hdr.local_slab_count,
         grid.local_slab_offset(), grid.local_slab_offset() + grid.gpu_count());
-  }
-  int64_t local_z_total = 0;
-  for (const auto& span : grid.spans()) {
-    local_z_total += span.logic_extent().z;
   }
   if (hdr.local_owned_extent[0] != ge.x || hdr.local_owned_extent[1] != ge.y ||
       hdr.local_owned_extent[2] != local_z_total) {
@@ -187,6 +194,18 @@ void
 validate_native_header(const NativeFileHeader& hdr,
                        const DenseDisg& dense_disg) {
   validate_native_header_impl(hdr, dense_disg);
+}
+
+void
+validate_native_header_relayout(const NativeFileHeader& hdr,
+                                const Dense& dense) {
+  validate_native_header_impl(hdr, dense, /*allow_relayout=*/true);
+}
+
+void
+validate_native_header_relayout(const NativeFileHeader& hdr,
+                                const DenseDisg& dense_disg) {
+  validate_native_header_impl(hdr, dense_disg, /*allow_relayout=*/true);
 }
 
 void

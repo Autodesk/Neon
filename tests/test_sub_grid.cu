@@ -49,9 +49,11 @@ constexpr std::uint8_t kFaceLabel = 1;
 constexpr std::uint8_t kBallLabel = 2;
 
 // 1 on the domain faces, 2 inside a small ball, 0 elsewhere.
+template <typename I,
+          typename J>
 [[nodiscard]] auto
-label_of(carbon::int64_3d g,
-         carbon::int64_3d ext) -> std::uint8_t {
+label_of(carbon::Integer3d<I> g,
+         carbon::Integer3d<J> ext) -> std::uint8_t {
   if (g.x == 0 || g.y == 0 || g.z == 0 || g.x == ext.x - 1 || g.y == ext.y - 1 ||
       g.z == ext.z - 1) {
     return kFaceLabel;
@@ -100,7 +102,7 @@ expected_cells(const carbon::Dense& dense,
     for (int64_t y = 0; y < ext.y; ++y) {
       for (int64_t x = 0; x < ext.x; ++x) {
         const carbon::int64_3d cell{x, y, bz};
-        if (selected(span.global_location(carbon::Dense::Idx(cell)))) {
+        if (selected(carbon::int64_3d(span.global_location(span.make_idx(x, y, bz))))) {
           (boundary ? out.boundary : out.internal).push_back(cell);
         }
       }
@@ -140,7 +142,7 @@ check_lanes(const carbon::Dense& dense,
     for (int64_t lane = 0; lane < ni + nb; ++lane) {
       const carbon::int64_3d want_cell = lane < ni ? want.internal[static_cast<size_t>(lane)]
                                                    : want.boundary[static_cast<size_t>(lane - ni)];
-      expect(sub.parent_idx(g, lane).cell() == want_cell,
+      expect(carbon::int64_3d(sub.parent_idx(g, lane).cell()) == want_cell,
              tag + ": gpu " + std::to_string(g) + " lane " + std::to_string(lane) + " cell");
     }
   }
@@ -165,8 +167,9 @@ same_tables(const S& a,
   return true;
 }
 
+template <typename I>
 [[nodiscard]] auto
-encode(carbon::int64_3d g,
+encode(carbon::Integer3d<I> g,
        int c) -> float {
   return static_cast<float>(c * 1000000 + g.z * 10000 + g.y * 100 + g.x);
 }
@@ -278,8 +281,8 @@ main() {
       const auto& lp = labels.host_partitions()[g];
       for (int64_t lane = 0; lane < faces.count(g); ++lane) {
         const S::Idx i(faces.parent_idx(g, lane), lane);
-        const carbon::int64_3d global = s.global_location(i);
-        expect(global == faces.global_location(g, lane), "global_location");
+        const auto global = s.global_location(i);
+        expect(carbon::int64_3d(global) == faces.global_location(g, lane), "global_location");
         for (int c = 0; c < 2; ++c) {
           expect(fp.read(s, i, c) == encode(global, c),
                  "field round trip gpu " + std::to_string(g) + " lane " + std::to_string(lane));

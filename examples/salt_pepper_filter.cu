@@ -493,8 +493,8 @@ build_image_init(const Grid& grid,
         auto out = loader.write(field);
         const float* image_ptr = img_buf[g].data();
         return [out, image_ptr, width] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
-          const carbon::int64_3d gc = s.global_location(idx);
-          const int64_t pixel_idx = gc.z * width + gc.x;
+          const auto gc = s.global_location(idx);
+          const int64_t pixel_idx = static_cast<int64_t>(gc.z) * width + gc.x;
           out.write(s, idx, 0, image_ptr[pixel_idx]);
         };
       },

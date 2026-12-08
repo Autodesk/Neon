@@ -191,12 +191,12 @@ for_each_owned(const Dense& dense,
                Fn&& fn) -> void {
   const Dense::Span& span = dense.spans()[g];
   const int64_t h = span.halo_z();
-  const int64_3d ext = span.haloed_extent();
+  const auto ext = span.haloed_extent();
   for (int64_t z = h; z < h + span.logic_extent().z; ++z) {
     for (int64_t y = 0; y < ext.y; ++y) {
       for (int64_t x = 0; x < ext.x; ++x) {
-        const Dense::Idx idx(int64_3d{x, y, z});
-        fn(span.global_location(idx), static_cast<size_t>(span.linear_offset(idx)));
+        const Dense::Idx idx = span.make_idx(x, y, z);
+        fn(int64_3d(span.global_location(idx)), static_cast<size_t>(span.linear_offset(idx)));
       }
     }
   }
@@ -268,7 +268,7 @@ struct Reference {
 [[nodiscard]] auto
 linear(const Geometry& geo,
        int64_3d g) -> size_t {
-  return static_cast<size_t>((g.z * geo.ext.y + g.y) * geo.ext.x + g.x);
+  return static_cast<size_t>((static_cast<int64_t>(g.z) * geo.ext.y + g.y) * geo.ext.x + g.x);
 }
 
 [[nodiscard]] auto
@@ -342,7 +342,7 @@ make_fields(carbon::System& sys,
         auto pb = L.write(u_b);
         auto py = L.write(y);
         return [=] CARBON_HD(const typename G::Span& s, const typename G::Idx& i) {
-          const int64_3d g = s.global_location(i);
+          const auto g = int64_3d(s.global_location(i));
           pa.write(s, i, 0, init_u(g));
           pb.write(s, i, 0, int64_t{0});
           py.write(s, i, 0, init_y(g));
@@ -369,7 +369,7 @@ jacobi_full(const G& grid,
         return [=] CARBON_HD(const typename G::Span& s, const typename G::Idx& i) {
           const NeighbourSum n = neighbour_sum(pin, s, i);
           const int64_t v = n.count == 6 ? c_rule(n) : b_rule(pin.read(s, i, 0), n);
-          pout.write(s, i, 0, v + src(s.global_location(i)));
+          pout.write(s, i, 0, v + src(int64_3d(s.global_location(i))));
         };
       },
       name);
@@ -395,7 +395,8 @@ jacobi_c_parent(const G& grid,
           if (lab.read(s, i, 0) != kC) {
             return;
           }
-          pout.write(s, i, 0, c_rule(neighbour_sum(pin, s, i)) + src(s.global_location(i)));
+          pout.write(s, i, 0,
+                     c_rule(neighbour_sum(pin, s, i)) + src(int64_3d(s.global_location(i))));
         };
       },
       name);
@@ -418,7 +419,7 @@ jacobi_sub(const carbon::SubGrid<G>& sub,
         return [=] CARBON_HD(const typename S::Span& s, const typename S::Idx& i) {
           const NeighbourSum n = neighbour_sum(pin, s, i);
           const int64_t v = use_b_rule ? b_rule(pin.read(s, i, 0), n) : c_rule(n);
-          pout.write(s, i, 0, v + src(s.global_location(i)));
+          pout.write(s, i, 0, v + src(int64_3d(s.global_location(i))));
         };
       },
       name);
@@ -644,7 +645,7 @@ run_grid(carbon::System& sys,
       [labels, geo](carbon::KernelLoader& L) {
         auto out = L.write(labels);
         return [=] CARBON_HD(const typename G::Span& s, const typename G::Idx& i) {
-          out.write(s, i, 0, geo.in_B(s.global_location(i)) ? kB : kC);
+          out.write(s, i, 0, geo.in_B(int64_3d(s.global_location(i))) ? kB : kC);
         };
       },
       "labels")

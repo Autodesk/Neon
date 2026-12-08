@@ -18,9 +18,6 @@ using carbonpy::detail::Dtype_U8;
 using carbonpy::detail::FieldBox;
 using SubDense = carbon::SubGrid<carbon::Dense>;
 
-static_assert(sizeof(carbon::Dense::Idx) == 3 * sizeof(int64_t),
-              "warp_sub_grid.h reads the lane table as int64 (x, y, z) triples");
-
 struct SubGridBox {
   SubDense grid;
 };
@@ -187,7 +184,6 @@ carbonpy_sub_grid_get_span(void* handle,
     out_span->table_ptr = reinterpret_cast<uint64_t>(span.sub().table());
     out_span->lane_offset = span.sub().lane_offset(view);
     out_span->lane_count = span.sub().lane_count(view);
-    out_span->halo_z = span.halo_z();
     return 0;
   } catch (...) {
     return -1;

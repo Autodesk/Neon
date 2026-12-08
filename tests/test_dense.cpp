@@ -37,8 +37,8 @@ main() {
   {
     using Idx = carbon::Dense::Idx;
     using Span = carbon::Dense::Span;
-    constexpr carbon::int64_3d slab_extent{10, 8, 3};
-    constexpr carbon::int64_3d global_extent{10, 8, 64};
+    constexpr carbon::detail::dense::dense_index_3d slab_extent{10, 8, 3};
+    constexpr carbon::detail::dense::dense_index_3d global_extent{10, 8, 64};
     constexpr Span slab(slab_extent, global_extent, 96, 40);
     static_assert(slab.haloed_extent().x == 10);
     static_assert(slab.logic_extent().x == 10);
@@ -48,15 +48,112 @@ main() {
     static_assert(slab.global_extent().z == 64);
 
     static_assert(slab.global_location(slab.make_idx(1, 2, 3)).z == 43);
-    static_assert(slab.make_idx(carbon::int64_3d{1, 2, 3}).cell().x == 1);
+    static_assert(slab.make_idx(carbon::detail::dense::dense_index_3d{1, 2, 3}).cell().x == 1);
 
-    constexpr Idx id(5, 6, 7);
+    constexpr Idx id = slab.make_idx(5, 6, 7);
     static_assert(id.cell().x == 5 && id.cell().y == 6 && id.cell().z == 7);
+    static_assert(id.offset() == 7 * 96 + 6 * 10 + 5);
     constexpr Span slab_with_offset(slab_extent, global_extent, 96, 100);
     static_assert(slab_with_offset.global_location(id).z == 107);
     static_assert(slab_with_offset.global_location(id).x == 5 &&
                   slab_with_offset.global_location(id).y == 6 &&
                   slab_with_offset.global_location(id).z == 107);
+  }
+
+  // Span::set maps view-local z into the haloed buffer; set_and_validate adds the bounds check.
+  {
+    using carbon::DataView;
+    using Span = carbon::Dense::Span;
+    // Owned Lz = 8 with halo_z = 1: Internal covers owned [1, 7), Boundary owned {0, 7}.
+    constexpr Span haloed({4, 3, 10}, {4, 3, 8}, 12, -1, 1);
+    static_assert(haloed.set(DataView::Standard, 1, 2, 0).cell().z == 1);
+    static_assert(haloed.set(DataView::Standard, 1, 2, 7).cell().z == 8);
+    static_assert(haloed.set(DataView::Internal, 1, 2, 0).cell().z == 2);
+    static_assert(haloed.set(DataView::Boundary, 1, 2, 0).cell().z == 1);
+    static_assert(haloed.set(DataView::Boundary, 1, 2, 1).cell().z == 8);
+    static_assert(haloed.set(DataView::Internal, 3, 2, 5).offset() == 7 * 12 + 2 * 4 + 3);
+    static_assert(haloed.set_and_validate(DataView::Internal, 3, 2, 5).idx.offset() ==
+                  haloed.set(DataView::Internal, 3, 2, 5).offset());
+    static_assert(haloed.set_and_validate(DataView::Internal, 3, 2, 5).valid);
+    static_assert(!haloed.set_and_validate(DataView::Internal, 3, 2, 6).valid);
+    static_assert(!haloed.set_and_validate(DataView::Boundary, 0, 0, 2).valid);
+  }
+
+  // neighbour_idx<Mode>: Open rejects reads across the global z faces, PeriodicZ accepts the
+  // (halo-filled) buffer cell; interior reads are identical in both modes.
+  {
+    using carbon::BoundaryMode;
+    using carbon::detail::dense::neighbour_idx;
+    using Span = carbon::Dense::Span;
+    constexpr Span open({4, 3, 10}, {4, 3, 8}, 12, -1, 1, BoundaryMode::Open);
+    constexpr Span periodic({4, 3, 10}, {4, 3, 8}, 12, -1, 1, BoundaryMode::PeriodicZ);
+    constexpr carbon::int8_3d up{0, 0, 1};
+    constexpr carbon::int8_3d down{0, 0, -1};
+
+    constexpr auto top = open.make_idx(1, 2, 8);
+    static_assert(!neighbour_idx(open, top, up).valid);
+    static_assert(!neighbour_idx<BoundaryMode::Open>(open, top, up).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.offset() ==
+                  top.offset() + 12);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.cell().z == 9);
+
+    constexpr auto bottom = open.make_idx(1, 2, 1);
+    static_assert(!neighbour_idx(open, bottom, down).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, bottom, down).valid);
+
+    constexpr auto mid = open.make_idx(1, 2, 4);
+    static_assert(neighbour_idx(open, mid, up).valid);
+    static_assert(neighbour_idx(open, mid, up).idx.offset() ==
+                  neighbour_idx<BoundaryMode::PeriodicZ>(periodic, mid, up).idx.offset());
+    static_assert(!neighbour_idx(open, top, carbon::int8_3d{0, 0, 2}).valid);
+    static_assert(
+        !neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, carbon::int8_3d{0, 0, 2}).valid);
+
+    // Zero-offset axes are not tested: an x read from the top plane stays valid, a diagonal
+    // that also crosses the top face does not.
+    static_assert(neighbour_idx(open, top, carbon::int8_3d{1, 0, 0}).valid);
+    static_assert(neighbour_idx(open, top, carbon::int8_3d{1, 0, 0}).idx.offset() ==
+                  top.offset() + 1);
+    static_assert(!neighbour_idx(open, top, carbon::int8_3d{1, 0, 1}).valid);
+    static_assert(!neighbour_idx(open, open.make_idx(3, 2, 4), carbon::int8_3d{1, 0, 0}).valid);
+
+    // Interior slab of a 24-plane grid (owned global z [8, 16)): Open reads both halo planes,
+    // which hold the neighbouring slabs' cells, exactly like PeriodicZ does.
+    constexpr Span interior({4, 3, 10}, {4, 3, 24}, 12, 7, 1, BoundaryMode::Open);
+    static_assert(neighbour_idx(interior, top, up).valid);
+    static_assert(neighbour_idx(interior, top, up).idx.offset() ==
+                  neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.offset());
+    static_assert(neighbour_idx(interior, bottom, down).valid);
+    static_assert(neighbour_idx(interior, bottom, down).idx.cell().z == 0);
+
+    // Bottom slab of the same grid (owned global z [0, 8)): the lower face is the domain
+    // boundary, the upper halo belongs to the next slab.
+    constexpr Span lowest({4, 3, 10}, {4, 3, 24}, 12, -1, 1, BoundaryMode::Open);
+    static_assert(!neighbour_idx(lowest, bottom, down).valid);
+    static_assert(neighbour_idx(lowest, top, up).valid);
+    static_assert(neighbour_idx(lowest, top, up).idx.cell().z == 9);
+  }
+
+  // Span::checked rejects per-axis values that do not fit the 32-bit dense index.
+  {
+    using Span = carbon::Dense::Span;
+    constexpr int64_t lim = Span::max_extent;
+    const Span at_limit =
+        Span::checked(carbon::int64_3d{lim, 1, 1}, carbon::int64_3d{lim, 1, 1}, lim, 0);
+    assert(at_limit.haloed_extent().x == lim && at_limit.xy_slab_elements() == lim);
+    CARBON_EXPECT_THROW((void)Span::checked(carbon::int64_3d{lim + 1, 1, 1},
+                                            carbon::int64_3d{lim + 1, 1, 1}, lim + 1, 0),
+                        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)Span::checked(carbon::int64_3d{4, 4, 4}, carbon::int64_3d{4, 4, lim + 1}, 16, 0),
+        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)Span::checked(carbon::int64_3d{4, 4, 4}, carbon::int64_3d{4, 4, 8}, 16, lim - 2),
+        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)Span::checked(carbon::int64_3d{4, 4, 4}, carbon::int64_3d{4, 4, 8}, 16, -(lim - 2)),
+        std::overflow_error);
   }
 
   {
@@ -92,8 +189,8 @@ main() {
     using Span = carbon::Dense::Span;
     using PartInt = carbon::Dense::Partition<int, 3>;
 
-    constexpr carbon::int64_3d local{4, 3, 2};
-    const int64_t plane = local.x * local.y;
+    constexpr carbon::detail::dense::dense_index_3d local{4, 3, 2};
+    const int64_t plane = static_cast<int64_t>(local.x) * local.y;
     const Span span(local, local, plane, 0);
     const int64_t per_component = span.linear_storage_elements();
     const int cardinality = PartInt::static_value;
@@ -127,8 +224,8 @@ main() {
     using Span = carbon::Dense::Span;
     using PartInt = carbon::Dense::Partition<int, 3>;
 
-    constexpr carbon::int64_3d local{4, 3, 2};
-    const int64_t plane = local.x * local.y;
+    constexpr carbon::detail::dense::dense_index_3d local{4, 3, 2};
+    const int64_t plane = static_cast<int64_t>(local.x) * local.y;
     const Span span(local, local, plane, 0);
     const int64_t per_component = span.linear_storage_elements();
     const int cardinality = PartInt::static_value;
@@ -224,7 +321,7 @@ main() {
     assert(dense.linear_elements(i) == static_cast<size_t>(global.x * global.y * lz));
 
     const carbon::Dense::Span& sp = dense.spans()[i];
-    const carbon::int64_3d owned = sp.logic_extent();
+    const auto owned = sp.logic_extent();
     assert(owned.x == loc.x && owned.y == loc.y && owned.z == loc.z);
     assert(sp.halo_z() == 0);
     assert(sp.haloed_extent().x == loc.x);
@@ -234,6 +331,11 @@ main() {
     assert(sp.xy_slab_elements() == loc.x * loc.y);
   }
   assert(sum_z == global.z);
+
+  // Dense rejects an x extent beyond the 32-bit dense index before allocating anything.
+  CARBON_EXPECT_THROW(carbon::Dense(sys, carbon::int64_3d{carbon::Dense::Span::max_extent + 1, 1,
+                                                          static_cast<int64_t>(n)}),
+                      std::overflow_error);
 
   const std::vector<size_t> counts = dense.linear_counts_per_gpu();
   assert(counts.size() == n);

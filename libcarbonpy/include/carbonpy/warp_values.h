@@ -28,10 +28,11 @@ carbon_index3_get_z(const CarbonIndex3& idx) -> int64_t {
   return idx.z;
 }
 
+// Mirror of carbon::NeighbourValue<ValueType>.
 #define CARBON_DEFINE_NEIGHBOUR_VALUE(TypeName, ValueType)                                        \
   struct CarbonNeighbourValue##TypeName {                                                         \
     ValueType value;                                                                              \
-    int32_t valid;                                                                                \
+    bool valid;                                                                                   \
     CARBON_WARP_POD_CTOR(CarbonNeighbourValue##TypeName)                                          \
   };                                                                                              \
   CARBON_WARP_HD auto carbon_neighbour_value_or_##TypeName(                                       \
@@ -44,7 +45,7 @@ carbon_index3_get_z(const CarbonIndex3& idx) -> int64_t {
   }                                                                                               \
   CARBON_WARP_HD auto carbon_neighbour_valid_##TypeName(const CarbonNeighbourValue##TypeName& nv) \
       -> bool {                                                                                   \
-    return nv.valid != 0;                                                                         \
+    return nv.valid;                                                                              \
   }
 
 CARBON_DEFINE_NEIGHBOUR_VALUE(F32,

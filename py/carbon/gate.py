@@ -94,6 +94,7 @@ class Gate:
             CarbonDensePartitionF64,
             CarbonDensePartitionI32,
             CarbonDensePartitionI64,
+            CarbonDenseLaunchSpan,
             CarbonDenseSpan,
             CarbonMgridPartition,
             CarbonMgridPartitionF32,
@@ -107,6 +108,7 @@ class Gate:
         )
 
         self.CarbonDenseSpan = CarbonDenseSpan
+        self.CarbonDenseLaunchSpan = CarbonDenseLaunchSpan
         self.CarbonDensePartition = CarbonDensePartition
         self.CarbonDensePartitionF32 = CarbonDensePartitionF32
         self.CarbonDensePartitionF64 = CarbonDensePartitionF64
@@ -117,9 +119,23 @@ class Gate:
             self.handle_type,
             ctypes.c_int,
             ctypes.c_int,
-            ctypes.POINTER(CarbonDenseSpan),
+            ctypes.POINTER(CarbonDenseLaunchSpan),
         ]
         self.lib.carbonpy_dense_get_span.restype = ctypes.c_int
+        self.lib.carbonpy_dense_get_iter_extent.argtypes = [
+            self.handle_type,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int64),
+        ]
+        self.lib.carbonpy_dense_get_iter_extent.restype = ctypes.c_int
+        self.lib.carbonpy_dense_get_launch_block.argtypes = [
+            self.handle_type,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        self.lib.carbonpy_dense_get_launch_block.restype = ctypes.c_int
         self.lib.carbonpy_dense_field_get_partition.argtypes = [
             self.handle_type,
             ctypes.c_int,
@@ -266,3 +282,7 @@ class Gate:
         from .skeleton import register_skeleton_api
 
         register_skeleton_api(self)
+
+        from .checkpoint import register_checkpoint_api
+
+        register_checkpoint_api(self)

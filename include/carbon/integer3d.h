@@ -2,7 +2,9 @@
 
 #include <carbon/cuda_annotation.h>
 
+#ifndef __CUDACC_RTC__
 #include <array>
+#endif
 #include <cstdint>
 #include <type_traits>
 
@@ -29,10 +31,6 @@ struct Integer3d {
   static_assert(std::is_integral_v<T>,
                 "Integer3d requires an integral T");
 
-  // Alias hoisted out of member signatures so the formatter doesn't split
-  // `std::array<T, 3>` when `BinPackParameters: AlwaysOnePerLine` is on.
-  using array_type = std::array<T, 3>;
-
   T x{};
   T y{};
   T z{};
@@ -46,11 +44,31 @@ struct Integer3d {
         y(y_),
         z(z_) {}
 
+  /**
+   * Component-wise conversion from another integer width (explicit: no silent widening/narrowing).
+   * Constrained with @c enable_if rather than @c requires so the header also compiles as C++17
+   * under NVRTC (Warp kernels).
+   */
+  template <typename U,
+            std::enable_if_t<!std::is_same_v<U,
+                                             T>,
+                             int> = 0>
+  CARBON_HD constexpr explicit Integer3d(const Integer3d<U>& other) noexcept
+      : x(static_cast<T>(other.x)),
+        y(static_cast<T>(other.y)),
+        z(static_cast<T>(other.z)) {}
+
+#ifndef __CUDACC_RTC__
+  // Alias hoisted out of member signatures so the formatter doesn't split
+  // `std::array<T, 3>` when `BinPackParameters: AlwaysOnePerLine` is on.
+  using array_type = std::array<T, 3>;
+
   /** { x, y, z } for generic algorithms. */
   [[nodiscard]] CARBON_HD constexpr auto
   as_array() const -> array_type {
     return {x, y, z};
   }
+#endif
 
   /** Product x * y * z widened to @c std::intmax_t / @c std::uintmax_t (see class comment). */
   [[nodiscard]] CARBON_HD constexpr auto

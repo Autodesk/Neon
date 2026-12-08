@@ -10,6 +10,7 @@ from .index3d import Index_3d
 from .system import System
 from .dense import Dense, DenseField
 from .block import Block, BlockField
+from .checkpoint import CheckpointReader, CheckpointWriter
 from .multires import Mgrid, MgridField
 from .driver import CudaDriver
 from .kernel import Kernel, kernel
@@ -30,6 +31,8 @@ __all__ = [
     "DenseField",
     "Block",
     "BlockField",
+    "CheckpointReader",
+    "CheckpointWriter",
     "Mgrid",
     "MgridField",
     "SubGrid",

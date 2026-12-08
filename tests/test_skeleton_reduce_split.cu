@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -134,7 +135,10 @@ main() {
     return EXIT_SUCCESS;
   }
   carbon::System sys(carbon::get_all_devices());
-  carbon::Dense dense(sys, {16, 8, 16});
+  // stencil_avg reads +-1 in z, so the grid carries a radius-1 z halo.
+  const carbon::Stencil z_stencil(std::vector<carbon::int32_3d>{{0, 0, -1}, {0, 0, 1}},
+                                  /*remove_center=*/true);
+  carbon::Dense dense(sys, {16, 8, 16}, z_stencil);
   auto u = dense.newField<float, 1>(carbon::MemorySide::HostDevice, "u");
   u.fill_owned_host([](carbon::int64_3d, int) {
     return 1.0F;

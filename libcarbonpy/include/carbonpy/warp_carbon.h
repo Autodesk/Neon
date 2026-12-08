@@ -14,7 +14,7 @@ CARBON_WARP_HD auto
 value_or_checked(const NeighbourValue& nv,
                  ValueType alternative,
                  bool& is_valid) -> ValueType {
-  is_valid = nv.valid != 0;
+  is_valid = nv.valid;
   return is_valid ? nv.value : alternative;
 }
 
@@ -81,11 +81,12 @@ CARBON_WARP_NEIGHBOUR_VALUE(U8,
 // Partition ops (Neon parity): every partition embeds the span it addresses memory with,
 // so kernels call read/write/global_idx/neighbour/read_ngh with the partition alone.
 // The offset form of read_ngh takes a packed direction (ngh_idx) and a trailing is_valid
-// out-ref, matching Neon's wp.neon_read_ngh.
-#define CARBON_WARP_DENSE_OPS(TypeName, Suffix, ValueType)                                         \
-  CARBON_WARP_HD auto set(const CarbonDensePartition##TypeName& part, int64_t ix, int64_t iy,      \
-                          int64_t iz) -> CarbonDenseIdx {                                          \
-    return carbon_dense_set(part.span, ix, iy, iz);                                                \
+// out-ref, matching Neon's wp.neon_read_ngh. Dense ops forward to the native Carbon API
+// (carbon::detail::dense::Span / Partition) through warp_dense.h.
+#define CARBON_WARP_DENSE_OPS(TypeName, ValueType)                                                 \
+  CARBON_WARP_HD auto set(const CarbonDensePartition##TypeName& part, int32_t ix, int32_t iy,      \
+                          int32_t iz) -> CarbonDenseIdx {                                          \
+    return carbon_dense_set(part.span, part.data.data_view, ix, iy, iz);                           \
   }                                                                                                \
   CARBON_WARP_HD auto global_idx(const CarbonDensePartition##TypeName& part,                       \
                                  const CarbonDenseIdx& idx) -> CarbonIndex3 {                      \
@@ -93,48 +94,44 @@ CARBON_WARP_NEIGHBOUR_VALUE(U8,
   }                                                                                                \
   CARBON_WARP_HD auto read(const CarbonDensePartition##TypeName& part, const CarbonDenseIdx& idx,  \
                            int component_id) -> ValueType {                                        \
-    return carbon_dense_partition_read_##Suffix(part, part.span, idx, component_id);               \
+    return carbon_dense_read<ValueType>(part.data, part.span, idx, component_id);                  \
   }                                                                                                \
   CARBON_WARP_HD void write(const CarbonDensePartition##TypeName& part, const CarbonDenseIdx& idx, \
                             int component_id, ValueType value) {                                   \
-    carbon_dense_partition_write_##Suffix(part, part.span, idx, component_id, value);              \
+    carbon_dense_write<ValueType>(part.data, part.span, idx, component_id, value);                 \
   }                                                                                                \
   CARBON_WARP_HD auto neighbour(const CarbonDensePartition##TypeName& part,                        \
                                 const CarbonDenseIdx& idx, int ox, int oy, int oz,                 \
                                 int component_id) -> CarbonNeighbourValue##TypeName {              \
-    return carbon_dense_neighbour_##TypeName(part, part.span, idx, ox, oy, oz, component_id);      \
+    return from_native(                                                                            \
+        carbon_dense_neighbour<ValueType>(part.data, part.span, idx, ox, oy, oz, component_id));   \
   }                                                                                                \
   CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,                         \
                                const CarbonDenseIdx& idx, int ox, int oy, int oz,                  \
                                int component_id, ValueType alternative) -> ValueType {             \
-    return carbon_dense_read_ngh_##TypeName(part, part.span, idx, ox, oy, oz, component_id,        \
-                                            alternative);                                          \
+    return carbon_dense_neighbour<ValueType>(part.data, part.span, idx, ox, oy, oz, component_id)  \
+        .value_or(alternative);                                                                    \
   }                                                                                                \
   CARBON_WARP_HD auto read_ngh(const CarbonDensePartition##TypeName& part,                         \
                                const CarbonDenseIdx& idx, const CarbonIndex3& ngh,                 \
                                int component_id, ValueType alternative, bool& is_valid)            \
       -> ValueType {                                                                               \
     return detail::value_or_checked(                                                               \
-        carbon_dense_neighbour_##TypeName(part, part.span, idx, static_cast<int>(ngh.x),           \
+        carbon_dense_neighbour<ValueType>(part.data, part.span, idx, static_cast<int>(ngh.x),      \
                                           static_cast<int>(ngh.y), static_cast<int>(ngh.z),        \
                                           component_id),                                           \
         alternative, is_valid);                                                                    \
   }
 
 CARBON_WARP_DENSE_OPS(F32,
-                      f32,
                       float)
 CARBON_WARP_DENSE_OPS(F64,
-                      f64,
                       double)
 CARBON_WARP_DENSE_OPS(I32,
-                      i32,
                       int32_t)
 CARBON_WARP_DENSE_OPS(I64,
-                      i64,
                       int64_t)
 CARBON_WARP_DENSE_OPS(U8,
-                      u8,
                       uint8_t)
 
 #undef CARBON_WARP_DENSE_OPS
@@ -312,30 +309,18 @@ CARBON_WARP_MGRID_LBM(I64,
 
 #undef CARBON_WARP_MGRID_LBM
 
-// External-ABI thread indexing: reproduce Warp's launch_coord (last dim fastest)
-// from a flat 1-D CUDA launch. Padding threads beyond the span size are inactive.
-#if defined(__CUDA_ARCH__)
 CARBON_WARP_HD auto
-thread_coords(const CarbonDenseSpan& span,
-              int32_t& ix,
-              int32_t& iy,
-              int32_t& iz) -> bool {
-  const uint64_t i = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
-                     static_cast<uint64_t>(threadIdx.x);
-  const uint64_t nx = static_cast<uint64_t>(span.ext_x);
-  const uint64_t ny = static_cast<uint64_t>(span.ext_y);
-  const uint64_t nz = static_cast<uint64_t>(span.ext_z);
-  const uint64_t size = nx * ny * nz;
-  if (i >= size) {
-    ix = iy = iz = 0;
-    return false;
-  }
-  iz = static_cast<int32_t>(i % nz);
-  iy = static_cast<int32_t>((i / nz) % ny);
-  ix = static_cast<int32_t>(i / (ny * nz));
-  return true;
+set_and_validate(const CarbonDenseLaunchSpan& launch,
+                 int32_t ix,
+                 int32_t iy,
+                 int32_t iz,
+                 bool& active) -> CarbonDenseIdx {
+  return carbon_dense_set_and_validate(launch, ix, iy, iz, active);
 }
 
+// Block kernels use a flat 1-D CUDA launch: reproduce Warp's launch_coord (last dim
+// fastest). Padding threads beyond the span size are inactive.
+#if defined(__CUDA_ARCH__)
 CARBON_WARP_HD auto
 thread_coords(const CarbonBlockSpan& span,
               int32_t& it,
@@ -358,24 +343,6 @@ thread_coords(const CarbonBlockSpan& span,
   x = static_cast<int32_t>((i / (mz * my)) % mx);
   it = static_cast<int32_t>(i / (mz * my * mx));
   return true;
-}
-
-// Capture kernels never expose their thread coordinates, so walk x fastest to match
-// the x-fastest field layout; z-fastest (thread_coords) leaves warps uncoalesced.
-CARBON_WARP_HD auto
-set_from_thread(const CarbonDenseSpan& span,
-                bool& active) -> CarbonDenseIdx {
-  const uint64_t i = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
-                     static_cast<uint64_t>(threadIdx.x);
-  const uint64_t nx = static_cast<uint64_t>(span.ext_x);
-  const uint64_t ny = static_cast<uint64_t>(span.ext_y);
-  const uint64_t nz = static_cast<uint64_t>(span.ext_z);
-  active = i < nx * ny * nz;
-  if (!active) {
-    return CarbonDenseIdx{};
-  }
-  return carbon_dense_set(span, static_cast<int64_t>(i % nx), static_cast<int64_t>((i / nx) % ny),
-                          static_cast<int64_t>(i / (nx * ny)));
 }
 
 CARBON_WARP_HD auto

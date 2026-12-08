@@ -1870,8 +1870,7 @@ main(int argc,
         "bd_min={:+.3f} bd_max={:+.3f} backend={} gpus_local={} world_size={} distributed={} "
         "decomposition={}",
         opts.grid_kind, opts.precision, opts.nx, opts.ny, opts.nz, opts.max_iter, opts.tol_rel,
-        opts.tol_abs,
-        opts.bd_min, opts.bd_max,
+        opts.tol_abs, opts.bd_min, opts.bd_max,
 #if CARBON_BACKEND_IS_SYCL
         "SYCL",
 #else

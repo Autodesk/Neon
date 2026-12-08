@@ -718,8 +718,8 @@ vtk_box_of(const DenseDistributed& grid) -> VtkBox {
   }
   // Global index of the first owned cell of a span = buffer origin + halo.
   const auto owned_origin = [](const auto& span) -> int64_3d {
-    const int64_3d o = span.offset();
-    const int64_3d h = span.halo();
+    const int64_3d o(span.offset());
+    const int64_3d h(span.halo());
     return int64_3d{o.x + h.x, o.y + h.y, o.z + h.z};
   };
   const int64_3d first = owned_origin(spans.front());
@@ -734,7 +734,7 @@ vtk_box_of(const DenseDistributed& grid) -> VtkBox {
   int64_t nx = 0;
   int64_t ny = 0;
   for (const auto& span : spans) {
-    const int64_3d owned = span.logic_extent();
+    const int64_3d owned(span.logic_extent());
     if (owned.x <= 0 || owned.y <= 0 || owned.z <= 0) {
       continue;  // this GPU owns nothing
     }

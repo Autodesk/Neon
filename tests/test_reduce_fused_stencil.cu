@@ -45,7 +45,7 @@ fields_match(const Dense& dense,
     const Span& span = dense.spans()[g];
     const float* h_got = got.cpu_buffers()[g].data();
     const float* h_exp = expect.cpu_buffers()[g].data();
-    const carbon::int64_3d owned = span.logic_extent();
+    const auto owned = span.logic_extent();
     for (int64_t iz = 0; iz < owned.z; ++iz) {
       for (int64_t iy = 0; iy < owned.y; ++iy) {
         for (int64_t ix = 0; ix < owned.x; ++ix) {

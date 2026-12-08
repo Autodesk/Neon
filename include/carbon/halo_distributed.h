@@ -756,7 +756,7 @@ HaloDistributed<T,
     detail::halo_distributed_build::validate_boundary_mode_bits(dense.boundary_mode(),
                                                                 "HaloDistributed");
 
-    const int64_3d halo = spans[0].halo();
+    const int64_3d halo(spans[0].halo());
 
     if (is_lattice_semantic(semantic_)) {
       if (stencil_.size() != static_cast<size_t>(Components)) {
@@ -1024,9 +1024,9 @@ HaloDistributed<T,
 
   const auto geom_of = [](const DenseDistributed::Span& s) -> AxisGeometry {
     return AxisGeometry{
-        s.logic_extent(),
-        s.halo(),
-        s.haloed_extent(),
+        int64_3d(s.logic_extent()),
+        int64_3d(s.halo()),
+        int64_3d(s.haloed_extent()),
         s.xy_slab_elements(),
     };
   };
@@ -1078,7 +1078,7 @@ HaloDistributed<T,
   // faces, edges and corners to all 26, in one packed pass. The axis loop below then only records
   // the host-side entries (launch_on_host keeps its staged copies); the device work is the single
   // direct pass.
-  const int64_3d span_halo = spans[0].halo();
+  const int64_3d span_halo(spans[0].halo());
   const bool direct_mode = pack_ok && dense.halo_exchange() == HaloExchangeMode::Direct;
   const bool direct_pencil = direct_mode && span_halo.x == 0 && span_halo.y > 0 && span_halo.z > 0;
   const bool direct_brick = direct_mode && span_halo.x > 0;

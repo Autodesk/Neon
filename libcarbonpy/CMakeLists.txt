@@ -3,6 +3,7 @@ add_library(carbonpy SHARED
   src/dense.cpp
   src/block.cpp
   src/mgrid.cpp
+  src/checkpoint.cpp
   src/cuda_driver.cpp
   src/warp_kernel.cpp
   src/skeleton.cpp

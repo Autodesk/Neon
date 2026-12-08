@@ -95,7 +95,7 @@ build_sdf_init_kernel(const carbon::Dense& dense,
     auto out = loader.write(sdf);
     return [out, cx, cy, cz, radius]
            CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-             const carbon::int64_3d gc = span.global_location(idx);
+             const auto gc = span.global_location(idx);
              const float sp = span.spacing();
              const carbon::float32_3d origin = span.origin();
              const float px = origin.x + static_cast<float>(gc.x) * sp;
@@ -298,8 +298,8 @@ main(int argc,
               return sample;
             }
 
-            const carbon::int64_3d cell = idx.cell();
-            const carbon::int64_3d haloed = span.haloed_extent();
+            const auto cell = idx.cell();
+            const auto haloed = span.haloed_extent();
             const float sp = span.spacing();
             const auto read_at = [&](int64_t bx, int64_t by, int64_t bz) -> float {
               return field.read(span, span.make_idx(bx, by, bz), 0);

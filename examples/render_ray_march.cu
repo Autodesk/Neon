@@ -73,7 +73,7 @@ build_sdf_init_kernel(const carbon::Dense& dense,
     auto out = loader.write(sdf);
     return [out, cx, cy, cz, radius]
            CARBON_HD(carbon::Dense::Span span, carbon::Dense::Idx idx) -> void {
-             const carbon::int64_3d gc = span.global_location(idx);
+             const auto gc = span.global_location(idx);
              const float sp = span.spacing();
              const carbon::float32_3d origin = span.origin();
              const float px = origin.x + static_cast<float>(gc.x) * sp;

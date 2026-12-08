@@ -850,7 +850,7 @@ struct SurfelSplatCellFn {
     }
 
     if constexpr (grid_has_dense_iteration_v<Grid>) {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       const float sp = span.spacing();
       const float32_3d origin = span.origin();
       float32_3d world{
@@ -863,7 +863,7 @@ struct SurfelSplatCellFn {
       world.z -= sample.sdf * nz;
       splat_at(world, {nx, ny, nz}, k_surfel_radius_cells * sp, sample.attribute);
     } else {
-      const int64_3d gc = span.global_location(idx);
+      const int64_3d gc(span.global_location(idx));
       float32_3d world{
           block_origin.x + (static_cast<float>(gc.x) + 0.5F) * block_spacing,
           block_origin.y + (static_cast<float>(gc.y) + 0.5F) * block_spacing,
@@ -1149,7 +1149,8 @@ make_density_kernel(const Grid& grid,
                     float32_3d block_origin,
                     float block_spacing,
                     int samples_per_axis,
-                    float splat_sigma_px) -> Kernel {
+                    float splat_sigma_px,
+                    std::string name) -> Kernel {
   if (samples_per_axis < 1) {
     log::throw_with_log<std::invalid_argument>(
         "make_density_kernel: samples_per_axis must be >= 1 (got {})", samples_per_axis);
@@ -1159,7 +1160,8 @@ make_density_kernel(const Grid& grid,
         "make_density_kernel: splat_sigma_px must be >= 0 (got {})", splat_sigma_px);
   }
 
-  return grid.make_kernel(
+  return Kernel::compute(
+      grid,
       [&image, camera, density_loader = std::forward<DensityLoader>(density_loader), block_origin,
        block_spacing, samples_per_axis, splat_sigma_px](KernelLoader& loader) {
         auto user_fn = density_loader(loader);
@@ -1174,7 +1176,8 @@ make_density_kernel(const Grid& grid,
             samples_per_axis,
             splat_sigma_px,
         };
-      });
+      },
+      std::move(name));
 }
 
 template <typename Grid,

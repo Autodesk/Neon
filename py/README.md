@@ -127,7 +127,8 @@ Handles are partitions, and their operations are methods only. The methods bind 
   finest-level coordinates: the level-local coordinate times `ref_factor**L`.
 - The free functions in `carbon.ops` are `get_x/get_y/get_z(global_idx)`, which return `int32`
   coordinates, `ngh_idx(dx, dy, dz)`, and `value(nv)` / `value_or(nv, alt)` / `valid(nv)` on the
-  result of `neighbour`. `carbon.ops.set_from_thread` exists for generated code; compute bodies
+  result of `neighbour`. `carbon.ops.set_and_validate` (Dense, after `carbon.launch.thread_ijk`)
+  and `carbon.ops.set_from_thread` (Block, SubGrid) exist for generated code; compute bodies
   receive `idx` already set.
 - Every grid stores `float32`, `float64`, `int32`, `int64` and `uint8` fields with 1, 2, 3, 4, 7,
   9, 15, 19 or 27 components.

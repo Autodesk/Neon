@@ -185,8 +185,8 @@ run_value_parity(carbon::System& sys,
 
   const auto& sa = grid.spans()[0];
   const auto& sb = dense.spans()[0];
-  const int64_3d n = sa.logic_extent();
-  const int64_3d nb = sb.logic_extent();
+  const auto n = sa.logic_extent();
+  const auto nb = sb.logic_extent();
   if (n.x != nb.x || n.y != nb.y || n.z != nb.z) {
     CARBON_LOG_ERROR(
         "test_dense_disg_distributed_dist[{}]: rank {} owned ({},{},{}) vs dense "
@@ -194,15 +194,15 @@ run_value_parity(carbon::System& sys,
         label, rank, n.x, n.y, n.z, nb.x, nb.y, nb.z);
     return false;
   }
-  const int64_3d hb = sb.halo();
+  const int64_3d hb(sb.halo());
   size_t mismatches = 0;
   for (int64_t z = 0; z < n.z; ++z) {
     for (int64_t y = 0; y < n.y; ++y) {
       for (int64_t x = 0; x < n.x; ++x) {
         const auto ia = sa.set_and_validate(carbon::DataView::Standard, x, y, z).idx;
         const auto ib = sb.make_idx(hb.x + x, hb.y + y, hb.z + z);
-        const int64_3d ga = sa.global_location(ia);
-        const int64_3d gb = sb.global_location(ib);
+        const auto ga = sa.global_location(ia);
+        const auto gb = sb.global_location(ib);
         if (ga.x != gb.x || ga.y != gb.y || ga.z != gb.z) {
           ++mismatches;
           continue;
@@ -242,8 +242,8 @@ run_halo(carbon::System& sys,
          const carbon::Stencil& stencil) -> bool {
   const DenseDisgDistributed grid(sys, global, pg, carbon::Stencil(neighbour_points()), mode);
   const auto& span = grid.spans()[0];
-  const int64_3d n = span.logic_extent();
-  const int64_3d h = span.haloed_extent();
+  const auto n = span.logic_extent();
+  const auto h = span.haloed_extent();
   const int64_t gx = span.ghost_x();
   const int64_t gy = span.ghost_y();
   const int32_3d dims = pg.dims();
@@ -305,7 +305,7 @@ run_halo(carbon::System& sys,
     for (int64_t by = 0; by < h.y; ++by) {
       for (int64_t bx = 0; bx < h.x; ++bx) {
         const auto idx = span.make_idx(bx, by, bz);
-        const int64_3d g = span.global_location(idx);
+        const auto g = span.global_location(idx);
         const bool ghost_x = bx < gx || bx >= gx + n.x;
         const bool ghost_y = by < gy || by >= gy + n.y;
         const bool ghost_z = bz < 1 || bz > n.z;
@@ -370,7 +370,7 @@ run_stencil(carbon::System& sys,
             const int64_3d& global) -> bool {
   const DenseDisgDistributed grid(sys, global, pg, carbon::Stencil(neighbour_points()), mode);
   const auto& span = grid.spans()[0];
-  const int64_3d n = span.logic_extent();
+  const auto n = span.logic_extent();
   const int64_t gx = span.ghost_x();
   const int64_t gy = span.ghost_y();
 
@@ -451,7 +451,7 @@ run_stencil(carbon::System& sys,
     for (int64_t y = 0; y < n.y; ++y) {
       for (int64_t x = 0; x < n.x; ++x) {
         const auto idx = span.make_idx(gx + x, gy + y, 1 + z);
-        const int64_3d g = span.global_location(idx);
+        const auto g = span.global_location(idx);
         int want = 0;
         for (const int32_3d& d : points) {
           int64_3d w{};

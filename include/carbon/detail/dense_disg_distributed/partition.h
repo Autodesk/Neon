@@ -277,7 +277,7 @@ private:
                    int component_id,
                    int64_t base) const noexcept -> const T& {
     const int64_3d n = span.logic_extent();
-    const int64_3d c = idx.cell();
+    const int64_3d c(idx.cell());
     const int64_t dx = static_cast<int64_t>(offset.x);
     const int64_t dy = static_cast<int64_t>(offset.y);
     const int64_t dz = static_cast<int64_t>(offset.z);

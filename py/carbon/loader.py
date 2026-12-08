@@ -244,6 +244,15 @@ class Loader:
         kind = self._field_kind(field)
         if kind == GridKind.Sub and stencil:
             raise ValueError("SubGrid fields have no halo and cannot be stencil-read; stencil-read parent fields")
+        if kind == GridKind.Dense and stencil:
+            dense_grid = field.get_grid()
+            span = dense_grid.get_span(0).span
+            # More than one z-slab and no halo: Dense neighbour reads would leave the slab buffer.
+            if int(span.halo_z) == 0 and int(span.haloed_z) < int(span.global_z):
+                raise ValueError(
+                    "stencil read on a Dense grid split into several z-slabs needs a z halo; "
+                    "build it with carbon.Dense(..., halo_radius=1)"
+                )
         if parent or child:
             if kind != GridKind.Mgrid:
                 raise ValueError("parent / child access needs a multires grid")
