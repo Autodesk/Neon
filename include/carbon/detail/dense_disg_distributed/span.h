@@ -1028,7 +1028,7 @@ Span::make_idx(int64_3d cell) const noexcept -> Idx {
 
 [[nodiscard]] CARBON_HD constexpr auto
 Span::global_location(const Idx& idx) const noexcept -> int64_3d {
-  const int64_3d cell = idx.cell();
+  const int64_3d cell(idx.cell());
   return {cell.x + offset_.x, cell.y + offset_.y, cell.z + offset_.z};
 }
 
@@ -1200,7 +1200,7 @@ struct NeighbourIdx {
 neighbour_idx(const Span& span,
               const Idx& idx,
               ::carbon::int8_3d offset) noexcept -> NeighbourIdx {
-  const int64_3d cell = idx.cell();
+  const int64_3d cell(idx.cell());
   const int64_3d haloed = span.haloed_extent();
   const int64_t bx = cell.x + static_cast<int64_t>(offset.x);
   const int64_t by = cell.y + static_cast<int64_t>(offset.y);
@@ -1241,7 +1241,7 @@ neighbour_idx(const Span& span,
 slab_pull_idx(const Span& span,
               const Idx& idx,
               ::carbon::int8_3d offset) noexcept -> Idx {
-  const int64_3d cell = idx.cell();
+  const int64_3d cell(idx.cell());
   const int64_t bx = cell.x + static_cast<int64_t>(offset.x);
   const int64_t by = cell.y + static_cast<int64_t>(offset.y);
   const int64_t bz = cell.z + static_cast<int64_t>(offset.z);
@@ -1269,7 +1269,7 @@ pull_idx(const Span& span,
   if (span.is_slab()) {
     return slab_pull_idx(span, idx, offset);
   }
-  const int64_3d cell = idx.cell();
+  const int64_3d cell(idx.cell());
   return span.make_idx(cell.x + static_cast<int64_t>(offset.x),
                        cell.y + static_cast<int64_t>(offset.y),
                        cell.z + static_cast<int64_t>(offset.z));

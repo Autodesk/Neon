@@ -11,9 +11,9 @@ namespace carbon {
  * Drives two pieces of behaviour:
  * - @c Partition::neighbour : how out-of-domain neighbour reads are reported. Under
  *   @ref BoundaryMode::Open they are marked invalid; under @ref BoundaryMode::PeriodicZ
- *   the grid wraps and the read is valid from the opposite z face. On @ref Dense the mode is
- *   a template argument of @c Partition::neighbour (default @c Open), so a kernel on a
- *   @c PeriodicZ grid that reads across the global z faces calls
+ *   the grid wraps and the read is valid from the opposite z face. On @ref Dense and
+ *   @ref DenseDisg the mode is a template argument of @c Partition::neighbour (default
+ *   @c Open), so a kernel on a @c PeriodicZ grid that reads across the global z faces calls
  *   @c neighbour<BoundaryMode::PeriodicZ>.
  * - Halo exchange: which slab-pair transfers to schedule. Under @ref BoundaryMode::Open
  *   the top-most slab has no upper-halo source and the bottom-most slab has no lower-halo

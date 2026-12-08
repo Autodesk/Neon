@@ -2,6 +2,7 @@
 
 #include <carbon/boundary_mode.h>
 #include <carbon/dense.h>
+#include <carbon/dense_disg.h>
 #include <carbon/integer3d.h>
 
 #include <type_traits>
@@ -21,8 +22,9 @@ frobenius_norm_sq(const T (&m)[3][3]) noexcept -> T {
   return sum;
 }
 
-// Only Dense partitions take the boundary mode as a template argument; every other grid
-// family resolves its boundary at run time and is always called through the Open path.
+// Dense and DenseDisg take the boundary mode as a template argument of neighbour. Every
+// other grid family resolves its boundary at run time and is always called through the
+// Open path.
 template <BoundaryMode Mode,
           typename Partition,
           typename Span,
@@ -109,7 +111,7 @@ make_qcriterion_kernel(const Grid& grid,
   static_assert(VelocityComponents == 3,
                 "make_qcriterion_kernel: velocity field must have exactly 3 components");
 
-  if constexpr (std::is_same_v<Grid, Dense>) {
+  if constexpr (std::is_same_v<Grid, Dense> || std::is_same_v<Grid, DenseDisg>) {
     if (grid.boundary_mode() == BoundaryMode::PeriodicZ) {
       return detail::make_qcriterion_kernel_impl<BoundaryMode::PeriodicZ, Grid, T,
                                                  VelocityComponents>(grid, velocity, q_out,

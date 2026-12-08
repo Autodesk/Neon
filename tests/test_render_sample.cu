@@ -226,7 +226,7 @@ check_dense_disg(carbon::System& sys,
             return 0;
           }
 
-          const carbon::float32_3d b = node_world(g);
+          const carbon::float32_3d b = node_world(carbon::int64_3d(g));
           const carbon::float32_3d p{b.x + 0.25F * kSpacing, b.y + 0.25F * kSpacing,
                                      b.z + 0.25F * kSpacing};
           return check_query(sampler.sample(p), sampler.gradient(p), p);

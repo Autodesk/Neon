@@ -132,7 +132,7 @@ public:
           for (int64_t y = 0; y < haloed.y; ++y) {
             for (int64_t x = 0; x < haloed.x; ++x) {
               const auto vi = span.set_and_validate(::carbon::DataView::Standard, x, y, iz);
-              const int64_3d global = span.global_location(vi.idx);
+              const int64_3d global(span.global_location(vi.idx));
               const int64_t off = span.linear_offset(vi.idx, Components, c);
               h[off] = static_cast<T>(fn(global, c));
             }

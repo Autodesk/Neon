@@ -152,8 +152,12 @@ DenseDisg::DenseDisg(System system,
     const int64_3d owned = global_.with_z(owned_z);
     const int64_3d haloed{owned.x, owned.y, owned.z + 2 * halo_z_};
     const int64_t xy_pitch = haloed.x * haloed.y;
-    return detail::dense_disg::Span(haloed, global_, xy_pitch, z_off - halo_z_, halo_z_,
-                                    boundary_mode_, origin_, spacing_);
+    try {
+      return detail::dense_disg::Span::checked(haloed, global_, xy_pitch, z_off - halo_z_, halo_z_,
+                                               boundary_mode_, origin_, spacing_);
+    } catch (const std::overflow_error& e) {
+      log::throw_with_log<std::overflow_error>("DenseDisg: {}", e.what());
+    }
   });
 
   for (auto view : data_view_options()) {
@@ -164,7 +168,7 @@ DenseDisg::DenseDisg(System system,
     gpu_grid_per_view_[vi] = system_.make_vector([&](size_t i) {
       const detail::Gpu& gpu = system_.gpu_group().devices()[i];
       LaunchShape grid;
-      detail::compute_dense_grid(spans_[i].iter_extent(view), gpu_block_per_view_[vi][i],
+      detail::compute_dense_grid(int64_3d(spans_[i].iter_extent(view)), gpu_block_per_view_[vi][i],
                                  gpu.properties().max_threads_per_block, grid);
       return grid;
     });

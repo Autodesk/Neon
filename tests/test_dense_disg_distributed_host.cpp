@@ -75,9 +75,20 @@ using carbon::ProcessGrid;
 namespace ddd = carbon::detail::dense_disg_distributed;
 namespace dsg = carbon::detail::dense_disg;
 
+// Second argument stays int64_3d so a braced triple still binds. The two-parameter
+// overload accepts a narrower cartesian index (dense_disg extents and cells are int32).
+template <typename A>
 auto
-eq3(const int64_3d& a,
+eq3(const carbon::Integer3d<A>& a,
     const int64_3d& b) -> bool {
+  return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+template <typename A,
+          typename B>
+auto
+eq3(const carbon::Integer3d<A>& a,
+    const carbon::Integer3d<B>& b) -> bool {
   return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
@@ -107,7 +118,8 @@ d3q19_stencil() -> carbon::Stencil {
 auto
 same_idx(const ddd::Idx& a,
          const dsg::Idx& b) -> bool {
-  return eq3(a.cell(), b.cell()) && a.offset_local_no_card() == b.offset_local_no_card() &&
+  return eq3(int64_3d(a.cell()), int64_3d(b.cell())) &&
+         a.offset_local_no_card() == b.offset_local_no_card() &&
          a.region_first_z() == b.region_first_z() && a.region_z_dim() == b.region_z_dim();
 }
 
@@ -306,7 +318,9 @@ check_slab_parity(const ddd::Span& s,
               for (int8_t dx = -1; dx <= 1; ++dx) {
                 const int8_3d off{dx, dy, dz};
                 const auto na = ddd::neighbour_idx(s, a.idx, off);
-                const auto nb = dsg::neighbour_idx(d, b.idx, off);
+                const auto nb = d.boundary_mode() == BoundaryMode::PeriodicZ
+                                    ? dsg::neighbour_idx<BoundaryMode::PeriodicZ>(d, b.idx, off)
+                                    : dsg::neighbour_idx(d, b.idx, off);
                 assert(na.valid == nb.valid);
                 if (na.valid) {
                   assert(same_idx(na.idx, nb.idx));
@@ -373,7 +387,8 @@ part_b_span_parity() -> size_t {
 
       const int64_t owned_z = chunk.owned.z;
       const int64_3d haloed{global.x, global.y, owned_z + 2};
-      const dsg::Span d(haloed, global, global.x * global.y, running_z - 1, 1, bm);
+      const dsg::Span d =
+          dsg::Span::checked(haloed, global, global.x * global.y, running_z - 1, 1, bm);
       running_z += owned_z;
 
       check_slab_parity(s, d, c.components);
@@ -512,7 +527,7 @@ check_pencil_storage(const ddd::Span& s,
         const int64_t rows = expected_rows(p.region, ly, lz);
         const int64_t base = first[static_cast<size_t>(p.region)];
         const ddd::Idx idx = s.make_idx(bx, by, bz);
-        assert(eq3(idx.cell(), {bx, by, bz}));
+        assert(eq3(int64_3d(idx.cell()), {bx, by, bz}));
         for (int c = 0; c < components; ++c) {
           const int64_t want = (base * cc + c * rows) * nx + p.row * nx + bx;
           const int64_t got = s.linear_offset(idx, components, c);
@@ -581,7 +596,7 @@ check_pencil_views(const ddd::Span& s) -> void {
           }
           const auto c = v.idx.cell();
           assert(c.x >= 0 && c.x < n.x && c.y >= 1 && c.y <= ly && c.z >= 1 && c.z <= lz);
-          assert(same_idx(v.idx, s.make_idx(c)));
+          assert(same_idx(v.idx, s.make_idx(c.x, c.y, c.z)));
           const bool internal =
               expected_placement(c.y, c.z, ly, lz).region == ddd::Region::Internal;
           assert(internal == (view == DataView::Internal));
@@ -1112,7 +1127,7 @@ check_brick_storage(const ddd::Span& s,
         const BrickPlacement p = brick_placement(bx, by, bz, n, pitch);
         const auto ri = static_cast<size_t>(p.region);
         const ddd::Idx idx = s.make_idx(bx, by, bz);
-        assert(eq3(idx.cell(), {bx, by, bz}));
+        assert(eq3(int64_3d(idx.cell()), {bx, by, bz}));
         for (int c = 0; c < components; ++c) {
           const int64_t want = first[ri] * cc + c * dim[ri] + p.local;
           const int64_t got = s.linear_offset(idx, components, c);
@@ -1241,7 +1256,7 @@ check_brick_views(const ddd::Span& s) -> void {
           ++valid_count;
           const auto c = v.idx.cell();
           assert(c.x >= 1 && c.x <= n.x && c.y >= 1 && c.y <= n.y && c.z >= 1 && c.z <= n.z);
-          assert(same_idx(v.idx, s.make_idx(c)));
+          assert(same_idx(v.idx, s.make_idx(c.x, c.y, c.z)));
           const BrickPlacement p = brick_placement(c.x, c.y, c.z, n, s.internal_pitch());
           assert((p.region == ddd::Region::Internal) == (view == DataView::Internal));
           if (view == DataView::Boundary) {
@@ -1669,7 +1684,7 @@ check_dense_value_parity(carbon::System& sys1,
     const auto& sb = dense.spans()[i];
     assert(eq3(sa.logic_extent(), sb.logic_extent()));
     const auto n = sa.logic_extent();
-    const int64_3d hb = sb.halo();
+    const int64_3d hb(sb.halo());
     for (int64_t z = 0; z < n.z; ++z) {
       for (int64_t y = 0; y < n.y; ++y) {
         for (int64_t x = 0; x < n.x; ++x) {

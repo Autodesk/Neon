@@ -41,7 +41,7 @@ check_standard_walk(int64_t xDim,
   const int64_3d haloed{xDim, yDim, lz + 2 * dd::Span::ghost_radius};
   const int64_3d global{xDim, yDim, haloed.z};
   const int64_t xy_pitch = xDim * yDim;
-  const dd::Span span(haloed, global, xy_pitch, /*z_offset=*/0);
+  const dd::Span span = dd::Span::checked(haloed, global, xy_pitch, /*z_offset=*/0);
 
   const int64_t total_storage = span.linear_storage_elements(components);
   assert(total_storage == (lz + 2) * static_cast<int64_t>(components) * xy_pitch);
@@ -91,7 +91,7 @@ check_internal_boundary_partition(int64_t xDim,
   const int64_3d haloed{xDim, yDim, lz + 2 * dd::Span::ghost_radius};
   const int64_3d global{xDim, yDim, haloed.z};
   const int64_t xy_pitch = xDim * yDim;
-  const dd::Span span(haloed, global, xy_pitch, /*z_offset=*/0);
+  const dd::Span span = dd::Span::checked(haloed, global, xy_pitch, /*z_offset=*/0);
 
   std::set<int64_t> standard;
   for (int64_t iz = 0; iz < lz; ++iz) {
@@ -149,7 +149,7 @@ check_neon_parity_spot() {
 
   const int64_3d haloed{xDim, yDim, lz + 2};
   const int64_3d global{xDim, yDim, haloed.z};
-  const dd::Span span(haloed, global, xy_pitch, /*z_offset=*/0);
+  const dd::Span span = dd::Span::checked(haloed, global, xy_pitch, /*z_offset=*/0);
 
   // (1) iz=0 (Standard) → down boundary at buffer-z=1; offset_local_no_card = x + y*X.
   //     region_first_z = 1, region_z_dim = 1.
@@ -256,7 +256,7 @@ check_partition_read_write() {
 
   const int64_3d haloed{xDim, yDim, lz + 2};
   const int64_3d global{xDim, yDim, haloed.z};
-  const dd::Span span(haloed, global, xy_pitch, /*z_offset=*/0);
+  const dd::Span span = dd::Span::checked(haloed, global, xy_pitch, /*z_offset=*/0);
 
   const int64_t total = span.linear_storage_elements(components);
   std::vector<int32_t> buf(static_cast<size_t>(total), 0);
@@ -309,9 +309,26 @@ main() {
                         std::invalid_argument);
   }
 
+  // Span::checked rejects per-axis values that do not fit the 32-bit cartesian index.
+  {
+    constexpr int64_t lim = dd::Span::max_extent;
+    const dd::Span at_limit =
+        dd::Span::checked(int64_3d{lim, 1, 3}, int64_3d{lim, 1, 3}, lim, 0, 1);
+    assert(at_limit.haloed_extent().x == lim && at_limit.xy_slab_elements() == lim);
+    CARBON_EXPECT_THROW(
+        (void)dd::Span::checked(int64_3d{lim + 1, 1, 3}, int64_3d{lim + 1, 1, 3}, lim + 1, 0, 1),
+        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)dd::Span::checked(int64_3d{4, 4, 4}, int64_3d{4, 4, lim + 1}, 16, 0, 1),
+        std::overflow_error);
+    CARBON_EXPECT_THROW(
+        (void)dd::Span::checked(int64_3d{4, 4, 4}, int64_3d{4, 4, 8}, 16, lim - 2, 1),
+        std::overflow_error);
+  }
+
   // Iter extent shape for a small slab: Standard = Lz on z, Internal = Lz - 2, Boundary = 2.
   {
-    constexpr dd::Span s(int64_3d{4, 5, 6}, int64_3d{4, 5, 6}, 20, 0, 1);
+    constexpr dd::Span s(dd::dense_index_3d{4, 5, 6}, dd::dense_index_3d{4, 5, 6}, 20, 0, 1);
     static_assert(s.iter_extent(DataView::Standard).z == 4);
     static_assert(s.iter_extent(DataView::Internal).z == 2);
     static_assert(s.iter_extent(DataView::Boundary).z == 2);
@@ -319,9 +336,65 @@ main() {
     static_assert(s.linear_storage_elements(/*components=*/3) == 6 * 3 * 20);
   }
 
+  // neighbour_idx<Mode>: Open rejects reads across the global z faces, PeriodicZ
+  // accepts the halo-filled buffer cell. Same cases as the aggregated Dense test.
+  {
+    using carbon::BoundaryMode;
+    using dd::neighbour_idx;
+    constexpr dd::Span open(dd::dense_index_3d{4, 3, 10}, dd::dense_index_3d{4, 3, 8}, 12, -1, 1,
+                            BoundaryMode::Open);
+    constexpr dd::Span periodic(dd::dense_index_3d{4, 3, 10}, dd::dense_index_3d{4, 3, 8}, 12, -1,
+                                1, BoundaryMode::PeriodicZ);
+    constexpr carbon::int8_3d up{0, 0, 1};
+    constexpr carbon::int8_3d down{0, 0, -1};
+    constexpr auto top = open.set_and_validate(DataView::Standard, 1, 2, 7).idx;
+    static_assert(top.cell().z == 8);
+    static_assert(!neighbour_idx(open, top, up).valid);
+    static_assert(!neighbour_idx<BoundaryMode::Open>(open, top, up).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.cell().z == 9);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.region_first_z() ==
+                  9);
+
+    constexpr auto bottom = open.set_and_validate(DataView::Standard, 1, 2, 0).idx;
+    static_assert(!neighbour_idx(open, bottom, down).valid);
+    static_assert(neighbour_idx<BoundaryMode::PeriodicZ>(periodic, bottom, down).valid);
+
+    constexpr auto mid = open.set_and_validate(DataView::Standard, 1, 2, 3).idx;
+    static_assert(neighbour_idx(open, mid, up).valid);
+    static_assert(
+        neighbour_idx(open, mid, up).idx.offset_local_no_card() ==
+        neighbour_idx<BoundaryMode::PeriodicZ>(periodic, mid, up).idx.offset_local_no_card());
+    static_assert(!neighbour_idx(open, top, carbon::int8_3d{0, 0, 2}).valid);
+    static_assert(
+        !neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, carbon::int8_3d{0, 0, 2}).valid);
+
+    static_assert(neighbour_idx(open, top, carbon::int8_3d{1, 0, 0}).valid);
+    static_assert(neighbour_idx(open, top, carbon::int8_3d{1, 0, 0}).idx.offset_local_no_card() ==
+                  top.offset_local_no_card() + 1);
+    static_assert(!neighbour_idx(open, top, carbon::int8_3d{1, 0, 1}).valid);
+    constexpr auto right = open.set_and_validate(DataView::Standard, 3, 2, 3).idx;
+    static_assert(!neighbour_idx(open, right, carbon::int8_3d{1, 0, 0}).valid);
+
+    constexpr dd::Span interior(dd::dense_index_3d{4, 3, 10}, dd::dense_index_3d{4, 3, 24}, 12, 7,
+                                1, BoundaryMode::Open);
+    static_assert(neighbour_idx(interior, top, up).valid);
+    static_assert(
+        neighbour_idx(interior, top, up).idx.offset_local_no_card() ==
+        neighbour_idx<BoundaryMode::PeriodicZ>(periodic, top, up).idx.offset_local_no_card());
+    static_assert(neighbour_idx(interior, bottom, down).valid);
+    static_assert(neighbour_idx(interior, bottom, down).idx.cell().z == 0);
+
+    constexpr dd::Span lowest(dd::dense_index_3d{4, 3, 10}, dd::dense_index_3d{4, 3, 24}, 12, -1, 1,
+                              BoundaryMode::Open);
+    static_assert(!neighbour_idx(lowest, bottom, down).valid);
+    static_assert(neighbour_idx(lowest, top, up).valid);
+    static_assert(neighbour_idx(lowest, top, up).idx.cell().z == 9);
+  }
+
   // global_location adds z_offset onto the buffer-z.
   {
-    constexpr dd::Span s(int64_3d{2, 2, 6}, int64_3d{2, 2, 24}, 4, 100, 1);
+    constexpr dd::Span s(dd::dense_index_3d{2, 2, 6}, dd::dense_index_3d{2, 2, 24}, 4, 100, 1);
     constexpr dd::Idx idx(0, 0, 3, 0, 3, 1);
     static_assert(s.global_location(idx).z == 103);
   }

@@ -194,7 +194,7 @@ run_value_parity(carbon::System& sys,
         label, rank, n.x, n.y, n.z, nb.x, nb.y, nb.z);
     return false;
   }
-  const int64_3d hb = sb.halo();
+  const int64_3d hb(sb.halo());
   size_t mismatches = 0;
   for (int64_t z = 0; z < n.z; ++z) {
     for (int64_t y = 0; y < n.y; ++y) {

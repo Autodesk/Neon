@@ -60,15 +60,15 @@ launch_dense_grid_typed(sycl::queue& queue,
                         const sycl::range<3>& local,
                         F fn) {
   queue.parallel_for(sycl::nd_range<3>{global, local}, [=](sycl::nd_item<3> it) {
-    const int64_t ix = static_cast<int64_t>(it.get_global_id(2));
-    const int64_t iy = static_cast<int64_t>(it.get_global_id(1));
-    const int64_t iz = static_cast<int64_t>(it.get_global_id(0));
-    const int64_3d ext = span.window_extent();
-    const int64_3d org = span.window_origin();
+    const auto ix = static_cast<dense_index_t>(it.get_global_id(2));
+    const auto iy = static_cast<dense_index_t>(it.get_global_id(1));
+    const auto iz = static_cast<dense_index_t>(it.get_global_id(0));
+    const dense_index_3d ext = span.window_extent();
+    const dense_index_3d org = span.window_origin();
     if (ix >= ext.x || iy >= ext.y || iz >= ext.z) {
       return;
     }
-    fn(span, Idx(org.x + ix, org.y + iy, org.z + iz));
+    fn(span, span.make_idx(org.x + ix, org.y + iy, org.z + iz));
   });
 }
 

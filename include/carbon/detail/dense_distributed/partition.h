@@ -195,13 +195,14 @@ public:
    * accesses without dropping into manual boundary checks.
    *
    * @c valid is @c true iff the neighbour lies inside the @b global Cartesian grid @b and is
-   * reachable from this chunk's storage. Two checks combine:
+   * reachable from this chunk's storage. Each axis with a non-zero offset costs one unsigned
+   * compare against a range the span precomputes (see @c neighbour_idx ):
    *
-   * - @b Buffer (storage) bounds: @c (cell + offset) must be inside
-   *   @c span.haloed_extent() on every axis, which bounds the offset to the per-axis halo.
-   * - @b Global-domain bounds: even in-buffer halo cells may live outside the global grid on an
-   *   open face. Such reads return @c valid = false even though the storage exists. On a
-   *   periodic axis the wrapped halo was filled by @c HaloDistributed, so the read is valid.
+   * - @b Open axis: the buffer clipped to the global grid. In-buffer halo cells past an open
+   *   face return @c valid = false even though the storage exists, and so do cells beyond the
+   *   chunk's halo on a split axis.
+   * - @b Periodic axis: the whole buffer. The wrapped halo was filled by @c HaloDistributed, so
+   *   the read is valid.
    *
    * Interior chunk boundaries alias the neighbour's first owned layer; once halos are
    * exchanged the read returns @c valid = true.
@@ -240,24 +241,26 @@ public:
    * index is in-buffer; skipping the per-neighbour bounds check is what lets a pull-stream
    * LBM kernel hit the same bandwidth as a hand-rolled kernel.
    *
-   * For the aggregated dense grid the neighbour @ref Idx is just the cell shifted by
-   * @p offset (all buffer metadata lives on @ref Span), so this is a single
-   * @ref Span::linear_offset. The @c dense_disg twin does the same call shape but recomputes
-   * its per-region pitch fields for the shifted cell — that is exactly why this member is
-   * the grid-generic pull primitive: a kernel written against @c read_pull runs unchanged on
-   * either dense family. No bounds checking; the result is defined only when the neighbour
-   * is in-buffer.
+   * For the aggregated dense grid the neighbour address is rebuilt from the shifted cell, each
+   * axis widened to @c int64_t before the shift is added (all buffer metadata lives on
+   * @ref Span). Adding the pitch-weighted @p offset to the stored @ref Idx::offset instead is
+   * the same address, but nvcc then predicates the bounce-back loads of a pull-stream kernel
+   * (D3Q27 KBC fp32 goes from 108 to 138 registers and no longer fits a 512-thread block);
+   * shifting in @c int32_t before widening costs ~4% on that kernel. The @c dense_disg twin does the same call shape but recomputes its per-region
+   * pitch fields for the shifted cell — that is exactly why this member is the grid-generic
+   * pull primitive: a kernel written against @c read_pull runs unchanged on either dense
+   * family. No bounds checking; the result is defined only when the neighbour is in-buffer.
    */
   [[nodiscard]] CARBON_HD constexpr auto
   read_pull(const Span& span,
             const Idx& idx,
             int8_3d offset,
             int component_id) const noexcept -> const T& {
-    const int64_3d cell = idx.cell();
-    const Idx shifted(cell.x + static_cast<int64_t>(offset.x),
-                      cell.y + static_cast<int64_t>(offset.y),
-                      cell.z + static_cast<int64_t>(offset.z));
-    return ptr_[span.linear_offset(shifted, component_id)];
+    const dense_index_3d c = idx.cell();
+    return ptr_[static_cast<int64_t>(component_id) * span.linear_storage_elements() +
+                span.lead_pad() + (static_cast<int64_t>(c.z) + offset.z) * span.xy_slab_elements() +
+                (static_cast<int64_t>(c.y) + offset.y) * span.y_stride() +
+                static_cast<int64_t>(c.x) + offset.x];
   }
 
   /**
@@ -270,14 +273,14 @@ public:
                                                   Components> {
 #ifndef NDEBUG
     return Cursor<T, Components>{ptr_ + span.linear_offset(idx, 0),
-                                 static_cast<int32_t>(span.haloed_extent().x),
+                                 static_cast<int32_t>(span.y_stride()),
                                  static_cast<int32_t>(span.xy_slab_elements()),
                                  span.linear_storage_elements(),
-                                 idx.cell(),
-                                 span.haloed_extent()};
+                                 int64_3d(idx.cell()),
+                                 int64_3d(span.haloed_extent())};
 #else
     return Cursor<T, Components>{
-        ptr_ + span.linear_offset(idx, 0), static_cast<int32_t>(span.haloed_extent().x),
+        ptr_ + span.linear_offset(idx, 0), static_cast<int32_t>(span.y_stride()),
         static_cast<int32_t>(span.xy_slab_elements()), span.linear_storage_elements()};
 #endif
   }

@@ -185,6 +185,7 @@ run_halo_once(carbon::System& sys,
               BoundaryModeDistributed mode,
               const char* label,
               const int64_3d& global,
+              bool packed,
               carbon::StencilSemantic semantic = carbon::StencilSemantic::Standard) -> bool {
   const int32_3d dims = pg.dims();
   const int32_3d coords = pg.coords_of(rank);
@@ -216,10 +217,10 @@ run_halo_once(carbon::System& sys,
 
   DenseDistributed grid = make_grid(sys, global, pg, stencil, mode);
   const auto& span = grid.spans()[0];
-  const int64_3d halo = span.halo();
-  const auto owned = span.logic_extent();
-  const auto haloed = span.haloed_extent();
-  const int64_3d offset = span.offset();
+  const int64_3d halo(span.halo());
+  const int64_3d owned(span.logic_extent());
+  const int64_3d haloed(span.haloed_extent());
+  const int64_3d offset(span.offset());
 
   const auto same = [](const int64_3d& a, const int64_3d& b) -> bool {
     return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -272,15 +273,48 @@ run_halo_once(carbon::System& sys,
     return false;
   }
 
+  // A periodic axis with one process coordinate wraps onto this rank itself. The run-based path
+  // copies each of its halo runs within the buffer, once per received component; the packed path
+  // carries the wrap in its packed faces. X and Y faces are always packed, a Z face only with
+  // several components or under the direct exchange.
+  const auto on_axis = [](const auto& v, Axis axis) -> int64_t {
+    return axis == Axis::X ? v.x : (axis == Axis::Y ? v.y : v.z);
+  };
+  const bool direct = packed && g_halo_exchange == carbon::HaloExchangeMode::Direct &&
+                      (halo.x > 0 || (halo.y > 0 && halo.z > 0));
+  size_t expected_pairs = 0;
+  for (const Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
+    const bool self_wrap =
+        carbon::is_periodic(mode, axis) && on_axis(dims, axis) == 1 && on_axis(halo, axis) > 0;
+    const bool axis_packed = packed && (axis != Axis::Z || Components > 1 || direct);
+    if (!self_wrap || axis_packed) {
+      continue;
+    }
+    const int64_t runs_per_side =
+        axis == Axis::X ? haloed.y * haloed.z : (axis == Axis::Y ? haloed.z : 1);
+    for (const bool upper : {false, true}) {
+      for (int c = 0; c < Components; ++c) {
+        const int64_t v = on_axis(stencil.points()[static_cast<size_t>(c)], axis);
+        const bool received =
+            semantic == carbon::StencilSemantic::Standard ||
+            (semantic == carbon::StencilSemantic::LatticeDistributed ? v != 0
+                                                                     : (upper ? v < 0 : v > 0));
+        if (received) {
+          expected_pairs += static_cast<size_t>(runs_per_side);
+        }
+      }
+    }
+  }
+
   carbon::HaloDistributed<int, Components> exchange(field, stencil, semantic);
   // A multi-rank layout always needs cross-rank transfers (X/Y faces fan out into several runs, so
   // the exact count is geometry dependent; correctness is enforced by the cell comparison below).
-  if (exchange.pair_count() != 0U || exchange.dist_entry_count() == 0U ||
+  if (exchange.pair_count() != expected_pairs || exchange.dist_entry_count() == 0U ||
       (exchange.dist_entry_count() % 2U) != 0U) {
     CARBON_LOG_ERROR(
-        "test_dense_distributed_dist[{}]: pair_count={} dist_entry_count={} (want 0 and a "
+        "test_dense_distributed_dist[{}]: pair_count={} dist_entry_count={} (want {} and a "
         "non-zero even count)",
-        label, exchange.pair_count(), exchange.dist_entry_count());
+        label, exchange.pair_count(), exchange.dist_entry_count(), expected_pairs);
     return false;
   }
   try {
@@ -398,7 +432,7 @@ run_halo(carbon::System& sys,
     const std::string tagged =
         label + "/c" + std::to_string(Components) + (pack ? "/packed" : "/runs") +
         (semantic == carbon::StencilSemantic::LatticeDistributed ? "/lattice-distributed" : "");
-    ok = run_halo_once<Components>(sys, rank, pg, mode, tagged.c_str(), global, semantic);
+    ok = run_halo_once<Components>(sys, rank, pg, mode, tagged.c_str(), global, pack, semantic);
     if (!ok) {
       break;
     }
@@ -425,9 +459,9 @@ run_stencil(carbon::System& sys,
             const int64_3d& global) -> bool {
   DenseDistributed grid = make_grid(sys, global, pg, six_point(), mode);
   const auto& span = grid.spans()[0];
-  const int64_3d halo = span.halo();
-  const auto owned = span.logic_extent();
-  const auto haloed = span.haloed_extent();
+  const int64_3d halo(span.halo());
+  const int64_3d owned(span.logic_extent());
+  const int64_3d haloed(span.haloed_extent());
   const int64_t pitch = span.xy_slab_elements();
 
   auto in = grid.newField<int, 1>(carbon::MemorySide::HostDevice, "in");
@@ -565,9 +599,9 @@ run_vtk(carbon::System& sys,
   try {
     DenseDistributed grid = make_grid(sys, global, pg, six_point(), mode);
     const auto& span = grid.spans()[0];
-    const int64_3d halo = span.halo();
-    const auto owned = span.logic_extent();
-    const auto haloed = span.haloed_extent();
+    const int64_3d halo(span.halo());
+    const int64_3d owned(span.logic_extent());
+    const int64_3d haloed(span.haloed_extent());
     const int64_t pitch = span.xy_slab_elements();
     const int64_t per_comp = span.linear_storage_elements();
     constexpr int kComps = 3;

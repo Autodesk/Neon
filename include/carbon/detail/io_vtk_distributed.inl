@@ -196,11 +196,11 @@ collect_vtk_pieces(const DenseDistributed& grid,
   pieces.clear();
   for (size_t g = 0; g < spans.size(); ++g) {
     const auto& span = spans[g];
-    const int64_3d owned = span.logic_extent();
+    const int64_3d owned(span.logic_extent());
     if (owned.x <= 0 || owned.y <= 0 || owned.z <= 0) {
       continue;
     }
-    const int64_3d halo = span.halo();
+    const int64_3d halo(span.halo());
     VtkBoxPiece p;
     p.row_stride = span.haloed_extent().x;
     p.plane_pitch = span.xy_slab_elements();
@@ -232,11 +232,11 @@ collect_vtk_pieces_mut(const DenseDistributed& grid,
   pieces.clear();
   for (size_t g = 0; g < spans.size(); ++g) {
     const auto& span = spans[g];
-    const int64_3d owned = span.logic_extent();
+    const int64_3d owned(span.logic_extent());
     if (owned.x <= 0 || owned.y <= 0 || owned.z <= 0) {
       continue;
     }
-    const int64_3d halo = span.halo();
+    const int64_3d halo(span.halo());
     VtkBoxPieceMut p;
     p.row_stride = span.haloed_extent().x;
     p.plane_pitch = span.xy_slab_elements();

@@ -198,10 +198,23 @@ DenseDistributed::init_common_(System system,
     const detail::dense_distributed::RankChunk chunk =
         detail::dense_distributed::rank_chunk(global_, process_grid_, gpu_coords, halo);
 
-    return detail::dense_distributed::Span(chunk.haloed, global_, chunk.xy_pitch, chunk.offset,
-                                           chunk.halo, boundary_mode_, legacy_slab, origin_,
-                                           spacing_);
+    try {
+      return detail::dense_distributed::Span::checked(chunk.haloed, global_, chunk.xy_pitch,
+                                                      chunk.offset, chunk.halo, boundary_mode_,
+                                                      legacy_slab, origin_, spacing_);
+    } catch (const std::overflow_error& e) {
+      log::throw_with_log<std::overflow_error>("DenseDistributed: {}", e.what());
+    }
   });
+
+  for (const detail::dense_distributed::Span& sp : spans_) {
+    if (sp.y_stride() > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) ||
+        sp.xy_slab_elements() > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+      log::throw_with_log<std::invalid_argument>(
+          "DenseDistributed: y_stride or xy_slab_elements exceeds int32_t; Partition::cursor "
+          "strides cannot represent this layout");
+    }
+  }
 
   for (auto view : data_view_options()) {
     const auto vi = static_cast<size_t>(view);
@@ -290,7 +303,7 @@ DenseDistributed::local_extent(size_t gpu) const -> int64_3d {
         "DenseDistributed::local_extent: gpu index out of range (gpu={}, gpu_count={})", gpu,
         gpu_count());
   }
-  return spans_[gpu].logic_extent();
+  return int64_3d(spans_[gpu].logic_extent());
 }
 
 auto
@@ -300,7 +313,7 @@ DenseDistributed::linear_elements(size_t gpu) const -> size_t {
         "DenseDistributed::linear_elements: gpu index out of range (gpu={}, gpu_count={})", gpu,
         gpu_count());
   }
-  const int64_3d owned = spans_[gpu].logic_extent();
+  const int64_3d owned(spans_[gpu].logic_extent());
   return linear_count_for_slab(owned.x, owned.y, static_cast<size_t>(owned.z));
 }
 

@@ -50,7 +50,7 @@ struct PencilBoundaryLayout {
 
 [[nodiscard]] CARBON_HD constexpr auto
 pencil_boundary_layout(const Span& span) noexcept -> PencilBoundaryLayout {
-  const int64_3d n = span.logic_extent();
+  const dense_index_3d n = span.logic_extent();
   const ShellBands b = span.shell_bands();
   PencilBoundaryLayout l;
   l.nx = static_cast<int32_t>(n.x);
@@ -109,22 +109,22 @@ pencil_boundary_cell(const PencilBoundaryLayout& l,
                      std::uint32_t thread_y,
                      std::uint32_t dim_x,
                      std::uint32_t dim_y,
-                     int64_3d& cell) noexcept -> bool {
+                     dense_index_3d& cell) noexcept -> bool {
   const auto cx = static_cast<int32_t>(block_x * dim_x + thread_x);
   const auto cy = static_cast<int32_t>(block_y * dim_y + thread_y);
   auto s = static_cast<int32_t>(block_z);
   int32_t rows = l.ny;
   if (s < l.lo_z) {
-    cell = int64_3d{cx, cy, s};
+    cell = dense_index_3d{cx, cy, s};
   } else if ((s -= l.lo_z) < l.hi_z) {
-    cell = int64_3d{cx, cy, l.nz - l.hi_z + s};
+    cell = dense_index_3d{cx, cy, l.nz - l.hi_z + s};
   } else if ((s -= l.hi_z) < l.lo_y) {
     rows = l.mz;
-    cell = int64_3d{cx, s, l.lo_z + cy};
+    cell = dense_index_3d{cx, s, l.lo_z + cy};
   } else {
     s -= l.lo_y;
     rows = l.mz;
-    cell = int64_3d{cx, l.ny - l.hi_y + s, l.lo_z + cy};
+    cell = dense_index_3d{cx, l.ny - l.hi_y + s, l.lo_z + cy};
   }
   return cx < l.nx && cy < rows;
 }

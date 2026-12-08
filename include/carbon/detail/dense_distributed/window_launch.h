@@ -16,7 +16,7 @@ namespace carbon::detail::dense_distributed {
 
 /** Blocks needed to cover @p extent with @p block, per axis (0 on an empty axis). */
 [[nodiscard]] inline auto
-window_grid_shape(const int64_3d& extent,
+window_grid_shape(const dense_index_3d& extent,
                   ::carbon::LaunchShape block) noexcept -> ::carbon::LaunchShape {
   auto ceil_div = [](int64_t n, std::uint32_t d) -> std::uint32_t {
     return n <= 0 ? 0U : static_cast<std::uint32_t>((n + static_cast<int64_t>(d) - 1) / d);
@@ -45,7 +45,7 @@ window_2d_units(const ViewWindow& w,
     return 0;
   }
   const int64_t grid_x = (w.extent.x + block_dim_x - 1) / block_dim_x;
-  const int64_t yz_extent = w.extent.y * w.extent.z;
+  const int64_t yz_extent = static_cast<int64_t>(w.extent.y) * static_cast<int64_t>(w.extent.z);
   const int64_t grid_y = (yz_extent + block_dim_y - 1) / block_dim_y;
   return grid_x * grid_y;
 }

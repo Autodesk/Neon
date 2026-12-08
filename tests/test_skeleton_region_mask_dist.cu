@@ -76,7 +76,7 @@ build_interior(carbon::Dense& dense,
         const auto in = loader.read_stencil(fin);
         const auto out = loader.write(fout);
         return [in, out, geo] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
-          if (geo.label(s.global_location(idx)) != 0U) {
+          if (geo.label(carbon::int64_3d(s.global_location(idx))) != 0U) {
             return;
           }
           float sum = 0.0F;
@@ -111,7 +111,7 @@ build_walls(carbon::Dense& dense,
         const auto in = loader.read(fin);
         const auto out = loader.write(fout);
         return [in, out, geo] CARBON_HOST_DEVICE(carbon::Dense::Span s, carbon::Dense::Idx idx) {
-          if (geo.label(s.global_location(idx)) != 1U) {
+          if (geo.label(carbon::int64_3d(s.global_location(idx))) != 1U) {
             return;
           }
           out.write(s, idx, 0, 0.5F * in.read(s, idx, 0) + 1.0F);
