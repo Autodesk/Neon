@@ -1520,7 +1520,7 @@ write_cg_report(const Options& opts,
     }
     out << "]";
     return total_mean;
-  }
+  };
 
   std::ofstream out(opts.report_path);
   if (!out.is_open()) {
@@ -1599,6 +1599,8 @@ write_cg_report(const Options& opts,
     const SampleStats issue = compute_sample_stats(res.issue_ms);
     out << "    \"issue_ms\": {\"median\": " << issue.median << ", \"mean\": " << issue.mean
         << ", \"min\": " << issue.min << ", \"max\": " << issue.max << "},\n";
+  } else {
+    out << "    \"issue_ms\": null,\n";  
   }
 
   if (!res.iter_pre_profile.empty() || !res.iter_post_profile.empty()) {
