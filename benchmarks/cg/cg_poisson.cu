@@ -1438,6 +1438,10 @@ struct CgResults {
   /** Host time spent inside Skeleton::run() per iteration (ms, warmup excluded). Empty when the
    *  driver does not measure it (pipelined). */
   std::vector<double> issue_ms;
+  /** Per-phase profile samples (ms) from Skeleton::run_profile(). Filled only when
+   *  --profile-steps is set on a classic-CG run; empty for every other variant. */
+  SkeletonProfile iter_pre_profile;
+  SkeletonProfile iter_post_profile;
 };
 
 // Throughput is in MDOF/s: domain cells x timed iterations / timed seconds / 1e6 (every
@@ -1487,6 +1491,36 @@ write_cg_report(const Options& opts,
     }
     out << "]";
   };
+  
+
+  // Emits one profile's phase array and returns the sum of the phase means.
+  const auto write_profile_phases = [](std::ostream& out, const SkeletonProfile& profile) -> double {
+    double total_mean = 0.0;
+    bool first = true;
+    out << "[";
+    for (size_t i = 0; i < profile.size(); ++i) {
+      if (profile[i].milliseconds.empty()) {
+        continue;
+      }
+      const SampleStats s = compute_sample_stats(profile[i].milliseconds);
+      total_mean += s.mean;
+      if (!first) {
+        out << ", ";
+      }
+      first = false;
+      out << "{\"index\": " << i
+          << ", \"label\": \"" << json_escape(profile[i].label) << "\""
+          << ", \"n\": " << s.n
+          << ", \"mean_ms\": " << s.mean
+          << ", \"min_ms\": " << s.min
+          << ", \"max_ms\": " << s.max
+          << ", \"median_ms\": " << s.median
+          << ", \"stddev_ms\": " << s.stddev
+          << "}";
+    }
+    out << "]";
+    return total_mean;
+  }
 
   std::ofstream out(opts.report_path);
   if (!out.is_open()) {
@@ -1565,6 +1599,18 @@ write_cg_report(const Options& opts,
     const SampleStats issue = compute_sample_stats(res.issue_ms);
     out << "    \"issue_ms\": {\"median\": " << issue.median << ", \"mean\": " << issue.mean
         << ", \"min\": " << issue.min << ", \"max\": " << issue.max << "},\n";
+  }
+
+  if (!res.iter_pre_profile.empty() || !res.iter_post_profile.empty()) {
+    out << "    \"profile_steps\": {\n";
+    out << "      \"perturbs_timing\": true,\n";
+    out << "      \"iter_pre\": {\"phases\": ";
+    const double pre_total = write_profile_phases(out,res.iter_pre_profile);
+    out << ", \"total_mean_ms\": " << pre_total << "},\n";
+    out << "      \"iter_post\": {\"phases\": ";
+    const double post_total = write_profile_phases(out,res.iter_post_profile);
+    out << ", \"total_mean_ms\": " << post_total << "}\n";
+    out << "    },\n";
   }
   out << "    \"repetitions\": {\n";
   out << "      \"count\": " << rep_seconds.size() << ",\n";
@@ -2107,6 +2153,9 @@ run_cg_classic(Grid& grid,
   res.final_r_norm = std::sqrt(std::max(0.0, delta_new_h));
   res.iteration_ms = std::move(iteration_ms);
   res.issue_ms = std::move(issue_ms);
+  res.iter_pre_profile = std::move(iter_pre_profile);
+  res.iter_post_profile = std::move(iter_post_profile);
+
 
   if (!finish_run(opts, ctx, sys, grid_tag, res)) {
     return EXIT_FAILURE;
@@ -2116,8 +2165,8 @@ run_cg_classic(Grid& grid,
         "cg_poisson_unified[{}]: step profile (host-drained phase makespans; "
         "timing is perturbed by --profile-steps)",
         grid_tag);
-    print_profile_summary(grid_tag, "iter_pre", iter_pre_profile);
-    print_profile_summary(grid_tag, "iter_post", iter_post_profile);
+    print_profile_summary(grid_tag, "iter_pre", res.iter_pre_profile);
+    print_profile_summary(grid_tag, "iter_post", res.iter_post_profile);
   }
   if (!maybe_write_vtk<Grid, T>(grid, sys, u, opts, grid_tag, world_rank)) {
     return EXIT_FAILURE;
