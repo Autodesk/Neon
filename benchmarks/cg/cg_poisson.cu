@@ -2663,7 +2663,11 @@ main(int argc,
   std::optional<carbon::ProcessGrid> pg;
   if (is_distributed &&
       (opts.grid_kind == "dense_distributed" || opts.grid_kind == "disg_distributed")) {
+#ifdef CARBON_HAVE_MPI_NCCL
+    pg.emplace(carbon::ProcessGrid::topology_aware(*distributed, dec_mode, carbon::RankMappingPolicy::MortonNodeTile));
+#else
     pg.emplace(carbon::ProcessGrid::make(world_size, dec_mode));
+#endif
     const carbon::int32_3d dims = pg->dims();
     if (world_rank == 0) {
       CARBON_LOG_INFO("cg_poisson_unified: process_grid={}x{}x{} (world_size={})", dims.x, dims.y,

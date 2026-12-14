@@ -635,7 +635,14 @@ run_benchmark(const Options& opts,
   if constexpr (std::is_same_v<Grid, carbon::DenseDistributed> ||
                 std::is_same_v<Grid, carbon::DenseDisgDistributed>) {
     const int grid_world = use_mpi ? world_size : local_gpu_count;
-    pg.emplace(carbon::ProcessGrid::make(grid_world, dec_mode));
+#ifdef CARBON_HAVE_MPI_NCCL
+    if (use_mpi) {
+      pg.emplace(carbon::ProcessGrid::topology_aware(*distributed, dec_mode, carbon::RankMappingPolicy::MortonNodeTile));
+    } else
+#endif
+    {
+      pg.emplace(carbon::ProcessGrid::make(grid_world, dec_mode));
+    }
     if (world_rank == 0) {
       const carbon::int32_3d dims = pg->dims();
       CARBON_LOG_INFO("lbm_ldc: process_grid={}x{}x{} (world_size={})", dims.x, dims.y, dims.z,

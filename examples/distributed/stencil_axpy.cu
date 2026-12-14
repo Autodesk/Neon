@@ -190,7 +190,13 @@ main(int argc,
       std::vector<carbon::int32_3d>{
           {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}},
       /*remove_center=*/true);
+#ifdef CARBON_HAVE_MPI_NCCL
+  const carbon::ProcessGrid pg =
+      use_mpi ? carbon::ProcessGrid::topology_aware(*distributed, dec_mode)
+              : carbon::ProcessGrid::make(world_size, dec_mode);
+#else
   const carbon::ProcessGrid pg = carbon::ProcessGrid::make(world_size, dec_mode);
+#endif
   Grid grid(sys, carbon::int64_3d{n, n, n}, pg, stencil);
 
   if (world_rank == 0) {
