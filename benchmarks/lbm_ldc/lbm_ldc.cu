@@ -169,9 +169,9 @@ struct Options {
   // or "direct" (Pencil only: one gather / NCCL group / scatter with diagonal peers).
   std::string halo_exchange = "staged";
   // Opt-in padded storage layout for --grid dense_distributed (LayoutOptions::pad_rows).
-  bool pad_rows = false;
-  int64_t row_alignment = 32;
-  int64_t component_alignment = 64;
+  // bool pad_rows = false;
+  // int64_t row_alignment = 32;
+  // int64_t component_alignment = 64;
 
   std::string export_dot_path = "";
   std::string export_dot_png_path = "";
@@ -266,17 +266,17 @@ build_cli(Options& opts) -> clipp::group {
           "Halo exchange of --grid dense_distributed (default 'staged'). 'direct' exchanges "
           "faces and YZ edges with all eight neighbours in one packed pass on pencil spans; "
           "other decompositions keep the staged passes.",
-      option("--pad-rows").set(opts.pad_rows) %
-          "Pad DenseDistributed rows to 32 elements and component planes to 64 elements "
-          "(128 B / 256 B for fp32) for better coalescing. Requires --grid dense_distributed.",
-      (option("--row-alignment") & integer("n", opts.row_alignment)) %
-          "Row alignment in elements for --pad-rows (default 32). Only takes effect with "
-          "--pad-rows; e.g. 8 gives y_stride=520 on Q19 brick, 1024 gives y_stride=1024. "
-          "Requires --grid dense_distributed.",
-      (option("--component-alignment") & integer("n", opts.component_alignment)) %
-          "Component-plane alignment in elements for --pad-rows (default 64). Must be a "
-          "multiple of --row-alignment. Only takes effect with --pad-rows. "
-          "Requires --grid dense_distributed.",
+      // option("--pad-rows").set(opts.pad_rows) %
+      //     "Pad DenseDistributed rows to 32 elements and component planes to 64 elements "
+      //     "(128 B / 256 B for fp32) for better coalescing. Requires --grid dense_distributed.",
+      // (option("--row-alignment") & integer("n", opts.row_alignment)) %
+      //     "Row alignment in elements for --pad-rows (default 32). Only takes effect with "
+      //     "--pad-rows; e.g. 8 gives y_stride=520 on Q19 brick, 1024 gives y_stride=1024. "
+      //     "Requires --grid dense_distributed.",
+      // (option("--component-alignment") & integer("n", opts.component_alignment)) %
+      //     "Component-plane alignment in elements for --pad-rows (default 64). Must be a "
+      //     "multiple of --row-alignment. Only takes effect with --pad-rows. "
+      //     "Requires --grid dense_distributed.",
       (option("--export-dot") & value("path", opts.export_dot_path)) %
           "Write the compiled Skeleton launch-matrix schedule (GraphViz .dot) for "
           "the AB ping-pong skeleton to PATH after compile.",
@@ -405,27 +405,22 @@ parse_cli(int argc,
               << "')\n";
     return false;
   }
-  // if (opts.pad_rows && opts.grid != "dense_distributed") {
-  //   std::cerr << "lbm_ldc: --pad-rows requires --grid dense_distributed (got '" << opts.grid
-  //             << "')\n";
-  //   return false;
+  // if (opts.pad_rows) {
+  //   if (opts.row_alignment <= 0) {
+  //     std::cerr << "lbm_ldc: --row-alignment must be > 0 (got " << opts.row_alignment << ")\n";
+  //     return false;
+  //   }
+  //   if (opts.component_alignment <= 0) {
+  //     std::cerr << "lbm_ldc: --component-alignment must be > 0 (got "
+  //               << opts.component_alignment << ")\n";
+  //     return false;
+  //   }
+  //   if (opts.component_alignment % opts.row_alignment != 0) {
+  //     std::cerr << "lbm_ldc: --component-alignment (" << opts.component_alignment
+  //               << ") must be a multiple of --row-alignment (" << opts.row_alignment << ")\n";
+  //     return false;
+  //   }
   // }
-  if (opts.pad_rows) {
-    if (opts.row_alignment <= 0) {
-      std::cerr << "lbm_ldc: --row-alignment must be > 0 (got " << opts.row_alignment << ")\n";
-      return false;
-    }
-    if (opts.component_alignment <= 0) {
-      std::cerr << "lbm_ldc: --component-alignment must be > 0 (got "
-                << opts.component_alignment << ")\n";
-      return false;
-    }
-    if (opts.component_alignment % opts.row_alignment != 0) {
-      std::cerr << "lbm_ldc: --component-alignment (" << opts.component_alignment
-                << ") must be a multiple of --row-alignment (" << opts.row_alignment << ")\n";
-      return false;
-    }
-  }
 
   return true;
 }
@@ -705,9 +700,11 @@ run_benchmark(const Options& opts,
       const carbon::HaloExchangeMode halo_exchange = opts.halo_exchange == "direct"
                                                          ? carbon::HaloExchangeMode::Direct
                                                          : carbon::HaloExchangeMode::Staged;
-      // const carbon::DenseDistributed::LayoutOptions layout{opts.pad_rows};
-      const carbon::DenseDistributed::LayoutOptions layout{
-          opts.pad_rows, opts.row_alignment, opts.component_alignment};
+      
+                                                         const carbon::DenseDistributed::LayoutOptions layout{};
+
+      // const carbon::DenseDistributed::LayoutOptions layout{
+      //     opts.pad_rows, opts.row_alignment, opts.component_alignment};
 
       return carbon::DenseDistributed(sys, global, *pg, stencil,
                                       carbon::BoundaryModeDistributed::Open, carbon::float32_3d{},
@@ -728,13 +725,21 @@ run_benchmark(const Options& opts,
   const LbmParameters<Real> params{static_cast<Real>(ulb), static_cast<Real>(omega)};
 
   if (world_rank == 0) {
+    // CARBON_LOG_INFO(
+    //     "lbm_ldc: lattice={} collision={} precision={} grid={} N={} iters={} "
+    //     "warmup={} Re={:.3g} ulb={:.4g} omega={:.4g} GPUs={} local_gpus={} ranks={} "
+    //     "decomposition={} Q={} halo_exchange={} pad_rows={}",
+    //     lattice_name, collision_name, opts.precision, opts.grid, domain_string(opts), opts.iters,
+    //     opts.warmup, opts.re, ulb, omega, total_gpu_count, local_gpu_count, world_size,
+    //     decomposition_mode_name(dec_mode), Lattice::Q, opts.halo_exchange, opts.pad_rows);
     CARBON_LOG_INFO(
         "lbm_ldc: lattice={} collision={} precision={} grid={} N={} iters={} "
         "warmup={} Re={:.3g} ulb={:.4g} omega={:.4g} GPUs={} local_gpus={} ranks={} "
-        "decomposition={} Q={} halo_exchange={} pad_rows={}",
+        "decomposition={} Q={} halo_exchange={} ",
         lattice_name, collision_name, opts.precision, opts.grid, domain_string(opts), opts.iters,
         opts.warmup, opts.re, ulb, omega, total_gpu_count, local_gpu_count, world_size,
-        decomposition_mode_name(dec_mode), Lattice::Q, opts.halo_exchange, opts.pad_rows);
+        decomposition_mode_name(dec_mode), Lattice::Q, opts.halo_exchange);
+
   }
 
   // Two ping-pong populations + a cell-type field. HostDevice so we can
@@ -1216,9 +1221,9 @@ run_benchmark(const Options& opts,
     out << "    \"grid\": \"" << json_escape(opts.grid) << "\",\n";
     out << "    \"decomposition\": \"" << decomposition_mode_name(dec_mode) << "\",\n";
     out << "    \"halo_exchange\": \"" << json_escape(opts.halo_exchange) << "\",\n";
-    out << "    \"pad_rows\": " << (opts.pad_rows ? "true" : "false") << ",\n";
-    out << "    \"row_alignment\": " << opts.row_alignment << ",\n";
-    out << "    \"component_alignment\": " << opts.component_alignment << ",\n";
+    // out << "    \"pad_rows\": " << (opts.pad_rows ? "true" : "false") << ",\n";
+    // out << "    \"row_alignment\": " << opts.row_alignment << ",\n";
+    // out << "    \"component_alignment\": " << opts.component_alignment << ",\n";
     if (pg) {
       const carbon::int32_3d dims = pg->dims();
       out << "    \"process_grid\": [" << dims.x << ", " << dims.y << ", " << dims.z << "],\n";
