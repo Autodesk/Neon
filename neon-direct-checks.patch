@@ -1,0 +1,841 @@
+From 88812420b64ccf3fc2a29b166e8275c84d9ae3a8 Mon Sep 17 00:00:00 2001
+From: brick-analysis <a@b.c>
+Date: Mon, 21 Dec 2026 06:53:33 +0000
+Subject: [PATCH] Check Direct halo plans on the CPU, add alignment
+ microbenchmark, warn when Direct falls back
+
+- tools/direct_plan_check.cpp: CPU harness for the Pencil/Brick Direct plans (pairing + data check)
+- tools/layout_alignment_bench.cu: microbenchmark isolating x-pitch/origin alignment
+- halo_distributed.h: warn once (rank 0) when HaloExchangeMode::Direct is requested but unavailable
+  and the exchange silently runs Staged
+---
+ include/carbon/halo_distributed.h |  14 +
+ tools/README.md                   |  26 ++
+ tools/direct_plan_check.cpp       | 474 ++++++++++++++++++++++++++++++
+ tools/layout_alignment_bench.cu   | 268 +++++++++++++++++
+ 4 files changed, 782 insertions(+)
+ create mode 100644 tools/README.md
+ create mode 100644 tools/direct_plan_check.cpp
+ create mode 100644 tools/layout_alignment_bench.cu
+
+diff --git a/include/carbon/halo_distributed.h b/include/carbon/halo_distributed.h
+index f40d3eb..95e25d1 100644
+--- a/include/carbon/halo_distributed.h
++++ b/include/carbon/halo_distributed.h
+@@ -21,6 +21,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
+@@ -1083,6 +1084,19 @@ HaloDistributed<T,
+   const bool direct_pencil = direct_mode && span_halo.x == 0 && span_halo.y > 0 && span_halo.z > 0;
+   const bool direct_brick = direct_mode && span_halo.x > 0;
+   const bool direct = direct_pencil || direct_brick;
++  // Direct was asked for but cannot be used here (slab decomposition, CARBON_HALO_PACK=0, an element
++  // type without a packed path, or several GPUs in one process): the exchange silently runs Staged.
++  // Say so once, otherwise a run labelled "direct" is not one and its timings are misread.
++  if (dense.halo_exchange() == HaloExchangeMode::Direct && !direct && world_rank == 0) {
++    static std::atomic_flag warned = ATOMIC_FLAG_INIT;
++    if (!warned.test_and_set()) {
++      ::carbon::log::detail::ensure_default_logger();
++      ::carbon::log::default_logger()->warn(
++          "halo exchange: Direct was requested but is not available for this configuration (it "
++          "needs a Pencil or Brick decomposition, CARBON_HALO_PACK enabled, one GPU per process and "
++          "a 1/2/4/8/16-byte element type); running the Staged exchange instead.");
++    }
++  }
+ #else
+   constexpr bool direct = false;
+ #endif
+diff --git a/tools/README.md b/tools/README.md
+new file mode 100644
+index 0000000..1b9d4d3
+--- /dev/null
++++ b/tools/README.md
+@@ -0,0 +1,26 @@
++# tools/
++
++Stand-alone checks that need no GPU or MPI unless stated. Built by hand; the archive this was
++developed from had no CMake files.
++
++## direct_plan_check.cpp  (CPU only)
++
++Builds the *real* Pencil/Brick `Direct` halo plans for every rank of many process grids (uneven
++splits, one-cell-thick chunks, open and periodic axes, scalar / D3Q19 / D3Q27 semantics), checks the
++NCCL pairing contract (every send meets a recv of the same size and key, in order, none left over:
++a violation is a hang), then runs the real gather/scatter code over a simulated network and verifies
++every halo cell a population needs.
++
++    g++ -std=c++20 -O1 -I include tools/direct_plan_check.cpp src/process_grid.cpp src/logging.cpp \
++        -lspdlog -lfmt -o direct_plan_check
++    ./direct_plan_check --max-ranks 64        # exit 0 = all consistent
++    ./direct_plan_check --self-test           # injects a fault; must report it
++    ./direct_plan_check --self-test-count     # injects a size mismatch; must report it
++
++## layout_alignment_bench.cu  (needs a GPU)
++
++Reproduces the LBM kernel's memory-access pattern and varies only the x pitch / window origin, to
++test whether row misalignment explains the slower Brick Internal kernel.
++
++    nvcc -O3 -std=c++17 -arch=sm_90 tools/layout_alignment_bench.cu -o layout_alignment_bench
++    ./layout_alignment_bench --n 512
+diff --git a/tools/direct_plan_check.cpp b/tools/direct_plan_check.cpp
+new file mode 100644
+index 0000000..a13805d
+--- /dev/null
++++ b/tools/direct_plan_check.cpp
+@@ -0,0 +1,474 @@
++// Host-only consistency check of the Pencil / Brick *Direct* halo-exchange plans.
++//
++// For many process grids and global sizes (including uneven splits and one-cell-thick chunks) it
++//   1. builds the real per-rank plans (halo_pack::build_{pencil,brick}_direct_pack_plan),
++//   2. checks the NCCL pairing contract: with no tags, the i-th Send a->b (in sort_msgs order) must
++//      meet the i-th Recv at b from a with the same element count and the same key, and no op may
++//      be left unmatched (an unmatched or mismatched op is a hang in NCCL),
++//   3. executes the real gather / scatter code on synthetic data over a simulated network, and
++//      verifies every halo cell that a lattice population actually needs holds the right value,
++//      and that no halo cell ever receives a wrong value.
++//
++// Build (no GPU, no MPI):
++//   g++ -std=c++20 -O1 -I include tools/direct_plan_check.cpp src/process_grid.cpp \
++//       -lspdlog -lfmt -o direct_plan_check
++//
++// Usage: direct_plan_check [--verbose] [--max-ranks N] [--self-test]
++//   --self-test        break the recv predicate on purpose (data check must flag it)
++//   --self-test-count  make only the receiver skip a population (pairing check must flag it)
++#include <carbon/boundary_mode_distributed.h>
++#include <carbon/detail/dense_distributed/layout.h>
++#include <carbon/detail/halo_pack_plan.h>
++#include <carbon/process_grid.h>
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++using namespace carbon;
++namespace hp = carbon::detail::halo_pack;
++namespace dd = carbon::detail::dense_distributed;
++
++namespace {
++
++struct Vel {
++  int x, y, z;
++};
++
++// D3Q19 velocity set (rest + 6 faces + 12 edges). No corner (+-1,+-1,+-1) velocities.
++std::vector<Vel>
++q19() {
++  std::vector<Vel> v{{0, 0, 0}};
++  for (int x = -1; x <= 1; ++x) {
++    for (int y = -1; y <= 1; ++y) {
++      for (int z = -1; z <= 1; ++z) {
++        const int n = std::abs(x) + std::abs(y) + std::abs(z);
++        if (n == 1 || n == 2) {
++          v.push_back({x, y, z});
++        }
++      }
++    }
++  }
++  return v;
++}
++
++// D3Q27 (adds the 8 corner velocities) to make sure corner messages are exercised.
++std::vector<Vel>
++q27() {
++  std::vector<Vel> v;
++  for (int x = -1; x <= 1; ++x) {
++    for (int y = -1; y <= 1; ++y) {
++      for (int z = -1; z <= 1; ++z) {
++        v.push_back({x, y, z});
++      }
++    }
++  }
++  return v;
++}
++
++enum class Semantic { Standard, LatticeBidirectional, LatticeOneWay };
++
++const char*
++semantic_name(Semantic s) {
++  switch (s) {
++    case Semantic::Standard:
++      return "Standard(1 comp, 27-pt)";
++    case Semantic::LatticeBidirectional:
++      return "LatticeDistributed";
++    case Semantic::LatticeOneWay:
++      return "Lattice(one-way)";
++  }
++  return "?";
++}
++
++constexpr std::uint32_t kSentinel = 0xDEADBEEFU;
++
++// --self-test: deliberately break the recv predicate (recv(d) := send(d) instead of send(-d)); the
++// check must then report failures, proving it can detect a send/recv asymmetry.
++bool g_mutate = false;
++// --self-test-count: make only the *receiver* skip one population, so message sizes disagree between
++// the two ends of a pair. Real NCCL would hang or corrupt memory; the check must report it.
++bool g_mutate_count = false;
++
++std::uint32_t
++truth(int64_t gx, int64_t gy, int64_t gz, int c) {
++  std::uint64_t h = static_cast<std::uint64_t>(gx) * 0x9E3779B97F4A7C15ULL;
++  h ^= static_cast<std::uint64_t>(gy) * 0xC2B2AE3D27D4EB4FULL + (h << 6) + (h >> 2);
++  h ^= static_cast<std::uint64_t>(gz) * 0x165667B19E3779F9ULL + (h << 6) + (h >> 2);
++  h ^= static_cast<std::uint64_t>(c + 1) * 0xD6E8FEB86659FD93ULL + (h << 6) + (h >> 2);
++  auto v = static_cast<std::uint32_t>(h ^ (h >> 32));
++  return v == kSentinel ? 1U : v;
++}
++
++struct RankData {
++  dd::RankChunk chunk;
++  hp::AxisGeometry geom;
++  int64_t comp_stride{};
++  std::vector<std::uint32_t> field;
++  std::vector<std::uint32_t> stage;
++  hp::AxisPackPlan plan;
++};
++
++struct Case {
++  int32_t px, py, pz;
++  int64_t nx, ny, nz;
++  BoundaryModeDistributed boundary;
++  Semantic sem;
++  bool q27;
++  bool brick;
++};
++
++std::string
++describe(const Case& c) {
++  char buf[256];
++  std::snprintf(buf, sizeof buf, "%s grid %dx%dx%d global %ldx%ldx%ld periodic=%u %s %s",
++                c.brick ? "brick" : "pencil", c.px, c.py, c.pz, static_cast<long>(c.nx),
++                static_cast<long>(c.ny), static_cast<long>(c.nz),
++                static_cast<unsigned>(static_cast<std::uint8_t>(c.boundary)), semantic_name(c.sem),
++                c.q27 ? "Q27" : "Q19");
++  return buf;
++}
++
++int64_t
++wrap(int64_t v, int64_t n) {
++  return ((v % n) + n) % n;
++}
++
++// Returns an empty string on success, otherwise a description of the first problem.
++std::string
++run_case(const Case& cs) {
++  const ProcessGrid pg = ProcessGrid::custom(cs.px * cs.py * cs.pz, cs.px, cs.py, cs.pz);
++  const int ranks = pg.world_size();
++  const int64_3d global{cs.nx, cs.ny, cs.nz};
++  const std::vector<Vel> vel = cs.sem == Semantic::Standard ? std::vector<Vel>{{0, 0, 0}}
++                               : cs.q27                       ? q27()
++                                                              : q19();
++  const int comps = static_cast<int>(vel.size());
++
++  const auto periodic = [&](int axis) {
++    return is_periodic(cs.boundary, axis == 0 ? Axis::X : axis == 1 ? Axis::Y : Axis::Z);
++  };
++  const int32_t dims[3] = {cs.px, cs.py, cs.pz};
++  int64_t halo_v[3];
++  for (int a = 0; a < 3; ++a) {
++    halo_v[a] = (dims[a] > 1 || periodic(a)) ? 1 : 0;
++  }
++  if (cs.brick && halo_v[0] == 0) {
++    return "skip";
++  }
++  if (!cs.brick && (halo_v[0] != 0 || halo_v[1] == 0 || halo_v[2] == 0)) {
++    return "skip";
++  }
++  const int64_3d halo{halo_v[0], halo_v[1], halo_v[2]};
++
++  const bool bidirectional = cs.sem == Semantic::LatticeBidirectional;
++  const auto velocity = [&](int c, int axis) {
++    const Vel& v = vel[static_cast<size_t>(c)];
++    return axis == 0 ? v.x : axis == 1 ? v.y : v.z;
++  };
++  const auto crosses = [&](int32_t sign, int v) {
++    if (sign == 0) {
++      return true;
++    }
++    return bidirectional ? v != 0 : (sign > 0 ? v > 0 : v < 0);
++  };
++  // Same predicates as HaloDistributed (halo_distributed.h).
++  const auto direct_send = [&](int c, int32_t dx, int32_t dy, int32_t dz) -> bool {
++    if (cs.sem == Semantic::Standard) {
++      return true;
++    }
++    return crosses(dx, velocity(c, 0)) && crosses(dy, velocity(c, 1)) &&
++           crosses(dz, velocity(c, 2));
++  };
++  const auto direct_recv = [&](int c, int32_t dx, int32_t dy, int32_t dz) -> bool {
++    if (g_mutate_count && c == 1) {
++      return false;
++    }
++    return g_mutate ? direct_send(c, dx, dy, dz) : direct_send(c, -dx, -dy, -dz);
++  };
++
++  std::vector<RankData> rd(static_cast<size_t>(ranks));
++  for (int r = 0; r < ranks; ++r) {
++    RankData& d = rd[static_cast<size_t>(r)];
++    const int32_3d coords = pg.coords_of(r);
++    try {
++      d.chunk = dd::rank_chunk(global, pg, coords, halo);
++    } catch (const std::exception& e) {
++      return std::string("skip: ") + e.what();
++    }
++    d.geom = hp::AxisGeometry{d.chunk.owned, d.chunk.halo, d.chunk.haloed, d.chunk.xy_pitch};
++    d.comp_stride = d.chunk.haloed.z * d.chunk.xy_pitch;
++    try {
++      if (cs.brick) {
++        d.plan = hp::build_brick_direct_pack_plan(pg, cs.boundary, coords, r, d.geom, comps,
++                                                  d.comp_stride, direct_send, direct_recv, 0);
++      } else {
++        d.plan = hp::build_pencil_direct_pack_plan(
++            pg, cs.boundary, coords, r, d.geom, comps, d.comp_stride,
++            [&](int c, int32_t dy, int32_t dz) { return direct_send(c, 0, dy, dz); },
++            [&](int c, int32_t dy, int32_t dz) { return direct_recv(c, 0, dy, dz); }, 0);
++      }
++    } catch (const std::exception& e) {
++      return std::string("plan build threw on rank ") + std::to_string(r) + ": " + e.what();
++    }
++    hp::sort_msgs(d.plan.msgs);
++  }
++
++  // ---- 2. NCCL pairing contract -------------------------------------------------------------
++  // sends[a][b] / recvs[b][a]: ordered op lists per directed pair.
++  std::map<std::pair<int, int>, std::vector<const hp::PackMsg*>> sends, recvs;
++  for (int r = 0; r < ranks; ++r) {
++    for (const hp::PackMsg& m : rd[static_cast<size_t>(r)].plan.msgs) {
++      if (m.op == hp::MsgOp::Send) {
++        sends[{r, m.peer}].push_back(&m);
++      } else {
++        recvs[{m.peer, r}].push_back(&m);  // keyed (src, dst)
++      }
++    }
++  }
++  for (const auto& [pair, list] : sends) {
++    const auto it = recvs.find(pair);
++    const size_t nr = it == recvs.end() ? 0 : it->second.size();
++    if (nr != list.size()) {
++      return "UNMATCHED: rank " + std::to_string(pair.first) + " posts " +
++             std::to_string(list.size()) + " send(s) to rank " + std::to_string(pair.second) +
++             " but that rank posts " + std::to_string(nr) + " recv(s) from it";
++    }
++    for (size_t i = 0; i < list.size(); ++i) {
++      if (list[i]->count != it->second[i]->count) {
++        return "SIZE MISMATCH: send #" + std::to_string(i) + " " + std::to_string(pair.first) +
++               "->" + std::to_string(pair.second) + " has " + std::to_string(list[i]->count) +
++               " elements, matching recv has " + std::to_string(it->second[i]->count);
++      }
++      if (list[i]->key != it->second[i]->key) {
++        return "KEY MISMATCH: send #" + std::to_string(i) + " " + std::to_string(pair.first) +
++               "->" + std::to_string(pair.second) + " pairs with a recv of a different message";
++      }
++    }
++  }
++  for (const auto& [pair, list] : recvs) {
++    if (sends.find(pair) == sends.end()) {
++      return "UNMATCHED: rank " + std::to_string(pair.second) + " posts " +
++             std::to_string(list.size()) + " recv(s) from rank " + std::to_string(pair.first) +
++             " that never sends to it";
++    }
++  }
++
++  // ---- 3. execute gather -> network -> scatter on synthetic data ----------------------------
++  for (int r = 0; r < ranks; ++r) {
++    RankData& d = rd[static_cast<size_t>(r)];
++    d.field.assign(static_cast<size_t>(d.comp_stride) * static_cast<size_t>(comps), kSentinel);
++    d.stage.assign(d.plan.stage_elems, 0U);
++    const int64_3d o = d.chunk.offset;
++    for (int c = 0; c < comps; ++c) {
++      for (int64_t z = 0; z < d.chunk.haloed.z; ++z) {
++        for (int64_t y = 0; y < d.chunk.haloed.y; ++y) {
++          for (int64_t x = 0; x < d.chunk.haloed.x; ++x) {
++            const bool owned = x >= d.chunk.halo.x && x < d.chunk.halo.x + d.chunk.owned.x &&
++                               y >= d.chunk.halo.y && y < d.chunk.halo.y + d.chunk.owned.y &&
++                               z >= d.chunk.halo.z && z < d.chunk.halo.z + d.chunk.owned.z;
++            if (owned) {
++              d.field[static_cast<size_t>(c * d.comp_stride + z * d.chunk.xy_pitch +
++                                          y * d.chunk.haloed.x + x)] =
++                  truth(o.x + x, o.y + y, o.z + z, c);
++            }
++          }
++        }
++      }
++    }
++  }
++  const auto run_steps = [&](RankData& d, const std::vector<hp::PackStep>& steps, bool gather) {
++    for (const hp::PackStep& s : steps) {
++      const hp::PackLaunchShape sh = hp::pack_launch_shape(s.args);
++      for (uint32_t bz = 0; bz < sh.grid_z; ++bz) {
++        for (uint32_t by = 0; by < sh.grid_y; ++by) {
++          for (uint32_t bx = 0; bx < sh.grid_x; ++bx) {
++            for (uint32_t tx = 0; tx < sh.block_x; ++tx) {
++              if (gather) {
++                hp::pack_gather_thread<std::uint32_t>(d.field.data(), d.stage.data() + s.stage_offset,
++                                                      s.args, bx, by, bz, tx, sh.block_x, sh.grid_y);
++              } else {
++                hp::pack_scatter_thread<std::uint32_t>(d.stage.data() + s.stage_offset,
++                                                       d.field.data(), s.args, bx, by, bz, tx,
++                                                       sh.block_x, sh.grid_y);
++              }
++            }
++          }
++        }
++      }
++    }
++  };
++  for (RankData& d : rd) {
++    run_steps(d, d.plan.gathers, true);
++  }
++  for (const auto& [pair, list] : sends) {
++    for (size_t i = 0; i < list.size(); ++i) {
++      const hp::PackMsg* s = list[i];
++      const hp::PackMsg* r = recvs.at(pair)[i];
++      RankData& a = rd[static_cast<size_t>(pair.first)];
++      RankData& b = rd[static_cast<size_t>(pair.second)];
++      std::memcpy(b.stage.data() + r->first, a.stage.data() + s->first,
++                  s->count * sizeof(std::uint32_t));
++    }
++  }
++  for (RankData& d : rd) {
++    run_steps(d, d.plan.scatters, false);
++  }
++
++  // ---- verify --------------------------------------------------------------------------------
++  // A halo cell h is *needed* for population c iff the cell h + v_c is owned (pull streaming reads
++  // f_c from p - v_c). For the scalar Standard case every owned cell reads all 26 neighbours.
++  for (int r = 0; r < ranks; ++r) {
++    RankData& d = rd[static_cast<size_t>(r)];
++    const int64_3d o = d.chunk.offset;
++    const auto is_owned = [&](int64_t x, int64_t y, int64_t z) {
++      return x >= d.chunk.halo.x && x < d.chunk.halo.x + d.chunk.owned.x && y >= d.chunk.halo.y &&
++             y < d.chunk.halo.y + d.chunk.owned.y && z >= d.chunk.halo.z &&
++             z < d.chunk.halo.z + d.chunk.owned.z;
++    };
++    for (int c = 0; c < comps; ++c) {
++      for (int64_t z = 0; z < d.chunk.haloed.z; ++z) {
++        for (int64_t y = 0; y < d.chunk.haloed.y; ++y) {
++          for (int64_t x = 0; x < d.chunk.haloed.x; ++x) {
++            if (is_owned(x, y, z)) {
++              continue;
++            }
++            const int64_t gx = o.x + x, gy = o.y + y, gz = o.z + z;
++            // Exterior halo on an open axis: never written, never needed.
++            const bool outside = (!periodic(0) && (gx < 0 || gx >= cs.nx)) ||
++                                 (!periodic(1) && (gy < 0 || gy >= cs.ny)) ||
++                                 (!periodic(2) && (gz < 0 || gz >= cs.nz));
++            const std::uint32_t got = d.field[static_cast<size_t>(
++                c * d.comp_stride + z * d.chunk.xy_pitch + y * d.chunk.haloed.x + x)];
++            if (outside) {
++              if (got != kSentinel) {
++                return "OVERWRITE: rank " + std::to_string(r) + " comp " + std::to_string(c) +
++                       " exterior halo cell was written";
++              }
++              continue;
++            }
++            bool needed = false;
++            if (cs.sem == Semantic::Standard) {
++              for (int dz = -1; dz <= 1 && !needed; ++dz)
++                for (int dy = -1; dy <= 1 && !needed; ++dy)
++                  for (int dx = -1; dx <= 1 && !needed; ++dx)
++                    needed = is_owned(x + dx, y + dy, z + dz);
++            } else {
++              const Vel& v = vel[static_cast<size_t>(c)];
++              needed = is_owned(x + v.x, y + v.y, z + v.z);
++            }
++            const std::uint32_t want =
++                truth(wrap(gx, cs.nx), wrap(gy, cs.ny), wrap(gz, cs.nz), c);
++            if (needed && got != want) {
++              return "WRONG/MISSING HALO: rank " + std::to_string(r) + " comp " +
++                     std::to_string(c) + " halo cell (" + std::to_string(x) + "," +
++                     std::to_string(y) + "," + std::to_string(z) + ") " +
++                     (got == kSentinel ? "was never filled" : "holds the wrong value");
++            }
++            if (!needed && got != kSentinel && got != want) {
++              return "CORRUPT: rank " + std::to_string(r) + " comp " + std::to_string(c) +
++                     " halo cell (" + std::to_string(x) + "," + std::to_string(y) + "," +
++                     std::to_string(z) + ") was written with a wrong value";
++            }
++          }
++        }
++      }
++    }
++  }
++  return "";
++}
++
++}  // namespace
++
++int
++main(int argc, char** argv) {
++  bool verbose = false;
++  int max_ranks = 64;
++  for (int i = 1; i < argc; ++i) {
++    if (std::strcmp(argv[i], "--verbose") == 0) {
++      verbose = true;
++    } else if (std::strcmp(argv[i], "--self-test") == 0) {
++      g_mutate = true;
++    } else if (std::strcmp(argv[i], "--self-test-count") == 0) {
++      g_mutate_count = true;
++    } else if (std::strcmp(argv[i], "--max-ranks") == 0 && i + 1 < argc) {
++      max_ranks = std::atoi(argv[++i]);
++    }
++  }
++
++  const BoundaryModeDistributed open = BoundaryModeDistributed::Open;
++  const std::vector<BoundaryModeDistributed> modes = {
++      open,
++      BoundaryModeDistributed::PeriodicX,
++      BoundaryModeDistributed::PeriodicZ,
++      BoundaryModeDistributed::PeriodicX | BoundaryModeDistributed::PeriodicY |
++          BoundaryModeDistributed::PeriodicZ,
++  };
++  // extra per-axis cells on top of "one cell per rank": 0 = one-cell-thick chunks, 1 = uneven.
++  const std::vector<int> extras = {0, 1, 5, 13};
++
++  int ran = 0, skipped = 0, failed = 0;
++  std::map<std::string, int> failure_kinds;
++  for (const int32_t px : {1, 2, 3, 4, 5}) {
++    for (const int32_t py : {1, 2, 3, 4, 5}) {
++      for (const int32_t pz : {1, 2, 3, 4, 5}) {
++        if (px * py * pz > max_ranks || px * py * pz == 1) {
++          continue;
++        }
++        for (const bool brick : {true, false}) {
++          for (const BoundaryModeDistributed bm : modes) {
++            for (const Semantic sem : {Semantic::Standard, Semantic::LatticeBidirectional,
++                                       Semantic::LatticeOneWay}) {
++              for (const bool use27 : {false, true}) {
++                if (sem == Semantic::Standard && use27) {
++                  continue;
++                }
++                for (const int extra : extras) {
++                  // Keep the sweep size reasonable: vary the extra only on a subset.
++                  if (extra > 1 && (px * py * pz) > 18) {
++                    continue;
++                  }
++                  Case cs{px, py, pz, px + extra * (px > 1 ? 1 : 0) + (px == 1 ? 3 : 0),
++                          py + extra * (py > 1 ? 1 : 0) + (py == 1 ? 3 : 0),
++                          pz + extra * (pz > 1 ? 1 : 0) + (pz == 1 ? 3 : 0),
++                          bm, sem, use27, brick};
++                  const std::string err = run_case(cs);
++                  if (err == "skip" || err.rfind("skip:", 0) == 0) {
++                    ++skipped;
++                    continue;
++                  }
++                  ++ran;
++                  if (!err.empty()) {
++                    ++failed;
++                    failure_kinds[err.substr(0, err.find(':'))]++;
++                    if (failed <= 15 || verbose) {
++                      std::printf("FAIL  %s\n      -> %s\n", describe(cs).c_str(), err.c_str());
++                    }
++                  } else if (verbose) {
++                    std::printf("ok    %s\n", describe(cs).c_str());
++                  }
++                }
++              }
++            }
++          }
++        }
++      }
++    }
++  }
++  std::printf("\ncases run: %d, skipped (not applicable): %d, FAILED: %d\n", ran, skipped, failed);
++  for (const auto& [k, n] : failure_kinds) {
++    std::printf("  %-22s %d\n", k.c_str(), n);
++  }
++  if (g_mutate || g_mutate_count) {
++    std::printf("self-test: %s\n", failed > 0 ? "OK (the injected asymmetry was detected)"
++                                               : "BAD (the injected asymmetry was NOT detected)");
++    return failed > 0 ? 0 : 1;
++  }
++  return failed == 0 ? 0 : 1;
++}
+diff --git a/tools/layout_alignment_bench.cu b/tools/layout_alignment_bench.cu
+new file mode 100644
+index 0000000..e717ae1
+--- /dev/null
++++ b/tools/layout_alignment_bench.cu
+@@ -0,0 +1,268 @@
++// Does x-halo row-pitch / origin misalignment explain the slower brick Internal kernel?
++//
++// Profiles of the LBM benchmark (8 GPUs, 512^3 per GPU) show the Internal kernel is ~29% slower with
++// a Brick decomposition (halo.x = 1: rows of 514 elements, first Internal cell at buffer x = 2) than
++// with Pencil (halo.x = 0: rows of 512, Internal starts at x = 0). The kernel code is identical; only
++// the strides and the window origin differ. This benchmark reproduces the kernel's *memory access
++// pattern* (D3Q19 pull-streaming: 19 loads at -c_q offsets + 19 stores, fp32, 64x8x1 blocks, the same
++// strides the library's Cursor uses) and changes nothing but the layout, so it isolates the effect:
++//
++//   pencil_like        rows 512, window x in [0, 512)                      (aligned, the fast case)
++//   brick_default      rows 514, window x in [2, 512)                      (what the library does today)
++//   brick_pitch_pad    rows padded to 544 (multiple of 32), origin x = 2   (pitch fixed, origin not)
++//   brick_pad_lead     rows 544 + lead pad so buffer x = 2 is 128 B aligned (pitch AND origin fixed)
++//   brick_default_al   rows 514, warps start at a 32-aligned x, lanes masked  (origin only)
++//   brick_pad_al       rows 544, warps start at x = 0, lanes < 2 masked         (pitch + origin, no lead pad)
++//
++// Reading the result:
++//   * brick_default ~ pencil_like           -> alignment is NOT the cause; look at concurrency
++//                                             (NCCL kernels sharing the GPU) or something else.
++//   * brick_default slower and the padded variants recover it -> layout alignment IS the cause;
++//                                             pad the x pitch / align the Internal origin in the library.
++//   * only brick_pad_lead / brick_pad_al recover it -> both pitch and origin matter.
++//
++// Build:  nvcc -O3 -std=c++17 -arch=sm_90 tools/layout_alignment_bench.cu -o layout_alignment_bench
++//         (sm_80 for A100, sm_90 for H100/GH200)
++// Run:    ./layout_alignment_bench [--n 512] [--iters 20] [--warmup 3]
++// Memory: 2 x 19 fields of ~(n+2)^3 floats (about 5.4 GB at n = 512). Use --n 384 on small GPUs.
++#include <cuda_runtime.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#define CHECK(call)                                                                              \
++  do {                                                                                           \
++    cudaError_t err_ = (call);                                                                   \
++    if (err_ != cudaSuccess) {                                                                   \
++      std::fprintf(stderr, "CUDA error %s at %s:%d: %s\n", #call, __FILE__, __LINE__,            \
++                   cudaGetErrorString(err_));                                                    \
++      std::exit(1);                                                                              \
++    }                                                                                            \
++  } while (0)
++
++namespace {
++
++constexpr int kQ = 19;
++
++// D3Q19 velocities.
++struct Velocities {
++  int c[kQ][3];
++  Velocities() {
++    int n = 0;
++    for (int x = -1; x <= 1; ++x) {
++      for (int y = -1; y <= 1; ++y) {
++        for (int z = -1; z <= 1; ++z) {
++          const int s = std::abs(x) + std::abs(y) + std::abs(z);
++          if (s <= 2) {
++            c[n][0] = x;
++            c[n][1] = y;
++            c[n][2] = z;
++            ++n;
++          }
++        }
++      }
++    }
++  }
++};
++
++struct Layout {
++  const char* name;
++  int64_t haloed_x;   // logical row length (elements)
++  int64_t y_stride;   // row pitch (elements)
++  int64_t lead_pad;   // elements before cell (0,0,0)
++  int64_t x0;         // first window x (buffer coordinates)
++  int64_t nx_w;       // window width in x
++  bool aligned_lanes; // warps start at a 32-aligned x and lanes outside the window are masked
++};
++
++struct Params {
++  int64_t lead;
++  int64_t xy;      // z stride
++  int64_t y_stride;
++  int64_t comp;    // component stride
++  int x0, nx_w, y0, ny_w, z0, x_aligned;
++};
++
++__constant__ int64_t d_off[kQ];  // cx + cy * y_stride + cz * xy for the current layout
++
++template <bool kAlignedLanes>
++__global__ void __launch_bounds__(512)
++step(const float* __restrict__ in, float* __restrict__ out, Params p) {
++  const int ix = blockIdx.x * blockDim.x + threadIdx.x;
++  const int iy = blockIdx.y * blockDim.y + threadIdx.y;
++  int x;
++  if (kAlignedLanes) {
++    x = p.x_aligned + ix;
++    if (x < p.x0 || x >= p.x0 + p.nx_w) {
++      return;
++    }
++  } else {
++    if (ix >= p.nx_w) {
++      return;
++    }
++    x = p.x0 + ix;
++  }
++  if (iy >= p.ny_w) {
++    return;
++  }
++  const int y = p.y0 + iy;
++  const int z = p.z0 + static_cast<int>(blockIdx.z);
++  const int64_t idx = p.lead + static_cast<int64_t>(z) * p.xy + static_cast<int64_t>(y) * p.y_stride + x;
++
++  float f[kQ];
++#pragma unroll
++  for (int q = 0; q < kQ; ++q) {
++    f[q] = in[static_cast<int64_t>(q) * p.comp + idx - d_off[q]];  // pull from x - c_q
++  }
++  float rho = 0.0F;
++#pragma unroll
++  for (int q = 0; q < kQ; ++q) {
++    rho += f[q];
++  }
++  const float eq = rho * (1.0F / static_cast<float>(kQ));
++#pragma unroll
++  for (int q = 0; q < kQ; ++q) {
++    out[static_cast<int64_t>(q) * p.comp + idx] = f[q] + 0.6F * (eq - f[q]);
++  }
++}
++
++int64_t
++round_up(int64_t v, int64_t a) {
++  return (v + a - 1) / a * a;
++}
++
++}  // namespace
++
++int
++main(int argc, char** argv) {
++  int n = 512;
++  int iters = 20;
++  int warmup = 3;
++  for (int i = 1; i < argc; ++i) {
++    if (!std::strcmp(argv[i], "--n") && i + 1 < argc) {
++      n = std::atoi(argv[++i]);
++    } else if (!std::strcmp(argv[i], "--iters") && i + 1 < argc) {
++      iters = std::atoi(argv[++i]);
++    } else if (!std::strcmp(argv[i], "--warmup") && i + 1 < argc) {
++      warmup = std::atoi(argv[++i]);
++    } else {
++      std::fprintf(stderr, "usage: %s [--n N] [--iters I] [--warmup W]\n", argv[0]);
++      return 1;
++    }
++  }
++  const int64_t N = n;
++  const int64_t hy = N + 2;  // y and z always carry a halo (as in pencil and brick)
++  const int64_t hz = N + 2;
++
++  // Windows: y and z start at 2 (halo + first interior layer), 508 wide at n = 512 (n - 2 here).
++  const int y0 = 2, z0 = 2;
++  const int ny_w = n - 2, nz_w = n - 2;
++
++  const std::vector<Layout> layouts = {
++      {"pencil_like", N, N, 0, 0, N, false},
++      {"brick_default", N + 2, N + 2, 0, 2, N - 2, false},
++      {"brick_pitch_pad", N + 2, round_up(N + 2, 32), 0, 2, N - 2, false},
++      {"brick_pad_lead", N + 2, round_up(N + 2, 32), 30, 2, N - 2, false},
++      {"brick_default_al", N + 2, N + 2, 0, 2, N - 2, true},
++      {"brick_pad_al", N + 2, round_up(N + 2, 32), 0, 2, N - 2, true},
++  };
++
++  Velocities vel;
++  cudaDeviceProp prop{};
++  CHECK(cudaGetDeviceProperties(&prop, 0));
++  std::printf("device: %s, n = %d, D3Q19 fp32 pull+store, %d iterations (+%d warm-up)\n", prop.name, n,
++              iters, warmup);
++  std::printf("%-18s %8s %8s %6s %4s | %9s %9s %8s %7s\n", "layout", "Hx", "ystride", "lead", "x0",
++              "ms/iter", "Mcells/s", "GB/s", "vs-pen");
++
++  double pencil_ms = 0.0;
++  for (const Layout& L : layouts) {
++    const int64_t xy = L.y_stride * hy;
++    // Component stride: whole plane count, rounded to 32 elements so every population array starts
++    // 128 B aligned when the layout is padded (unpadded layouts keep the natural size).
++    int64_t comp = L.lead_pad + xy * hz;
++    if (L.y_stride % 32 == 0) {
++      comp = round_up(comp, 32);
++    }
++    const size_t bytes = static_cast<size_t>(comp) * kQ * sizeof(float);
++    float *in = nullptr, *out = nullptr;
++    if (cudaMalloc(&in, bytes) != cudaSuccess || cudaMalloc(&out, bytes) != cudaSuccess) {
++      std::printf("%-18s skipped: cannot allocate 2 x %.2f GB (use --n)\n", L.name,
++                  static_cast<double>(bytes) / 1e9);
++      cudaGetLastError();
++      cudaFree(in);
++      continue;
++    }
++    CHECK(cudaMemset(in, 0x3f, bytes));
++    CHECK(cudaMemset(out, 0, bytes));
++
++    int64_t off[kQ];
++    for (int q = 0; q < kQ; ++q) {
++      off[q] = vel.c[q][0] + static_cast<int64_t>(vel.c[q][1]) * L.y_stride + static_cast<int64_t>(vel.c[q][2]) * xy;
++    }
++    CHECK(cudaMemcpyToSymbol(d_off, off, sizeof off));
++
++    Params p{};
++    p.lead = L.lead_pad;
++    p.xy = xy;
++    p.y_stride = L.y_stride;
++    p.comp = comp;
++    p.x0 = static_cast<int>(L.x0);
++    p.nx_w = static_cast<int>(L.nx_w);
++    p.y0 = y0;
++    p.ny_w = ny_w;
++    p.z0 = z0;
++    p.x_aligned = static_cast<int>(L.x0 / 32 * 32);
++
++    const int width = L.aligned_lanes ? static_cast<int>(L.x0 - p.x_aligned + L.nx_w) : static_cast<int>(L.nx_w);
++    const dim3 block(64, 8, 1);
++    const dim3 grid((width + 63) / 64, (ny_w + 7) / 8, nz_w);
++
++    auto launch = [&]() {
++      if (L.aligned_lanes) {
++        step<true><<<grid, block>>>(in, out, p);
++      } else {
++        step<false><<<grid, block>>>(in, out, p);
++      }
++    };
++    for (int i = 0; i < warmup; ++i) {
++      launch();
++    }
++    CHECK(cudaGetLastError());
++    CHECK(cudaDeviceSynchronize());
++    cudaEvent_t a, b;
++    CHECK(cudaEventCreate(&a));
++    CHECK(cudaEventCreate(&b));
++    CHECK(cudaEventRecord(a));
++    for (int i = 0; i < iters; ++i) {
++      launch();
++    }
++    CHECK(cudaEventRecord(b));
++    CHECK(cudaEventSynchronize(b));
++    float ms = 0.0F;
++    CHECK(cudaEventElapsedTime(&ms, a, b));
++    ms /= static_cast<float>(iters);
++
++    const double cells = static_cast<double>(L.nx_w) * ny_w * nz_w;
++    const double mcells = cells / (ms * 1e3);
++    const double gbs = cells * kQ * 2.0 * sizeof(float) / (ms * 1e6);
++    if (pencil_ms == 0.0) {
++      pencil_ms = ms / cells;  // time per cell of the first (pencil_like) layout
++    }
++    const double rel = (ms / cells) / pencil_ms;
++    std::printf("%-18s %8lld %8lld %6lld %4lld | %9.3f %9.1f %8.1f %6.2fx\n", L.name,
++                static_cast<long long>(L.haloed_x), static_cast<long long>(L.y_stride),
++                static_cast<long long>(L.lead_pad), static_cast<long long>(L.x0), ms, mcells, gbs, rel);
++    CHECK(cudaEventDestroy(a));
++    CHECK(cudaEventDestroy(b));
++    CHECK(cudaFree(in));
++    CHECK(cudaFree(out));
++  }
++  std::printf("\n'vs-pen' is time per cell relative to pencil_like (1.00x = as fast as the aligned layout).\n"
++              "The profiled brick Internal kernel is ~1.29x slower per cell than pencil's on MareNostrum 5.\n");
++  return 0;
++}
+-- 
+2.43.0
+

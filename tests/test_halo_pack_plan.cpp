@@ -5,6 +5,7 @@
 // No GPU, no MPI. Broader plan/geometry coverage lives in test_dense_distributed_host.cpp.
 
 #include <carbon/boundary_mode_distributed.h>
+#include <carbon/detail/dense_distributed/layout.h>
 #include <carbon/detail/halo_pack_plan.h>
 #include <carbon/process_grid.h>
 
@@ -53,12 +54,14 @@ check_gather_box(const std::vector<uint32_t>& field,
                  int64_t cs,
                  size_t stage_base) -> void {
   size_t n = stage_base;
+  const int64_t y_stride = g.y_stride > 0 ? g.y_stride : g.haloed.x;
   for (const int c : comps) {
     for (int64_t z = 0; z < box.ext_z; ++z) {
       for (int64_t y = 0; y < box.ext_y; ++y) {
         for (int64_t x = 0; x < box.ext_x; ++x) {
-          const uint32_t expect = field[static_cast<size_t>(
-              c * cs + (box.lo_z + z) * g.pitch + (box.lo_y + y) * g.haloed.x + box.lo_x + x)];
+          const uint32_t expect =
+              field[static_cast<size_t>(c * cs + g.lead_pad + (box.lo_z + z) * g.pitch +
+                                        (box.lo_y + y) * y_stride + box.lo_x + x)];
           CHECK(stage[n] == expect);
           ++n;
         }
@@ -74,9 +77,11 @@ single_step_roundtrip() -> void {
   g.owned = {5, 6, 7};
   g.halo = {2, 1, 2};
   g.haloed = {9, 8, 11};
-  g.pitch = g.haloed.x * g.haloed.y + 3;
+  g.y_stride = 12;
+  g.lead_pad = 5;
+  g.pitch = g.y_stride * g.haloed.y + 3;
   const int comps = 4;
-  const int64_t cs = g.pitch * g.haloed.z;
+  const int64_t cs = g.lead_pad + g.pitch * g.haloed.z + 7;
   std::vector<uint32_t> field(static_cast<size_t>(cs) * comps);
   fill_field(field);
   std::vector<int> cl = {0, 2, 3};
@@ -296,6 +301,7 @@ constexpr uint32_t kHaloSentinel = 0xDEADBEEFU;
 struct Rank {
   int32_3d coords{};
   AxisGeometry g{};
+  int64_t comp_stride{};
   int64_3d offset{};  ///< global coordinate of owned cell (0, 0, 0)
   std::vector<uint32_t> field{};
   std::vector<uint32_t> stage{};
@@ -330,7 +336,8 @@ make_world(const carbon::ProcessGrid& pg,
            BoundaryModeDistributed bc,
            int64_3d global,
            int32_t r,
-           int comps) -> std::vector<Rank> {
+           int comps,
+           bool padded = false) -> std::vector<Rank> {
   const int32_3d dims = pg.dims();
   const int64_t hx = dims.x > 1 || carbon::is_periodic(bc, Axis::X) ? r : 0;
   const int64_t hy = dims.y > 1 || carbon::is_periodic(bc, Axis::Y) ? r : 0;
@@ -351,16 +358,24 @@ make_world(const carbon::ProcessGrid& pg,
     w.g.owned = {nx, ny, nz};
     w.g.halo = {hx, hy, hz};
     w.g.haloed = {nx + 2 * hx, ny + 2 * hy, nz + 2 * hz};
-    w.g.pitch = w.g.haloed.x * w.g.haloed.y;
+    const auto padding = carbon::detail::dense_distributed::storage_padding(
+        w.g.haloed, w.g.halo,
+        padded ? carbon::detail::dense_distributed::LayoutOptions{true, 32, 64}
+               : carbon::detail::dense_distributed::LayoutOptions{});
+    w.g.y_stride = padding.y_stride;
+    w.g.lead_pad = padding.lead_pad;
+    w.g.pitch = padding.xy_pitch;
+    w.comp_stride = padding.component_stride;
     w.offset = {lo_x, lo_y, lo_z};
-    const int64_t cs = w.g.pitch * w.g.haloed.z;
+    const int64_t cs = w.comp_stride;
     w.field.assign(static_cast<size_t>(cs * comps), kHaloSentinel);
     for (int c = 0; c < comps; ++c) {
       for (int64_t z = 0; z < nz; ++z) {
         for (int64_t y = 0; y < ny; ++y) {
           for (int64_t x = 0; x < nx; ++x) {
-            w.field[static_cast<size_t>(c * cs + (z + hz) * w.g.pitch + (y + hy) * w.g.haloed.x +
-                                        x + hx)] = truth(c, lo_x + x, lo_y + y, lo_z + z);
+            w.field[static_cast<size_t>(c * cs + w.g.lead_pad + (z + hz) * w.g.pitch +
+                                        (y + hy) * w.g.y_stride + x + hx)] =
+                truth(c, lo_x + x, lo_y + y, lo_z + z);
           }
         }
       }
@@ -467,7 +482,7 @@ check_truth3(const std::vector<Rank>& world,
              int comps,
              const DirActive3& active) -> void {
   for (const Rank& w : world) {
-    const int64_t cs = w.g.pitch * w.g.haloed.z;
+    const int64_t cs = w.comp_stride;
     for (int c = 0; c < comps; ++c) {
       for (int64_t z = 0; z < w.g.haloed.z; ++z) {
         for (int64_t y = 0; y < w.g.haloed.y; ++y) {
@@ -483,8 +498,8 @@ check_truth3(const std::vector<Rank>& world,
             const int64_t gz =
                 wrap(w.offset.z + z - w.g.halo.z, global.z, carbon::is_periodic(bc, Axis::Z), ok);
             const bool filled = ok && ((kx == 0 && ky == 0 && kz == 0) || active(c, kx, ky, kz));
-            const uint32_t got =
-                w.field[static_cast<size_t>(c * cs + z * w.g.pitch + y * w.g.haloed.x + x)];
+            const uint32_t got = w.field[static_cast<size_t>(c * cs + w.g.lead_pad + z * w.g.pitch +
+                                                             y * w.g.y_stride + x)];
             CHECK(got == (filled ? truth(c, gx, gy, gz) : kHaloSentinel));
           }
         }
@@ -513,7 +528,7 @@ direct_plans(const carbon::ProcessGrid& pg,
              const DirActive& recv) -> std::vector<hp::AxisPackPlan> {
   std::vector<hp::AxisPackPlan> plans;
   for (size_t i = 0; i < world.size(); ++i) {
-    const int64_t cs = world[i].g.pitch * world[i].g.haloed.z;
+    const int64_t cs = world[i].comp_stride;
     plans.push_back(hp::build_pencil_direct_pack_plan(pg, bc, world[i].coords,
                                                       static_cast<int32_t>(i), world[i].g, comps,
                                                       cs, send, recv, /*stage_base=*/0));
@@ -543,36 +558,39 @@ pencil_direct_vs_staged() -> void {
   const DirActive all = [](int, int32_t, int32_t) {
     return true;
   };
-  for (const Case& k : cases) {
-    g_ctx = "pencil direct " + std::to_string(k.py) + "x" + std::to_string(k.pz) +
-            " bc=" + std::to_string(static_cast<int>(k.bc)) + " r=" + std::to_string(k.r);
-    const carbon::ProcessGrid pg = carbon::ProcessGrid::custom(k.py * k.pz, 1, k.py, k.pz);
-    std::vector<Rank> direct = make_world(pg, k.bc, k.global, k.r, comps);
-    std::vector<Rank> staged = direct;
+  for (const bool padded : {false, true}) {
+    for (const Case& k : cases) {
+      g_ctx = "pencil direct " + std::to_string(k.py) + "x" + std::to_string(k.pz) +
+              " bc=" + std::to_string(static_cast<int>(k.bc)) + " r=" + std::to_string(k.r) +
+              " padded=" + (padded ? "1" : "0");
+      const carbon::ProcessGrid pg = carbon::ProcessGrid::custom(k.py * k.pz, 1, k.py, k.pz);
+      std::vector<Rank> direct = make_world(pg, k.bc, k.global, k.r, comps, padded);
+      std::vector<Rank> staged = direct;
 
-    run_plans(direct, direct_plans(pg, k.bc, direct, comps, all, all));
+      run_plans(direct, direct_plans(pg, k.bc, direct, comps, all, all));
 
-    for (const Axis axis : {Axis::Y, Axis::Z}) {
-      std::vector<hp::AxisPackPlan> plans;
-      for (size_t i = 0; i < staged.size(); ++i) {
-        const int64_t cs = staged[i].g.pitch * staged[i].g.haloed.z;
-        plans.push_back(hp::build_axis_pack_plan(
-            pg, k.bc, staged[i].coords, static_cast<int32_t>(i), staged[i].g, axis, comps, cs,
-            [](int, Axis, AxisSide) {
-              return true;
-            },
-            [](int, Axis, AxisSide) {
-              return true;
-            },
-            /*stage_base=*/0));
+      for (const Axis axis : {Axis::Y, Axis::Z}) {
+        std::vector<hp::AxisPackPlan> plans;
+        for (size_t i = 0; i < staged.size(); ++i) {
+          const int64_t cs = staged[i].comp_stride;
+          plans.push_back(hp::build_axis_pack_plan(
+              pg, k.bc, staged[i].coords, static_cast<int32_t>(i), staged[i].g, axis, comps, cs,
+              [](int, Axis, AxisSide) {
+                return true;
+              },
+              [](int, Axis, AxisSide) {
+                return true;
+              },
+              /*stage_base=*/0));
+        }
+        run_plans(staged, plans);
       }
-      run_plans(staged, plans);
-    }
 
-    for (size_t i = 0; i < direct.size(); ++i) {
-      CHECK(direct[i].field == staged[i].field);
+      for (size_t i = 0; i < direct.size(); ++i) {
+        CHECK(direct[i].field == staged[i].field);
+      }
+      check_truth(direct, k.bc, k.global, comps, all);
     }
-    check_truth(direct, k.bc, k.global, comps, all);
   }
 }
 
@@ -666,7 +684,7 @@ brick_direct_plans(const carbon::ProcessGrid& pg,
                    const DirActive3& recv) -> std::vector<hp::AxisPackPlan> {
   std::vector<hp::AxisPackPlan> plans;
   for (size_t i = 0; i < world.size(); ++i) {
-    const int64_t cs = world[i].g.pitch * world[i].g.haloed.z;
+    const int64_t cs = world[i].comp_stride;
     plans.push_back(hp::build_brick_direct_pack_plan(pg, bc, world[i].coords,
                                                      static_cast<int32_t>(i), world[i].g, comps, cs,
                                                      send, recv, /*stage_base=*/0));
@@ -682,7 +700,7 @@ run_staged_xyz(const carbon::ProcessGrid& pg,
   for (const Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
     std::vector<hp::AxisPackPlan> plans;
     for (size_t i = 0; i < world.size(); ++i) {
-      const int64_t cs = world[i].g.pitch * world[i].g.haloed.z;
+      const int64_t cs = world[i].comp_stride;
       plans.push_back(hp::build_axis_pack_plan(
           pg, bc, world[i].coords, static_cast<int32_t>(i), world[i].g, axis, comps, cs,
           [](int, Axis, AxisSide) {
@@ -723,23 +741,25 @@ brick_direct_vs_staged() -> void {
   const DirActive3 all = [](int, int32_t, int32_t, int32_t) {
     return true;
   };
-  for (const Case& k : cases) {
-    g_ctx = "brick direct " + std::to_string(k.px) + "x" + std::to_string(k.py) + "x" +
-            std::to_string(k.pz) + " bc=" + std::to_string(static_cast<int>(k.bc)) +
-            " r=" + std::to_string(k.r);
-    const carbon::ProcessGrid pg =
-        carbon::ProcessGrid::custom(k.px * k.py * k.pz, k.px, k.py, k.pz);
-    std::vector<Rank> direct = make_world(pg, k.bc, k.global, k.r, comps);
-    CHECK(direct[0].g.halo.x > 0);
-    std::vector<Rank> staged = direct;
+  for (const bool padded : {false, true}) {
+    for (const Case& k : cases) {
+      g_ctx = "brick direct " + std::to_string(k.px) + "x" + std::to_string(k.py) + "x" +
+              std::to_string(k.pz) + " bc=" + std::to_string(static_cast<int>(k.bc)) +
+              " r=" + std::to_string(k.r) + " padded=" + (padded ? "1" : "0");
+      const carbon::ProcessGrid pg =
+          carbon::ProcessGrid::custom(k.px * k.py * k.pz, k.px, k.py, k.pz);
+      std::vector<Rank> direct = make_world(pg, k.bc, k.global, k.r, comps, padded);
+      CHECK(direct[0].g.halo.x > 0);
+      std::vector<Rank> staged = direct;
 
-    run_plans(direct, brick_direct_plans(pg, k.bc, direct, comps, all, all));
-    run_staged_xyz(pg, k.bc, staged, comps);
+      run_plans(direct, brick_direct_plans(pg, k.bc, direct, comps, all, all));
+      run_staged_xyz(pg, k.bc, staged, comps);
 
-    for (size_t i = 0; i < direct.size(); ++i) {
-      CHECK(direct[i].field == staged[i].field);
+      for (size_t i = 0; i < direct.size(); ++i) {
+        CHECK(direct[i].field == staged[i].field);
+      }
+      check_truth3(direct, k.bc, k.global, comps, all);
     }
-    check_truth3(direct, k.bc, k.global, comps, all);
   }
 }
 
@@ -816,9 +836,11 @@ brick_direct_thin_edge_swap() -> void {
   g.owned = {6, 7, 40};
   g.halo = {1, 2, 1};
   g.haloed = {8, 11, 42};
-  g.pitch = g.haloed.x * g.haloed.y;
+  g.y_stride = 12;
+  g.lead_pad = 5;
+  g.pitch = g.y_stride * g.haloed.y + 3;
   const int comps = 2;
-  const int64_t cs = g.pitch * g.haloed.z;
+  const int64_t cs = g.lead_pad + g.pitch * g.haloed.z + 7;
   std::vector<uint32_t> field(static_cast<size_t>(cs) * comps);
   fill_field(field);
   const std::vector<int> cl = {0, 1};
@@ -844,7 +866,8 @@ brick_direct_thin_edge_swap() -> void {
             const bool inside = x >= box.lo_x && x < box.lo_x + box.ext_x && y >= box.lo_y &&
                                 y < box.lo_y + box.ext_y && z >= box.lo_z &&
                                 z < box.lo_z + box.ext_z;
-            const auto i = static_cast<size_t>(c * cs + z * g.pitch + y * g.haloed.x + x);
+            const auto i =
+                static_cast<size_t>(c * cs + g.lead_pad + z * g.pitch + y * g.y_stride + x);
             CHECK(out[i] == (inside ? field[i] : 0U));
           }
         }

@@ -3,6 +3,7 @@
 #include <carbon/boundary_mode_distributed.h>
 #include <carbon/data_view.h>
 #include <carbon/detail/dense_distributed/kernel.h>
+#include <carbon/detail/dense_distributed/layout.h>
 #include <carbon/detail/dense_distributed/partition.h>
 #include <carbon/detail/dense_distributed/span.h>
 #include <carbon/export.h>
@@ -100,6 +101,8 @@ class CARBON_API DenseDistributed {
 public:
   /** Per-GPU chunk layout (alias of @c detail::dense_distributed::Span). */
   using Span = detail::dense_distributed::Span;
+  /** Opt-in storage-padding knobs (alias of @c detail::dense_distributed::LayoutOptions). */
+  using LayoutOptions = detail::dense_distributed::LayoutOptions;
   /** Cell index for dense kernels (alias of @c detail::dense_distributed::Idx). */
   using Idx = detail::dense_distributed::Idx;
 
@@ -143,6 +146,9 @@ public:
    *                      is derived via @c compute_dense_grid for each @ref DataView.
    * @param halo_exchange Halo exchange strategy used by @ref HaloDistributed on this grid; see
    *                      @ref HaloExchangeMode.
+   * @param layout        Opt-in storage padding. The default keeps the historical compact
+   *                      layout; @c LayoutOptions{.pad_rows=true} rounds row and component
+   *                      pitches for better coalescing on the device.
    */
   DenseDistributed(System system,
                    int64_3d global_extent,
@@ -151,7 +157,8 @@ public:
                    float32_3d origin = {},
                    float spacing = 1.0F,
                    std::optional<LaunchShape> block_override = std::nullopt,
-                   HaloExchangeMode halo_exchange = HaloExchangeMode::Staged);
+                   HaloExchangeMode halo_exchange = HaloExchangeMode::Staged,
+                   LayoutOptions layout = {});
 
   /**
    * @brief Build a layout by auto-factorizing the world size for @p decomposition.
@@ -167,7 +174,8 @@ public:
                    float32_3d origin = {},
                    float spacing = 1.0F,
                    std::optional<LaunchShape> block_override = std::nullopt,
-                   HaloExchangeMode halo_exchange = HaloExchangeMode::Staged);
+                   HaloExchangeMode halo_exchange = HaloExchangeMode::Staged,
+                   LayoutOptions layout = {});
 
   /**
    * @brief Build a layout from an explicit @p process_grid.
@@ -183,7 +191,8 @@ public:
                    float32_3d origin = {},
                    float spacing = 1.0F,
                    std::optional<LaunchShape> block_override = std::nullopt,
-                   HaloExchangeMode halo_exchange = HaloExchangeMode::Staged);
+                   HaloExchangeMode halo_exchange = HaloExchangeMode::Staged,
+                   LayoutOptions layout = {});
 
   /**
    * @brief Default-construct an empty grid: zero global extent, default
@@ -596,6 +605,7 @@ private:
   Stencil stencil_{};
   BoundaryModeDistributed boundary_mode_{BoundaryModeDistributed::Open};
   HaloExchangeMode halo_exchange_{HaloExchangeMode::Staged};
+  LayoutOptions layout_{};
   float32_3d origin_{};
   float spacing_{1.0F};
   // Cross-rank partitioning state. See class doxygen for the model. These are z-coordinate
@@ -623,7 +633,8 @@ private:
                float spacing,
                ProcessGrid process_grid,
                std::optional<LaunchShape> block_override,
-               HaloExchangeMode halo_exchange);
+               HaloExchangeMode halo_exchange,
+               LayoutOptions layout);
 
   ProcessGrid process_grid_{};
 };

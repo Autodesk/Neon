@@ -168,6 +168,11 @@ struct Options {
   // carbon::HaloExchangeMode for --grid dense_distributed: "staged" (default, X -> Y -> Z passes)
   // or "direct" (Pencil only: one gather / NCCL group / scatter with diagonal peers).
   std::string halo_exchange = "staged";
+  // Opt-in padded storage layout for --grid dense_distributed (LayoutOptions::pad_rows).
+  bool pad_rows = false;
+  int64_t row_alignment = 32;
+  int64_t component_alignment = 64;
+
   std::string export_dot_path = "";
   std::string export_dot_png_path = "";
   // CSV of every rank's cross-rank halo messages of one sk_ab iteration, read from the
@@ -199,10 +204,11 @@ build_cli(Options& opts) -> clipp::group {
   using clipp::value;
   return clipp::group(
       (option("-h", "--help").set(opts.show_help) % "Show this help message and exit"),
-      (option("--n") & integer("n", opts.n).set(opts.n_set)) %"Cubic domain: nx = ny = nz = n (default 128)",
-      (option("--nx") & integer("nx", opts.nx).set(opts.nx_set)) %"Global domain size along x",
-      (option("--ny") & integer("ny", opts.ny).set(opts.ny_set)) %"Global domain size along y",
-      (option("--nz") & integer("nz", opts.nz).set(opts.nz_set)) %"Global domain size along z",
+      (option("--n") & integer("n", opts.n).set(opts.n_set)) %
+          "Cubic domain: nx = ny = nz = n (default 128)",
+      (option("--nx") & integer("nx", opts.nx).set(opts.nx_set)) % "Global domain size along x",
+      (option("--ny") & integer("ny", opts.ny).set(opts.ny_set)) % "Global domain size along y",
+      (option("--nz") & integer("nz", opts.nz).set(opts.nz_set)) % "Global domain size along z",
       (option("--iters") & integer("iters", opts.iters)) %
           "Total iterations including warmup (default 1000)",
       (option("--warmup") & integer("warmup", opts.warmup)) %
@@ -260,6 +266,17 @@ build_cli(Options& opts) -> clipp::group {
           "Halo exchange of --grid dense_distributed (default 'staged'). 'direct' exchanges "
           "faces and YZ edges with all eight neighbours in one packed pass on pencil spans; "
           "other decompositions keep the staged passes.",
+      option("--pad-rows").set(opts.pad_rows) %
+          "Pad DenseDistributed rows to 32 elements and component planes to 64 elements "
+          "(128 B / 256 B for fp32) for better coalescing. Requires --grid dense_distributed.",
+      (option("--row-alignment") & integer("n", opts.row_alignment)) %
+          "Row alignment in elements for --pad-rows (default 32). Only takes effect with "
+          "--pad-rows; e.g. 8 gives y_stride=520 on Q19 brick, 1024 gives y_stride=1024. "
+          "Requires --grid dense_distributed.",
+      (option("--component-alignment") & integer("n", opts.component_alignment)) %
+          "Component-plane alignment in elements for --pad-rows (default 64). Must be a "
+          "multiple of --row-alignment. Only takes effect with --pad-rows. "
+          "Requires --grid dense_distributed.",
       (option("--export-dot") & value("path", opts.export_dot_path)) %
           "Write the compiled Skeleton launch-matrix schedule (GraphViz .dot) for "
           "the AB ping-pong skeleton to PATH after compile.",
@@ -301,29 +318,28 @@ parse_cli(int argc,
 
   // Do not allow mixing --n with --nx/--ny/--nz.
   if (opts.n_set && explicit_dims) {
-      std::cerr << "lbm_ldc: --n cannot be combined with --nx, --ny, or --nz\n";
-      return false;
+    std::cerr << "lbm_ldc: --n cannot be combined with --nx, --ny, or --nz\n";
+    return false;
   }
 
   if (explicit_dims) {
-      if (!opts.nx_set || !opts.ny_set || !opts.nz_set) {
-          std::cerr << "lbm_ldc: --nx, --ny, and --nz must be specified together\n";
-          return false;
-      }
+    if (!opts.nx_set || !opts.ny_set || !opts.nz_set) {
+      std::cerr << "lbm_ldc: --nx, --ny, and --nz must be specified together\n";
+      return false;
+    }
   } else {
-      // Default or explicitly requested cubic domain.
-      opts.nx = opts.n;
-      opts.ny = opts.n;
-      opts.nz = opts.n;
+    // Default or explicitly requested cubic domain.
+    opts.nx = opts.n;
+    opts.ny = opts.n;
+    opts.nz = opts.n;
   }
 
   // Validate dimensions.
   if (opts.nx < 4 || opts.ny < 4 || opts.nz < 4) {
-      std::cerr << "lbm_ldc: nx, ny, nz must all be >= 4 (got "
-                << opts.nx << "x" << opts.ny << "x" << opts.nz << ")\n";
-      return false;
+    std::cerr << "lbm_ldc: nx, ny, nz must all be >= 4 (got " << opts.nx << "x" << opts.ny << "x"
+              << opts.nz << ")\n";
+    return false;
   }
-
 
   if (opts.iters <= 0) {
     std::cerr << "lbm_ldc: --iters must be > 0 (got " << opts.iters << ")\n";
@@ -389,6 +405,28 @@ parse_cli(int argc,
               << "')\n";
     return false;
   }
+  // if (opts.pad_rows && opts.grid != "dense_distributed") {
+  //   std::cerr << "lbm_ldc: --pad-rows requires --grid dense_distributed (got '" << opts.grid
+  //             << "')\n";
+  //   return false;
+  // }
+  if (opts.pad_rows) {
+    if (opts.row_alignment <= 0) {
+      std::cerr << "lbm_ldc: --row-alignment must be > 0 (got " << opts.row_alignment << ")\n";
+      return false;
+    }
+    if (opts.component_alignment <= 0) {
+      std::cerr << "lbm_ldc: --component-alignment must be > 0 (got "
+                << opts.component_alignment << ")\n";
+      return false;
+    }
+    if (opts.component_alignment % opts.row_alignment != 0) {
+      std::cerr << "lbm_ldc: --component-alignment (" << opts.component_alignment
+                << ") must be a multiple of --row-alignment (" << opts.row_alignment << ")\n";
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -629,7 +667,7 @@ run_benchmark(const Options& opts,
   const int total_gpu_count = use_mpi ? world_size : local_gpu_count;
 
   const carbon::Stencil stencil = make_lbm_stencil<Lattice>();
-  const carbon::int64_3d global{opts.nx,opts.ny,opts.nz};
+  const carbon::int64_3d global{opts.nx, opts.ny, opts.nz};
 
   std::optional<carbon::ProcessGrid> pg;
   if constexpr (std::is_same_v<Grid, carbon::DenseDistributed> ||
@@ -637,7 +675,8 @@ run_benchmark(const Options& opts,
     const int grid_world = use_mpi ? world_size : local_gpu_count;
 #ifdef CARBON_HAVE_MPI_NCCL
     if (use_mpi) {
-      pg.emplace(carbon::ProcessGrid::topology_aware(*distributed, dec_mode, carbon::RankMappingPolicy::MortonNodeTile));
+      pg.emplace(carbon::ProcessGrid::topology_aware(*distributed, dec_mode,
+                                                     carbon::RankMappingPolicy::MortonNodeTile));
     } else
 #endif
     {
@@ -666,9 +705,13 @@ run_benchmark(const Options& opts,
       const carbon::HaloExchangeMode halo_exchange = opts.halo_exchange == "direct"
                                                          ? carbon::HaloExchangeMode::Direct
                                                          : carbon::HaloExchangeMode::Staged;
+      // const carbon::DenseDistributed::LayoutOptions layout{opts.pad_rows};
+      const carbon::DenseDistributed::LayoutOptions layout{
+          opts.pad_rows, opts.row_alignment, opts.component_alignment};
+
       return carbon::DenseDistributed(sys, global, *pg, stencil,
                                       carbon::BoundaryModeDistributed::Open, carbon::float32_3d{},
-                                      1.0F, std::nullopt, halo_exchange);
+                                      1.0F, std::nullopt, halo_exchange, layout);
     }
   }();
 
@@ -678,9 +721,8 @@ run_benchmark(const Options& opts,
   // nu = (1/omega - 1/2) / 3.
   // const double nu_lb = ulb * static_cast<double>(opts.n - 1) / opts.re;
 
-  const double characteristic_length =static_cast<double>(opts.ny - 1);
-  const double nu_lb =ulb * characteristic_length / opts.re;
-
+  const double characteristic_length = static_cast<double>(opts.ny - 1);
+  const double nu_lb = ulb * characteristic_length / opts.re;
 
   const double omega = 1.0 / (3.0 * nu_lb + 0.5);
   const LbmParameters<Real> params{static_cast<Real>(ulb), static_cast<Real>(omega)};
@@ -689,10 +731,10 @@ run_benchmark(const Options& opts,
     CARBON_LOG_INFO(
         "lbm_ldc: lattice={} collision={} precision={} grid={} N={} iters={} "
         "warmup={} Re={:.3g} ulb={:.4g} omega={:.4g} GPUs={} local_gpus={} ranks={} "
-        "decomposition={} Q={} halo_exchange={}",
-        lattice_name, collision_name, opts.precision, opts.grid, domain_string(opts), opts.iters, opts.warmup,
-        opts.re, ulb, omega, total_gpu_count, local_gpu_count, world_size,
-        decomposition_mode_name(dec_mode), Lattice::Q, opts.halo_exchange);
+        "decomposition={} Q={} halo_exchange={} pad_rows={}",
+        lattice_name, collision_name, opts.precision, opts.grid, domain_string(opts), opts.iters,
+        opts.warmup, opts.re, ulb, omega, total_gpu_count, local_gpu_count, world_size,
+        decomposition_mode_name(dec_mode), Lattice::Q, opts.halo_exchange, opts.pad_rows);
   }
 
   // Two ping-pong populations + a cell-type field. HostDevice so we can
@@ -818,9 +860,10 @@ run_benchmark(const Options& opts,
       const carbon::int32_3d dims = pg->dims();
       about << "\nprocess_grid=" << dims.x << 'x' << dims.y << 'x' << dims.z;
     }
-    about << "\nn=" << domain_string(opts) << "\nranks=" << world_size << "\ngpus=" << total_gpu_count
-          << "\nlattice=" << lattice_name << "\ncollision=" << collision_name
-          << "\nprecision=" << opts.precision << "\noverlap=" << opts.overlap;
+    about << "\nn=" << domain_string(opts) << "\nranks=" << world_size
+          << "\ngpus=" << total_gpu_count << "\nlattice=" << lattice_name
+          << "\ncollision=" << collision_name << "\nprecision=" << opts.precision
+          << "\noverlap=" << opts.overlap;
     if (!sk_ab.export_transfer_matrix_csv_file(opts.export_transfers_path, about.str())) {
       CARBON_LOG_ERROR("lbm_ldc: --export-transfers failed for {}", opts.export_transfers_path);
       return EXIT_FAILURE;
@@ -931,7 +974,8 @@ run_benchmark(const Options& opts,
   }
   const double timing_seconds = Seconds(timing_ended - timing_started).count();
   const int64_t timed_iters = opts.iters - timed_start;
-  const double cells_per_iter =static_cast<double>(opts.nx) *static_cast<double>(opts.ny) *static_cast<double>(opts.nz);
+  const double cells_per_iter =
+      static_cast<double>(opts.nx) * static_cast<double>(opts.ny) * static_cast<double>(opts.nz);
 
   const double mlups =
       (cells_per_iter * static_cast<double>(timed_iters)) / (1.0e6 * timing_seconds);
@@ -973,20 +1017,13 @@ run_benchmark(const Options& opts,
         lattice_name, collision_name, opts.precision, opts.grid, timed_iters, timing_seconds, mlups,
         mlups / static_cast<double>(total_gpu_count), overall_seconds, total_gpu_count,
         local_gpu_count, world_size, decomposition_mode_name(dec_mode));
-        std::cout << "MLUPS=" << mlups
-                  << " (cavity=" << opts.nx << "x"
-                  << opts.ny << "x" << opts.nz
-                  << " iters=" << timed_iters
-                  << " gpus=" << total_gpu_count
-                  << " local_gpus=" << local_gpu_count
-                  << " ranks=" << world_size
-                  << " grid=" << opts.grid
-                  << " decomposition=" << decomposition_mode_name(dec_mode)
-                  << " lattice=" << lattice_name
-                  << " collision=" << collision_name
-                  << " precision=" << opts.precision
-                  << (use_mpi ? " transport=mpi+nccl" : "")
-                  << ")" << '\n';
+    std::cout << "MLUPS=" << mlups << " (cavity=" << opts.nx << "x" << opts.ny << "x" << opts.nz
+              << " iters=" << timed_iters << " gpus=" << total_gpu_count
+              << " local_gpus=" << local_gpu_count << " ranks=" << world_size
+              << " grid=" << opts.grid << " decomposition=" << decomposition_mode_name(dec_mode)
+              << " lattice=" << lattice_name << " collision=" << collision_name
+              << " precision=" << opts.precision << (use_mpi ? " transport=mpi+nccl" : "") << ")"
+              << '\n';
     if (opts.reps > 1) {
       CARBON_LOG_INFO(
           "lbm_ldc: {} repetitions x {} iters  =>  MLUPS mean={:.2f} min={:.2f} "
@@ -1062,8 +1099,8 @@ run_benchmark(const Options& opts,
       std::cout << "CHECKSUM=" << std::setprecision(12) << total_mass
                 << " MOMENTUM_X=" << total_momentum_x << " (grid=" << opts.grid
                 << " decomposition=" << decomposition_mode_name(dec_mode)
-                << " precision=" << opts.precision << " N=" << domain_string(opts) << " iters=" << opts.iters
-                << ")" << '\n';
+                << " precision=" << opts.precision << " N=" << domain_string(opts)
+                << " iters=" << opts.iters << ")" << '\n';
     }
   }
 
@@ -1164,11 +1201,11 @@ run_benchmark(const Options& opts,
     out << "  \"timestamp_utc\": \"" << utc_timestamp_now() << "\",\n";
     out << "  \"config\": {\n";
     if (opts.nx == opts.ny && opts.ny == opts.nz) {
-        out << "    \"n\": " << opts.nx << ",\n";
+      out << "    \"n\": " << opts.nx << ",\n";
     } else {
-        out << "    \"nx\": " << opts.nx << ",\n";
-        out << "    \"ny\": " << opts.ny << ",\n";
-        out << "    \"nz\": " << opts.nz << ",\n";
+      out << "    \"nx\": " << opts.nx << ",\n";
+      out << "    \"ny\": " << opts.ny << ",\n";
+      out << "    \"nz\": " << opts.nz << ",\n";
     }
     out << "    \"iters\": " << opts.iters << ",\n";
     out << "    \"warmup\": " << opts.warmup << ",\n";
@@ -1179,6 +1216,9 @@ run_benchmark(const Options& opts,
     out << "    \"grid\": \"" << json_escape(opts.grid) << "\",\n";
     out << "    \"decomposition\": \"" << decomposition_mode_name(dec_mode) << "\",\n";
     out << "    \"halo_exchange\": \"" << json_escape(opts.halo_exchange) << "\",\n";
+    out << "    \"pad_rows\": " << (opts.pad_rows ? "true" : "false") << ",\n";
+    out << "    \"row_alignment\": " << opts.row_alignment << ",\n";
+    out << "    \"component_alignment\": " << opts.component_alignment << ",\n";
     if (pg) {
       const carbon::int32_3d dims = pg->dims();
       out << "    \"process_grid\": [" << dims.x << ", " << dims.y << ", " << dims.z << "],\n";

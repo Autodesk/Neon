@@ -21,6 +21,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -882,15 +883,18 @@ HaloDistributed<T,
       const int64_t lim_z_lo = span_lo.logic_extent().z;
       const int64_t per_comp_lo = span_lo.linear_storage_elements();
       const int64_t per_comp_up = span_up.linear_storage_elements();
+      const int64_t lead_pad_lo = span_lo.lead_pad();
+      const int64_t lead_pad_up = span_up.lead_pad();
 
       for (int c = 0; c < Components; ++c) {
         const size_t cc = static_cast<size_t>(c);
         // Upward: slab g_lo's last halo_z owned -> slab g_up's lower halo. Skipped under
         // lattice semantic when stencil[c].z <= 0.
         if (active_up(c)) {
-          const size_t up_src_off =
-              cc * static_cast<size_t>(per_comp_lo) + static_cast<size_t>(lim_z_lo * pitch);
-          const size_t up_dst_off = cc * static_cast<size_t>(per_comp_up);
+          const size_t up_src_off = cc * static_cast<size_t>(per_comp_lo) +
+                                    static_cast<size_t>(lead_pad_lo + lim_z_lo * pitch);
+          const size_t up_dst_off =
+              cc * static_cast<size_t>(per_comp_up) + static_cast<size_t>(lead_pad_up);
           if (has_gpu_buffers) {
             intra.push(gpu_buffers[i_lo], gpu_buffers[i_up], up_src_off, up_dst_off, halo_count);
           }
@@ -900,10 +904,10 @@ HaloDistributed<T,
         // Downward: slab g_up's first halo_z owned -> slab g_lo's upper halo. Skipped under
         // lattice semantic when stencil[c].z >= 0.
         if (active_down(c)) {
-          const size_t dn_src_off =
-              cc * static_cast<size_t>(per_comp_up) + static_cast<size_t>(halo_z * pitch);
+          const size_t dn_src_off = cc * static_cast<size_t>(per_comp_up) +
+                                    static_cast<size_t>(lead_pad_up + halo_z * pitch);
           const size_t dn_dst_off = cc * static_cast<size_t>(per_comp_lo) +
-                                    static_cast<size_t>((halo_z + lim_z_lo) * pitch);
+                                    static_cast<size_t>(lead_pad_lo + (halo_z + lim_z_lo) * pitch);
           if (has_gpu_buffers) {
             intra.push(gpu_buffers[i_up], gpu_buffers[i_lo], dn_src_off, dn_dst_off, halo_count);
           }
@@ -938,15 +942,16 @@ HaloDistributed<T,
     const auto& span = spans[i_local];
     const int64_t lim_z = span.logic_extent().z;
     const int64_t per_comp = span.linear_storage_elements();
+    const int64_t lead_pad = span.lead_pad();
 
     // lo_local: we are the LOWER of the pair, peer is above us. Send our last halo_z owned,
     //           Recv into our upper halo.
     // up_local: we are the UPPER of the pair, peer is below us. Send our first halo_z owned,
     //           Recv into our lower halo.
     const size_t send_offset_base =
-        lo_local ? static_cast<size_t>(lim_z * pitch) : static_cast<size_t>(halo_z * pitch);
+        static_cast<size_t>(lead_pad + (lo_local ? lim_z * pitch : halo_z * pitch));
     const size_t recv_offset_base =
-        lo_local ? static_cast<size_t>((halo_z + lim_z) * pitch) : static_cast<size_t>(0);
+        static_cast<size_t>(lead_pad + (lo_local ? (halo_z + lim_z) * pitch : 0));
 
     // Lattice activity. lo_local sends "upward" populations (c.z > 0) and receives
     // "downward" populations (c.z < 0); up_local is the mirror.
@@ -1024,10 +1029,8 @@ HaloDistributed<T,
 
   const auto geom_of = [](const DenseDistributed::Span& s) -> AxisGeometry {
     return AxisGeometry{
-        int64_3d(s.logic_extent()),
-        int64_3d(s.halo()),
-        int64_3d(s.haloed_extent()),
-        s.xy_slab_elements(),
+        int64_3d(s.logic_extent()), int64_3d(s.halo()), int64_3d(s.haloed_extent()),
+        s.xy_slab_elements(),       s.y_stride(),       s.lead_pad(),
     };
   };
 
@@ -1083,6 +1086,20 @@ HaloDistributed<T,
   const bool direct_pencil = direct_mode && span_halo.x == 0 && span_halo.y > 0 && span_halo.z > 0;
   const bool direct_brick = direct_mode && span_halo.x > 0;
   const bool direct = direct_pencil || direct_brick;
+  // Direct was asked for but cannot be used here (slab decomposition, CARBON_HALO_PACK=0, an element
+  // type without a packed path, or several GPUs in one process): the exchange silently runs Staged.
+  // Say so once, otherwise a run labelled "direct" is not one and its timings are misread.
+  if (dense.halo_exchange() == HaloExchangeMode::Direct && !direct && world_rank == 0) {
+    static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+    if (!warned.test_and_set()) {
+      ::carbon::log::detail::ensure_default_logger();
+      ::carbon::log::default_logger()->warn(
+          "halo exchange: Direct was requested but is not available for this configuration (it "
+          "needs a Pencil or Brick decomposition, CARBON_HALO_PACK enabled, one GPU per process "
+          "and "
+          "a 1/2/4/8/16-byte element type); running the Staged exchange instead.");
+    }
+  }
 #else
   constexpr bool direct = false;
 #endif
