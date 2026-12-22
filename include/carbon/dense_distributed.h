@@ -101,7 +101,7 @@ class CARBON_API DenseDistributed {
 public:
   /** Per-GPU chunk layout (alias of @c detail::dense_distributed::Span). */
   using Span = detail::dense_distributed::Span;
-  /** Opt-in storage-padding knobs (alias of @c detail::dense_distributed::LayoutOptions). */
+  /** Storage-padding knobs (alias of @c detail::dense_distributed::LayoutOptions). */
   using LayoutOptions = detail::dense_distributed::LayoutOptions;
   /** Cell index for dense kernels (alias of @c detail::dense_distributed::Idx). */
   using Idx = detail::dense_distributed::Idx;
@@ -146,9 +146,11 @@ public:
    *                      is derived via @c compute_dense_grid for each @ref DataView.
    * @param halo_exchange Halo exchange strategy used by @ref HaloDistributed on this grid; see
    *                      @ref HaloExchangeMode.
-   * @param layout        Opt-in storage padding. The default keeps the historical compact
-   *                      layout; @c LayoutOptions{.pad_rows=true} rounds row and component
-   *                      pitches for better coalescing on the device.
+   * @param layout        Storage padding. By default slab and pencil keep the compact layout,
+   *                      while brick layouts (@c halo.x > 0) auto-pad rows for better device
+   *                      coalescing (@c LayoutOptions::auto_pad_brick); set that flag false to
+   *                      force compact brick. @c LayoutOptions{.pad_rows=true} rounds row and
+   *                      component pitches on every decomposition.
    */
   DenseDistributed(System system,
                    int64_3d global_extent,

@@ -361,7 +361,8 @@ make_world(const carbon::ProcessGrid& pg,
     const auto padding = carbon::detail::dense_distributed::storage_padding(
         w.g.haloed, w.g.halo,
         padded ? carbon::detail::dense_distributed::LayoutOptions{true, 32, 64}
-               : carbon::detail::dense_distributed::LayoutOptions{});
+               : carbon::detail::dense_distributed::LayoutOptions{false, 32, 64,
+                                                                  /*auto_pad_brick=*/false});
     w.g.y_stride = padding.y_stride;
     w.g.lead_pad = padding.lead_pad;
     w.g.pitch = padding.xy_pitch;

@@ -751,9 +751,10 @@ check_geometry(const GeomCase& c,
     return cover[static_cast<size_t>((z * c.gy + y) * c.gx + x)];
   };
 
+  const dd::LayoutOptions compact_layout{false, 32, 64, /*auto_pad_brick=*/false};
   for (int32_t r = 0; r < pg.world_size(); ++r) {
     const int32_3d co = pg.coords_of(r);
-    const dd::RankChunk ch = dd::rank_chunk(global, pg, co, halo);
+    const dd::RankChunk ch = dd::rank_chunk(global, pg, co, halo, compact_layout);
 
     // Independent expectation of the split (the documented "first n % P get one extra layer").
     const auto sx = split(c.gx, c.px, co.x);
@@ -1036,7 +1037,7 @@ part_b_padded_layout() -> size_t {
     const dd::RankChunk ch = dd::rank_chunk(global, pg, pg.coords_of(r), halo, layout);
     CHECK(ch.y_stride == round_up(ch.haloed.x, layout.row_alignment));
     CHECK(ch.lead_pad ==
-          (layout.row_alignment - (ch.halo.x % layout.row_alignment)) % layout.row_alignment);
+          (layout.row_alignment - ((2 * ch.halo.x) % layout.row_alignment)) % layout.row_alignment);
     CHECK(ch.xy_pitch == ch.y_stride * ch.haloed.y);
     CHECK(ch.component_stride ==
           round_up(ch.lead_pad + ch.haloed.z * ch.xy_pitch, layout.component_alignment));
@@ -1049,9 +1050,9 @@ part_b_padded_layout() -> size_t {
     CHECK(span.lead_pad() == ch.lead_pad);
     CHECK(span.linear_storage_elements() == ch.component_stride);
 
-    // The owned x == halo.x column must be row-aligned for every component.
+    // The Internal view start (buffer x == 2 * halo.x) must be row-aligned for every component.
     for (int c = 0; c < 3; ++c) {
-      const int64_t off = span.linear_offset(span.make_idx(halo.x, halo.y, halo.z), c);
+      const int64_t off = span.linear_offset(span.make_idx(2 * halo.x, 2 * halo.y, 2 * halo.z), c);
       CHECK(off % layout.row_alignment == 0);
     }
     const int64_t base = span.linear_offset(span.make_idx(0, 0, 0), 0);
@@ -1090,6 +1091,75 @@ part_b_padded_layout() -> size_t {
   CHECK(throws_invalid_argument([&] {
     (void)dd::rank_chunk(global, pg, pg.coords_of(0), halo, dd::LayoutOptions{true, 48, 64});
   }));
+  return cases;
+}
+
+auto
+part_b_brick_auto_padding() -> size_t {
+  g_ctx = "part B brick auto padding";
+  const carbon::Stencil stencil(six(), /*remove_center=*/true);
+  const int64_3d global{19, 17, 23};
+  const auto round_up = [](int64_t value, int64_t alignment) {
+    return ((value + alignment - 1) / alignment) * alignment;
+  };
+  const auto expect_padded = [&](const dd::RankChunk& ch, int64_t row_alignment,
+                                 int64_t component_alignment) {
+    CHECK(ch.y_stride == round_up(ch.haloed.x, row_alignment));
+    CHECK(ch.lead_pad == (row_alignment - ((2 * ch.halo.x) % row_alignment)) % row_alignment);
+    CHECK(ch.xy_pitch == ch.y_stride * ch.haloed.y);
+    CHECK(ch.component_stride ==
+          round_up(ch.lead_pad + ch.haloed.z * ch.xy_pitch, component_alignment));
+  };
+  const auto expect_compact = [](const dd::RankChunk& ch) {
+    CHECK(ch.y_stride == ch.haloed.x);
+    CHECK(ch.lead_pad == 0);
+    CHECK(ch.xy_pitch == ch.haloed.x * ch.haloed.y);
+    CHECK(ch.component_stride == ch.haloed.z * ch.xy_pitch);
+  };
+
+  size_t cases = 0;
+  const ProcessGrid brick_pg = ProcessGrid::custom(8, 2, 2, 2);
+  const int64_3d brick_halo = dd::halo_extent(brick_pg, BoundaryModeDistributed::Open, stencil);
+  CHECK(brick_halo.x > 0);
+
+  // Default LayoutOptions{}: brick auto-pads.
+  const dd::LayoutOptions defaults{};
+  CHECK(defaults.auto_pad_brick);
+  for (int32_t r = 0; r < brick_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, brick_pg, brick_pg.coords_of(r), brick_halo, defaults);
+    expect_padded(ch, defaults.row_alignment, defaults.component_alignment);
+    ++cases;
+  }
+
+  // Explicit opt-out restores the compact brick layout.
+  const dd::LayoutOptions compact_brick{false, 32, 64, false};
+  for (int32_t r = 0; r < brick_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, brick_pg, brick_pg.coords_of(r), brick_halo, compact_brick);
+    expect_compact(ch);
+    ++cases;
+  }
+
+  // pad_rows=true pads brick even when auto_pad_brick is disabled.
+  const dd::LayoutOptions explicit_brick{true, 32, 64, false};
+  for (int32_t r = 0; r < brick_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, brick_pg, brick_pg.coords_of(r), brick_halo, explicit_brick);
+    expect_padded(ch, explicit_brick.row_alignment, explicit_brick.component_alignment);
+    ++cases;
+  }
+
+  // Slab stays compact by default (halo.x == 0).
+  const ProcessGrid slab_pg = ProcessGrid::custom(4, 1, 1, 4);
+  const int64_3d slab_halo = dd::halo_extent(slab_pg, BoundaryModeDistributed::Open, stencil);
+  CHECK(slab_halo.x == 0);
+  for (int32_t r = 0; r < slab_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, slab_pg, slab_pg.coords_of(r), slab_halo, defaults);
+    expect_compact(ch);
+    ++cases;
+  }
   return cases;
 }
 
@@ -1321,8 +1391,9 @@ vtk_roundtrip_case(const VtkCase& c,
       sizeof(T) == 2 ? "i16\0\0\0\0" : (sizeof(T) == 4 ? "i32\0\0\0\0" : "f64\0\0\0\0");
   const char* kw = sizeof(T) == 2 ? "short" : (sizeof(T) == 4 ? "int" : "double");
 
-  const dd::LayoutOptions layout =
-      c.row_pad ? dd::LayoutOptions{true, 32, 64} : dd::LayoutOptions{};
+  const dd::LayoutOptions layout = c.row_pad
+                                       ? dd::LayoutOptions{true, 32, 64}
+                                       : dd::LayoutOptions{false, 32, 64, /*auto_pad_brick=*/false};
   for (int32_t r = 0; r < pg.world_size(); ++r) {
     const dd::RankChunk ch = dd::rank_chunk(global, pg, pg.coords_of(r), halo, layout);
     const int64_t per_comp = ch.component_stride;
@@ -1568,8 +1639,9 @@ run_scenario(const Scenario& s,
           " semantic=" + (s.lattice_distributed ? "lattice-distributed" : "lattice-or-standard") +
           " pad=" + std::to_string(s.pad) + " row_pad=" + (s.row_pad ? "true" : "false");
   const ProcessGrid pg = ProcessGrid::custom(s.px * s.py * s.pz, s.px, s.py, s.pz);
-  const dd::LayoutOptions layout =
-      s.row_pad ? dd::LayoutOptions{true, 32, 64} : dd::LayoutOptions{};
+  const dd::LayoutOptions layout = s.row_pad
+                                       ? dd::LayoutOptions{true, 32, 64}
+                                       : dd::LayoutOptions{false, 32, 64, /*auto_pad_brick=*/false};
   World packed = make_world(pg, s.bm, {s.gx, s.gy, s.gz}, {s.hx, s.hy, s.hz}, s.comps, s.lattice_q,
                             s.lattice_distributed, s.pad, layout);
   World oracle = packed;  // identical start state
@@ -1624,10 +1696,12 @@ main() {
   const size_t geom_cases = part_b_geometry(geom_cells, geom_neighbours);
   const size_t validation_cases = part_b_global_validation();
   const size_t padded_layout_cases = part_b_padded_layout();
+  const size_t brick_auto_cases = part_b_brick_auto_padding();
   std::printf(
       "geometry cases=%zu  owned cells checked=%zu  neighbour reads checked=%zu  "
-      "global-validation cases=%zu  padded-layout cases=%zu\n",
-      geom_cases, geom_cells, geom_neighbours, validation_cases, padded_layout_cases);
+      "global-validation cases=%zu  padded-layout cases=%zu  brick-auto cases=%zu\n",
+      geom_cases, geom_cells, geom_neighbours, validation_cases, padded_layout_cases,
+      brick_auto_cases);
   const size_t edge_checks = part_c_neighbour_edges();
   std::printf("neighbour / offset edge checks=%zu\n", edge_checks);
 

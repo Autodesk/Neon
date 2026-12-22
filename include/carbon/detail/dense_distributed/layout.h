@@ -34,30 +34,30 @@
 namespace carbon::detail::dense_distributed {
 
 /**
- * Opt-in storage padding for @ref DenseDistributed spans.
+ * Storage padding for @ref DenseDistributed spans.
  *
- * With @c pad_rows disabled (the default) the layout is exactly the historical one:
+ * With padding disabled the layout is exactly the historical compact one:
  * @c y_stride == haloed.x, no lead pad, and @c component_stride == haloed.z * xy_pitch.
+ * Slab and pencil layouts stay compact by default.
  *
- * With @c pad_rows enabled, each y row is rounded up to @p row_alignment elements, each component
- * plane starts with a lead pad so buffer @c x == halo.x is @p row_alignment aligned, and the
- * component stride is rounded up to @p component_alignment elements. Both alignments are in
- * elements, not bytes; the defaults (32 and 64) are 128 B and 256 B for a 4-byte element such as
- * the fp32 LBM populations. @p component_alignment must be a multiple of @p row_alignment.
+ * Brick layouts (@c halo.x > 0) enable padding by default through @c auto_pad_brick. Rationale:
+ * the x-halo shifts the Internal view start (buffer @c 2 * halo.x) off a warp-aligned buffer
+ * origin; without padding every internal warp writes a misaligned cache-line partial and
+ * triggers write-allocate on every row. Measured on 8xH100 N=1024 brick: 78% -> 90% of pencil.
+ * Set @c auto_pad_brick to false to force compact brick (for comparison tests); @c pad_rows =
+ * true always wins and pads every decomposition regardless.
+ *
+ * With padding active, each y row is rounded up to @p row_alignment elements, each component
+ * plane starts with a lead pad so buffer @c x == 2 * halo.x (the Internal view start) is
+ * @p row_alignment aligned, and the component stride is rounded up to @p component_alignment
+ * elements. Both alignments are in elements, not bytes; the defaults (32 and 64) are 128 B and
+ * 256 B for a 4-byte element such as the fp32 LBM populations. @p component_alignment must be a
+ * multiple of @p row_alignment.
  */
 struct LayoutOptions {
   bool pad_rows{false};
   int64_t row_alignment{32};
   int64_t component_alignment{64};
-  /**
-   * When true (the default), brick layouts (halo.x > 0) get row padding even
-   * if pad_rows is false. Rationale: the x-halo shifts the Internal view start
-   * (buffer 2*halo.x) off a warp-aligned buffer origin; without padding every
-   * internal warp writes a misaligned cache-line partial and triggers write-
-   * allocate on every row. Measured on 8xH100 N=1024 brick: 78% -> 90% of
-   * pencil. Set to false to force compact brick (comparison tests); pad_rows
-   * = true always wins and pads every decomposition regardless.
-   */
   bool auto_pad_brick{true};
 };
 
@@ -95,8 +95,9 @@ struct StoragePadding {
 };
 
 /**
- * Compute the padded storage layout for @p haloed / @p halo. The returned offsets are all in
- * elements. The default @ref LayoutOptions reproduces the historical unpadded layout exactly.
+ * Compute the storage layout for @p haloed / @p halo. The returned offsets are all in
+ * elements. The default @ref LayoutOptions reproduces the historical compact layout on slab /
+ * pencil and auto-pads brick layouts (@c halo.x > 0).
  */
 [[nodiscard]] inline auto
 storage_padding(const int64_3d& haloed,
@@ -107,8 +108,10 @@ storage_padding(const int64_3d& haloed,
   p.lead_pad = 0;
   p.xy_pitch = haloed.x * haloed.y;
   p.component_stride = haloed.z * p.xy_pitch;
-  if (!layout.pad_rows) {
-    return p;
+  const bool brick_layout = halo.x > 0;
+  const bool effective_pad = layout.pad_rows || (layout.auto_pad_brick && brick_layout);
+  if (!effective_pad) {
+    return p;  // compact — the default for slab / pencil
   }
   if (layout.row_alignment <= 0 || layout.component_alignment <= 0) {
     carbon::log::throw_with_log<std::invalid_argument>(
@@ -120,17 +123,10 @@ storage_padding(const int64_3d& haloed,
         "DenseDistributed: component_alignment ({}) must be a multiple of row_alignment ({})",
         layout.component_alignment, layout.row_alignment);
   }
-  // NEW: brick (halo.x > 0) auto-pads unless explicitly opted out.
-  const bool brick_layout = halo.x > 0;
-  const bool effective_pad = layout.pad_rows || (layout.auto_pad_brick && brick_layout);
-  if (!effective_pad) {
-    return p;  // compact — the default for slab / pencil
-  }
-
   p.y_stride = round_up(haloed.x, layout.row_alignment);
-  // p.lead_pad = (layout.row_alignment - (halo.x % layout.row_alignment)) % layout.row_alignment;
-  p.lead_pad = (layout.row_alignment - ((2 * halo.x) % layout.row_alignment)) % layout.row_alignment;
-
+  // Align the Internal view start (buffer x == 2 * halo.x), not the owned start.
+  p.lead_pad =
+      (layout.row_alignment - ((2 * halo.x) % layout.row_alignment)) % layout.row_alignment;
   p.xy_pitch = p.y_stride * haloed.y;
   p.component_stride = round_up(p.lead_pad + haloed.z * p.xy_pitch, layout.component_alignment);
   return p;
