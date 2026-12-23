@@ -205,7 +205,8 @@ make_world(const ProcessGrid& pg,
            int comps,
            int lattice_q,
            bool lattice_distributed,
-           int64_t pitch_pad) -> World {
+           int64_t pitch_pad,
+           const dd::LayoutOptions& layout = {}) -> World {
   World w;
   w.pg = pg;
   w.bm = bm;
@@ -222,7 +223,7 @@ make_world(const ProcessGrid& pg,
     rk.coords = pg.coords_of(r);
     // Geometry comes from the production layout functions, so Part C exercises the real
     // decomposition (not a second copy of it).
-    const dd::RankChunk chunk = dd::rank_chunk(global, pg, rk.coords, hh);
+    const dd::RankChunk chunk = dd::rank_chunk(global, pg, rk.coords, hh, layout);
     rk.offset = {chunk.offset.x + hh.x, chunk.offset.y + hh.y, chunk.offset.z + hh.z};
     const auto sx = std::pair<int64_t, int64_t>{chunk.owned.x, rk.offset.x};
     const auto sy = std::pair<int64_t, int64_t>{chunk.owned.y, rk.offset.y};
@@ -230,8 +231,10 @@ make_world(const ProcessGrid& pg,
     rk.g.owned = chunk.owned;
     rk.g.halo = hh;
     rk.g.haloed = chunk.haloed;
-    rk.g.pitch = rk.g.haloed.x * rk.g.haloed.y + pitch_pad;
-    rk.comp_stride = rk.g.pitch * rk.g.haloed.z;
+    rk.g.pitch = chunk.xy_pitch + pitch_pad;
+    rk.g.y_stride = chunk.y_stride;
+    rk.g.lead_pad = chunk.lead_pad;
+    rk.comp_stride = chunk.component_stride + pitch_pad * rk.g.haloed.z;
     rk.buf.assign(static_cast<size_t>(rk.comp_stride) * static_cast<size_t>(w.comps), kSentinel);
     // Stand-in for user boundary-condition data living in exterior halo cells: a value unique to
     // (rank, cell) so any stray overwrite is visible. Cells that a correct exchange fills get
@@ -243,8 +246,9 @@ make_world(const ProcessGrid& pg,
       for (int64_t z = 0; z < sz.first; ++z) {
         for (int64_t y = 0; y < sy.first; ++y) {
           for (int64_t x = 0; x < sx.first; ++x) {
-            const size_t idx = static_cast<size_t>(c * rk.comp_stride + (z + hh.z) * rk.g.pitch +
-                                                   (y + hh.y) * rk.g.haloed.x + (x + hh.x));
+            const size_t idx =
+                static_cast<size_t>(c * rk.comp_stride + rk.g.lead_pad + (z + hh.z) * rk.g.pitch +
+                                    (y + hh.y) * rk.g.y_stride + (x + hh.x));
             rk.buf[idx] = encode(rk.offset.x + x, rk.offset.y + y, rk.offset.z + z, c);
           }
         }
@@ -437,8 +441,8 @@ verify(const World& w,
       for (int64_t z = 0; z < rk.g.haloed.z; ++z) {
         for (int64_t y = 0; y < rk.g.haloed.y; ++y) {
           for (int64_t x = 0; x < rk.g.haloed.x; ++x) {
-            const size_t idx =
-                static_cast<size_t>(c * rk.comp_stride + z * rk.g.pitch + y * rk.g.haloed.x + x);
+            const size_t idx = static_cast<size_t>(c * rk.comp_stride + rk.g.lead_pad +
+                                                   z * rk.g.pitch + y * rk.g.y_stride + x);
             const uint64_t got = rk.buf[idx];
             const bool owned = x >= rk.g.halo.x && x < rk.g.halo.x + rk.g.owned.x &&
                                y >= rk.g.halo.y && y < rk.g.halo.y + rk.g.owned.y &&
@@ -502,8 +506,8 @@ verify_lattice_distributed_faces(const World& w) -> size_t {
               continue;
             }
             const Axis axis = halo_x ? Axis::X : (halo_y ? Axis::Y : Axis::Z);
-            const size_t idx =
-                static_cast<size_t>(c * rk.comp_stride + z * rk.g.pitch + y * rk.g.haloed.x + x);
+            const size_t idx = static_cast<size_t>(c * rk.comp_stride + rk.g.lead_pad +
+                                                   z * rk.g.pitch + y * rk.g.y_stride + x);
             const uint64_t marker =
                 kMarker ^ (static_cast<uint64_t>(i + 1) << 40) ^ static_cast<uint64_t>(idx);
             std::array<int64_t, 3> gw{};
@@ -554,9 +558,11 @@ part_a_roundtrip() -> void {
   g.owned = {5, 6, 7};
   g.halo = {2, 1, 2};
   g.haloed = {9, 8, 11};
-  g.pitch = g.haloed.x * g.haloed.y + 3;  // padded pitch: must not be assumed == x*y
+  g.y_stride = 11;  // padded rows: must not be assumed == haloed.x
+  g.lead_pad = 5;
+  g.pitch = g.y_stride * g.haloed.y + 3;  // padded pitch: must not be assumed == x*y
   const int comps = 70;                   // ~47 listed comps > kMaxPackComps: forces chunking
-  const int64_t cs = g.pitch * g.haloed.z;
+  const int64_t cs = g.lead_pad + g.pitch * g.haloed.z + 7;
   std::vector<W> field(static_cast<size_t>(cs) * comps);
   for (size_t i = 0; i < field.size(); ++i) {
     field[i] = make_elem<W>(i * 2654435761ULL + 17U);
@@ -586,8 +592,9 @@ part_a_roundtrip() -> void {
         for (int64_t z = 0; z < box.ext_z; ++z) {
           for (int64_t y = 0; y < box.ext_y; ++y) {
             for (int64_t x = 0; x < box.ext_x; ++x) {
-              const W expect = field[static_cast<size_t>(
-                  c * cs + (box.lo_z + z) * g.pitch + (box.lo_y + y) * g.haloed.x + box.lo_x + x)];
+              const W expect =
+                  field[static_cast<size_t>(c * cs + g.lead_pad + (box.lo_z + z) * g.pitch +
+                                            (box.lo_y + y) * g.y_stride + box.lo_x + x)];
               CHECK(stage[n] == expect);
               ++n;
             }
@@ -629,6 +636,7 @@ part_a_launch_shapes() -> void {
     g.owned = {sh.ox, sh.oy, sh.oz};
     g.halo = {1, 1, 1};
     g.haloed = {sh.ox + 2, sh.oy + 2, sh.oz + 2};
+    g.y_stride = g.haloed.x;
     g.pitch = g.haloed.x * g.haloed.y;
     const int64_t cs = g.pitch * g.haloed.z;
     std::vector<uint32_t> field(static_cast<size_t>(cs) * static_cast<size_t>(sh.comps));
@@ -659,8 +667,8 @@ part_a_launch_shapes() -> void {
           for (int64_t y = 0; y < box.ext_y; ++y) {
             for (int64_t x = 0; x < box.ext_x; ++x) {
               CHECK(stage[n] ==
-                    field[static_cast<size_t>(c * cs + (box.lo_z + z) * g.pitch +
-                                              (box.lo_y + y) * g.haloed.x + box.lo_x + x)]);
+                    field[static_cast<size_t>(c * cs + g.lead_pad + (box.lo_z + z) * g.pitch +
+                                              (box.lo_y + y) * g.y_stride + box.lo_x + x)]);
               ++n;
             }
           }
@@ -743,9 +751,10 @@ check_geometry(const GeomCase& c,
     return cover[static_cast<size_t>((z * c.gy + y) * c.gx + x)];
   };
 
+  const dd::LayoutOptions compact_layout{false, 32, 64, /*auto_pad_brick=*/false};
   for (int32_t r = 0; r < pg.world_size(); ++r) {
     const int32_3d co = pg.coords_of(r);
-    const dd::RankChunk ch = dd::rank_chunk(global, pg, co, halo);
+    const dd::RankChunk ch = dd::rank_chunk(global, pg, co, halo, compact_layout);
 
     // Independent expectation of the split (the documented "first n % P get one extra layer").
     const auto sx = split(c.gx, c.px, co.x);
@@ -756,7 +765,10 @@ check_geometry(const GeomCase& c,
     CHECK(eq3(ch.halo, halo));
     CHECK(eq3(ch.haloed,
               {ch.owned.x + 2 * halo.x, ch.owned.y + 2 * halo.y, ch.owned.z + 2 * halo.z}));
+    CHECK(ch.y_stride == ch.haloed.x);
+    CHECK(ch.lead_pad == 0);
     CHECK(ch.xy_pitch == ch.haloed.x * ch.haloed.y);
+    CHECK(ch.component_stride == ch.xy_pitch * ch.haloed.z);
 
     const dd::Span span = dd::Span::checked(ch.haloed, global, ch.xy_pitch, ch.offset, ch.halo, bm,
                                             /*legacy_slab=*/legacy_slab);
@@ -766,7 +778,9 @@ check_geometry(const GeomCase& c,
     CHECK(eq3(span.offset(), ch.offset));
     CHECK(eq3(span.global_extent(), global));
     CHECK(span.xy_slab_elements() == ch.xy_pitch);
-    CHECK(span.linear_storage_elements() == ch.xy_pitch * ch.haloed.z);
+    CHECK(span.y_stride() == ch.y_stride);
+    CHECK(span.lead_pad() == ch.lead_pad);
+    CHECK(span.linear_storage_elements() == ch.component_stride);
 
     // Standard view: every owned cell once, mapped to the right global coordinate.
     const int64_3d own0{sx.second, sy.second, sz.second};  // global coordinate of owned cell 0
@@ -1006,6 +1020,149 @@ part_b_global_validation() -> size_t {
   return cases;
 }
 
+auto
+part_b_padded_layout() -> size_t {
+  g_ctx = "part B padded layout";
+  const carbon::Stencil stencil(six(), /*remove_center=*/true);
+  const ProcessGrid pg = ProcessGrid::custom(8, 2, 2, 2);
+  const int64_3d global{19, 17, 23};
+  const int64_3d halo = dd::halo_extent(pg, BoundaryModeDistributed::Open, stencil);
+  const dd::LayoutOptions layout{true, 32, 64};
+  const auto round_up = [](int64_t value, int64_t alignment) {
+    return ((value + alignment - 1) / alignment) * alignment;
+  };
+
+  size_t cases = 0;
+  for (int32_t r = 0; r < pg.world_size(); ++r) {
+    const dd::RankChunk ch = dd::rank_chunk(global, pg, pg.coords_of(r), halo, layout);
+    CHECK(ch.y_stride == round_up(ch.haloed.x, layout.row_alignment));
+    CHECK(ch.lead_pad ==
+          (layout.row_alignment - ((2 * ch.halo.x) % layout.row_alignment)) % layout.row_alignment);
+    CHECK(ch.xy_pitch == ch.y_stride * ch.haloed.y);
+    CHECK(ch.component_stride ==
+          round_up(ch.lead_pad + ch.haloed.z * ch.xy_pitch, layout.component_alignment));
+    CHECK(ch.component_stride >= ch.lead_pad + ch.haloed.z * ch.xy_pitch);
+
+    const dd::Span span = dd::Span::checked(
+        ch.haloed, global, ch.xy_pitch, ch.offset, ch.halo, BoundaryModeDistributed::Open,
+        /*legacy_slab=*/false, {}, 1.0F, ch.y_stride, ch.component_stride, ch.lead_pad);
+    CHECK(span.y_stride() == ch.y_stride);
+    CHECK(span.lead_pad() == ch.lead_pad);
+    CHECK(span.linear_storage_elements() == ch.component_stride);
+
+    // The Internal view start (buffer x == 2 * halo.x) must be row-aligned for every component.
+    for (int c = 0; c < 3; ++c) {
+      const int64_t off = span.linear_offset(span.make_idx(2 * halo.x, 2 * halo.y, 2 * halo.z), c);
+      CHECK(off % layout.row_alignment == 0);
+    }
+    const int64_t base = span.linear_offset(span.make_idx(0, 0, 0), 0);
+    CHECK(span.linear_offset(span.make_idx(0, 1, 0), 0) - base == ch.y_stride);
+    CHECK(span.linear_offset(span.make_idx(0, 0, 1), 0) - base == ch.xy_pitch);
+
+    // Owned cells must not alias within a component plane.
+    std::vector<uint8_t> seen(static_cast<size_t>(ch.component_stride), 0U);
+    for (int64_t z = 0; z < ch.owned.z; ++z) {
+      for (int64_t y = 0; y < ch.owned.y; ++y) {
+        for (int64_t x = 0; x < ch.owned.x; ++x) {
+          const int64_t off =
+              span.linear_offset(span.make_idx(halo.x + x, halo.y + y, halo.z + z), 0);
+          CHECK(off >= 0 && off < ch.component_stride);
+          CHECK(seen[static_cast<size_t>(off)] == 0U);
+          seen[static_cast<size_t>(off)] = 1U;
+        }
+      }
+    }
+    ++cases;
+  }
+
+  const auto throws_invalid_argument = [](auto&& fn) -> bool {
+    try {
+      fn();
+    } catch (const std::invalid_argument&) {
+      return true;
+    } catch (...) {
+      return false;
+    }
+    return false;
+  };
+  CHECK(throws_invalid_argument([&] {
+    (void)dd::rank_chunk(global, pg, pg.coords_of(0), halo, dd::LayoutOptions{true, 0, 64});
+  }));
+  CHECK(throws_invalid_argument([&] {
+    (void)dd::rank_chunk(global, pg, pg.coords_of(0), halo, dd::LayoutOptions{true, 48, 64});
+  }));
+  return cases;
+}
+
+auto
+part_b_brick_auto_padding() -> size_t {
+  g_ctx = "part B brick auto padding";
+  const carbon::Stencil stencil(six(), /*remove_center=*/true);
+  const int64_3d global{19, 17, 23};
+  const auto round_up = [](int64_t value, int64_t alignment) {
+    return ((value + alignment - 1) / alignment) * alignment;
+  };
+  const auto expect_padded = [&](const dd::RankChunk& ch, int64_t row_alignment,
+                                 int64_t component_alignment) {
+    CHECK(ch.y_stride == round_up(ch.haloed.x, row_alignment));
+    CHECK(ch.lead_pad == (row_alignment - ((2 * ch.halo.x) % row_alignment)) % row_alignment);
+    CHECK(ch.xy_pitch == ch.y_stride * ch.haloed.y);
+    CHECK(ch.component_stride ==
+          round_up(ch.lead_pad + ch.haloed.z * ch.xy_pitch, component_alignment));
+  };
+  const auto expect_compact = [](const dd::RankChunk& ch) {
+    CHECK(ch.y_stride == ch.haloed.x);
+    CHECK(ch.lead_pad == 0);
+    CHECK(ch.xy_pitch == ch.haloed.x * ch.haloed.y);
+    CHECK(ch.component_stride == ch.haloed.z * ch.xy_pitch);
+  };
+
+  size_t cases = 0;
+  const ProcessGrid brick_pg = ProcessGrid::custom(8, 2, 2, 2);
+  const int64_3d brick_halo = dd::halo_extent(brick_pg, BoundaryModeDistributed::Open, stencil);
+  CHECK(brick_halo.x > 0);
+
+  // Default LayoutOptions{}: brick auto-pads.
+  const dd::LayoutOptions defaults{};
+  CHECK(defaults.auto_pad_brick);
+  for (int32_t r = 0; r < brick_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, brick_pg, brick_pg.coords_of(r), brick_halo, defaults);
+    expect_padded(ch, defaults.row_alignment, defaults.component_alignment);
+    ++cases;
+  }
+
+  // Explicit opt-out restores the compact brick layout.
+  const dd::LayoutOptions compact_brick{false, 32, 64, false};
+  for (int32_t r = 0; r < brick_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, brick_pg, brick_pg.coords_of(r), brick_halo, compact_brick);
+    expect_compact(ch);
+    ++cases;
+  }
+
+  // pad_rows=true pads brick even when auto_pad_brick is disabled.
+  const dd::LayoutOptions explicit_brick{true, 32, 64, false};
+  for (int32_t r = 0; r < brick_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, brick_pg, brick_pg.coords_of(r), brick_halo, explicit_brick);
+    expect_padded(ch, explicit_brick.row_alignment, explicit_brick.component_alignment);
+    ++cases;
+  }
+
+  // Slab stays compact by default (halo.x == 0).
+  const ProcessGrid slab_pg = ProcessGrid::custom(4, 1, 1, 4);
+  const int64_3d slab_halo = dd::halo_extent(slab_pg, BoundaryModeDistributed::Open, stencil);
+  CHECK(slab_halo.x == 0);
+  for (int32_t r = 0; r < slab_pg.world_size(); ++r) {
+    const dd::RankChunk ch =
+        dd::rank_chunk(global, slab_pg, slab_pg.coords_of(r), slab_halo, defaults);
+    expect_compact(ch);
+    ++cases;
+  }
+  return cases;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Part C: neighbour edge cases, Span::checked limits, and the stored Idx offset.
 // ------------------------------------------------------------------------------------------------
@@ -1210,6 +1367,7 @@ struct VtkCase {
   int px, py, pz;
   BoundaryModeDistributed bm;
   int64_t gx, gy, gz;
+  bool row_pad = false;
 };
 
 template <typename T>
@@ -1221,7 +1379,7 @@ vtk_roundtrip_case(const VtkCase& c,
                    size_t& empty_shards,
                    size_t& points) -> void {
   g_ctx = std::string("part D ") + c.name + " T" + std::to_string(sizeof(T)) + " c" +
-          std::to_string(comps);
+          std::to_string(comps) + (c.row_pad ? " row_pad" : "");
   static_assert(std::endian::native == std::endian::little, "decoder assumes a little-endian host");
   const ProcessGrid pg = ProcessGrid::custom(c.px * c.py * c.pz, c.px, c.py, c.pz);
   const carbon::Stencil stencil(
@@ -1233,9 +1391,12 @@ vtk_roundtrip_case(const VtkCase& c,
       sizeof(T) == 2 ? "i16\0\0\0\0" : (sizeof(T) == 4 ? "i32\0\0\0\0" : "f64\0\0\0\0");
   const char* kw = sizeof(T) == 2 ? "short" : (sizeof(T) == 4 ? "int" : "double");
 
+  const dd::LayoutOptions layout = c.row_pad
+                                       ? dd::LayoutOptions{true, 32, 64}
+                                       : dd::LayoutOptions{false, 32, 64, /*auto_pad_brick=*/false};
   for (int32_t r = 0; r < pg.world_size(); ++r) {
-    const dd::RankChunk ch = dd::rank_chunk(global, pg, pg.coords_of(r), halo);
-    const int64_t per_comp = ch.xy_pitch * ch.haloed.z;
+    const dd::RankChunk ch = dd::rank_chunk(global, pg, pg.coords_of(r), halo, layout);
+    const int64_t per_comp = ch.component_stride;
     const T sentinel = static_cast<T>(-777);
     std::vector<T> buf(static_cast<size_t>(per_comp) * static_cast<size_t>(comps), sentinel);
     const int64_3d own0{ch.offset.x + halo.x, ch.offset.y + halo.y, ch.offset.z + halo.z};
@@ -1244,7 +1405,7 @@ vtk_roundtrip_case(const VtkCase& c,
         for (int64_t x = 0; x < ch.owned.x; ++x) {
           for (int k = 0; k < comps; ++k) {
             const int64_t off =
-                (halo.z + z) * ch.xy_pitch + (halo.y + y) * ch.haloed.x + halo.x + x;
+                ch.lead_pad + (halo.z + z) * ch.xy_pitch + (halo.y + y) * ch.y_stride + halo.x + x;
             buf[static_cast<size_t>(k * per_comp + off)] =
                 static_cast<T>(vtk_value(own0.x + x, own0.y + y, own0.z + z, k));
           }
@@ -1265,11 +1426,11 @@ vtk_roundtrip_case(const VtkCase& c,
     std::vector<vtk::VtkBoxPiece> pieces;
     if (owns) {
       vtk::VtkBoxPiece p;
-      p.start = buf.data() + halo.z * ch.xy_pitch + halo.y * ch.haloed.x + halo.x;
+      p.start = buf.data() + ch.lead_pad + halo.z * ch.xy_pitch + halo.y * ch.y_stride + halo.x;
       p.nx = ch.owned.x;
       p.ny = ch.owned.y;
       p.nz = ch.owned.z;
-      p.row_stride = ch.haloed.x;
+      p.row_stride = ch.y_stride;
       p.plane_pitch = ch.xy_pitch;
       p.comp_stride = per_comp;
       pieces.push_back(p);
@@ -1362,11 +1523,11 @@ vtk_roundtrip_case(const VtkCase& c,
     std::vector<vtk::VtkBoxPieceMut> mut;
     if (owns) {
       vtk::VtkBoxPieceMut m;
-      m.start = back.data() + halo.z * ch.xy_pitch + halo.y * ch.haloed.x + halo.x;
+      m.start = back.data() + ch.lead_pad + halo.z * ch.xy_pitch + halo.y * ch.y_stride + halo.x;
       m.nx = ch.owned.x;
       m.ny = ch.owned.y;
       m.nz = ch.owned.z;
-      m.row_stride = ch.haloed.x;
+      m.row_stride = ch.y_stride;
       m.plane_pitch = ch.xy_pitch;
       m.comp_stride = per_comp;
       mut.push_back(m);
@@ -1380,8 +1541,8 @@ vtk_roundtrip_case(const VtkCase& c,
           const bool in_owned = x >= halo.x && x < halo.x + ch.owned.x && y >= halo.y &&
                                 y < halo.y + ch.owned.y && z >= halo.z && z < halo.z + ch.owned.z;
           for (int k = 0; k < comps; ++k) {
-            const size_t i =
-                static_cast<size_t>(k * per_comp + z * ch.xy_pitch + y * ch.haloed.x + x);
+            const size_t i = static_cast<size_t>(k * per_comp + ch.lead_pad + z * ch.xy_pitch +
+                                                 y * ch.y_stride + x);
             CHECK(in_owned ? back[i] == buf[i] : back[i] == sentinel2);
           }
         }
@@ -1423,6 +1584,9 @@ part_d_vtk(size_t& shards,
       {"brick-thin", 2, 2, 2, kX | kZ, 3, 3, 3},
       // 2 layers over 4 z-parts and 1 over 2 y-parts: half of the ranks own no cells.
       {"brick-empty-ranks", 2, 2, 4, kO, 3, 1, 2},
+      // Opt-in padded layout: rows and component planes carry lead/tail padding.
+      {"pencil-rowpad", 1, 2, 2, kO, 6, 7, 8, true},
+      {"brick-uneven-rowpad", 3, 2, 2, kO, 8, 5, 6, true},
   };
   for (const VtkCase& c : cases) {
     std::vector<int> cover(static_cast<size_t>(c.gx * c.gy * c.gz), 0);
@@ -1450,6 +1614,7 @@ struct Scenario {
   int lattice_q;
   int64_t pad;
   bool lattice_distributed = false;
+  bool row_pad = false;
 };
 
 constexpr BoundaryModeDistributed kOpen = BoundaryModeDistributed::Open;
@@ -1472,10 +1637,13 @@ run_scenario(const Scenario& s,
           std::to_string(s.pz) + " bm=" + std::to_string(static_cast<int>(s.bm)) +
           " lat=" + std::to_string(s.lattice_q) +
           " semantic=" + (s.lattice_distributed ? "lattice-distributed" : "lattice-or-standard") +
-          " pad=" + std::to_string(s.pad);
+          " pad=" + std::to_string(s.pad) + " row_pad=" + (s.row_pad ? "true" : "false");
   const ProcessGrid pg = ProcessGrid::custom(s.px * s.py * s.pz, s.px, s.py, s.pz);
+  const dd::LayoutOptions layout = s.row_pad
+                                       ? dd::LayoutOptions{true, 32, 64}
+                                       : dd::LayoutOptions{false, 32, 64, /*auto_pad_brick=*/false};
   World packed = make_world(pg, s.bm, {s.gx, s.gy, s.gz}, {s.hx, s.hy, s.hz}, s.comps, s.lattice_q,
-                            s.lattice_distributed, s.pad);
+                            s.lattice_distributed, s.pad, layout);
   World oracle = packed;  // identical start state
 
   // Old path: run-based X, Y, Z.
@@ -1527,10 +1695,13 @@ main() {
   size_t geom_neighbours = 0;
   const size_t geom_cases = part_b_geometry(geom_cells, geom_neighbours);
   const size_t validation_cases = part_b_global_validation();
+  const size_t padded_layout_cases = part_b_padded_layout();
+  const size_t brick_auto_cases = part_b_brick_auto_padding();
   std::printf(
       "geometry cases=%zu  owned cells checked=%zu  neighbour reads checked=%zu  "
-      "global-validation cases=%zu\n",
-      geom_cases, geom_cells, geom_neighbours, validation_cases);
+      "global-validation cases=%zu  padded-layout cases=%zu  brick-auto cases=%zu\n",
+      geom_cases, geom_cells, geom_neighbours, validation_cases, padded_layout_cases,
+      brick_auto_cases);
   const size_t edge_checks = part_c_neighbour_edges();
   std::printf("neighbour / offset edge checks=%zu\n", edge_checks);
 
@@ -1564,6 +1735,12 @@ main() {
       sc.push_back({"d3q27", g.x, g.y, g.z, bm, 11, 9, 10, 1, 1, 1, 0, 27, 5});
       sc.push_back({"d3q19-dist", g.x, g.y, g.z, bm, 11, 9, 10, 1, 1, 1, 0, 19, 0, true});
       sc.push_back({"d3q27-dist-pad", g.x, g.y, g.z, bm, 11, 9, 10, 1, 1, 1, 0, 27, 5, true});
+      // Opt-in row/component padding: the packed and run-based paths must still agree.
+      sc.push_back(
+          {"std-h111-rowpad", g.x, g.y, g.z, bm, 11, 9, 10, 1, 1, 1, 3, 0, 0, false, true});
+      sc.push_back({"d3q19-rowpad", g.x, g.y, g.z, bm, 11, 9, 10, 1, 1, 1, 0, 19, 0, false, true});
+      sc.push_back(
+          {"d3q27-dist-rowpad", g.x, g.y, g.z, bm, 11, 9, 10, 1, 1, 1, 0, 27, 0, true, true});
     }
   }
 

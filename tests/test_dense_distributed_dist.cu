@@ -58,6 +58,7 @@
 #include <carbon/system.h>
 #include <carbon/transfer.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -130,6 +131,7 @@ six_point() -> carbon::Stencil {
 
 // Set once in main from CARBON_DIST_HALO_EXCHANGE; every grid of the run uses it.
 carbon::HaloExchangeMode g_halo_exchange = carbon::HaloExchangeMode::Staged;
+bool g_pad_rows = false;
 
 [[nodiscard]] auto
 make_grid(const carbon::System& sys,
@@ -137,7 +139,9 @@ make_grid(const carbon::System& sys,
           const ProcessGrid& pg,
           const carbon::Stencil& stencil,
           BoundaryModeDistributed mode) -> DenseDistributed {
-  return DenseDistributed(sys, global, pg, stencil, mode, {}, 1.0F, std::nullopt, g_halo_exchange);
+  const DenseDistributed::LayoutOptions layout{g_pad_rows};
+  return DenseDistributed(sys, global, pg, stencil, mode, {}, 1.0F, std::nullopt, g_halo_exchange,
+                          layout);
 }
 
 [[nodiscard]] auto
@@ -252,7 +256,7 @@ run_halo_once(carbon::System& sys,
       for (int64_t y = 0; y < haloed.y; ++y) {
         for (int64_t x = 0; x < haloed.x; ++x) {
           const auto g = span.global_location(span.make_idx(x, y, z));
-          const int64_t off = z * pitch + y * haloed.x + x;
+          const int64_t off = span.lead_pad() + z * pitch + y * span.y_stride() + x;
           for (int c = 0; c < Components; ++c) {
             h[c * per_comp + off] = is_owned_cell(x, y, z) ? encode(g.x, g.y, g.z, c) : kSentinel;
           }
@@ -363,7 +367,7 @@ run_halo_once(carbon::System& sys,
         const int halo_axes =
             static_cast<int>(halo_x) + static_cast<int>(halo_y) + static_cast<int>(halo_z);
         const Axis halo_axis = halo_x ? Axis::X : (halo_y ? Axis::Y : Axis::Z);
-        const int64_t off = z * pitch + y * haloed.x + x;
+        const int64_t off = span.lead_pad() + z * pitch + y * span.y_stride() + x;
         for (int c = 0; c < Components; ++c) {
           bool check = true;
           int want = kSentinel;
@@ -477,7 +481,7 @@ run_stencil(carbon::System& sys,
       for (int64_t y = 0; y < haloed.y; ++y) {
         for (int64_t x = 0; x < haloed.x; ++x) {
           const auto g = span.global_location(span.make_idx(x, y, z));
-          const int64_t off = z * pitch + y * haloed.x + x;
+          const int64_t off = span.lead_pad() + z * pitch + y * span.y_stride() + x;
           hi[off] = is_owned_cell(x, y, z) ? encode(g.x, g.y, g.z) : kSentinel;
           ho[off] = kSentinel;
         }
@@ -560,7 +564,8 @@ run_stencil(carbon::System& sys,
             want += encode(wx, wy, wz);
           }
         }
-        const int got = ho[(halo.z + z) * pitch + (halo.y + y) * haloed.x + (halo.x + x)];
+        const int got = ho[span.lead_pad() + (halo.z + z) * pitch + (halo.y + y) * span.y_stride() +
+                           (halo.x + x)];
         if (got != want) {
           if (mismatches < 4U) {
             CARBON_LOG_ERROR(
@@ -592,7 +597,9 @@ run_vtk(carbon::System& sys,
         BoundaryModeDistributed mode,
         const std::string& label,
         const int64_3d& global) -> bool {
-  const std::string base = "carbon_test_dense_distributed_vtk_" + label;
+  std::string safe_label = label;
+  std::replace(safe_label.begin(), safe_label.end(), '/', '_');
+  const std::string base = "carbon_test_dense_distributed_vtk_" + safe_label;
   const std::string shard = base + ".rank" + std::to_string(rank) + ".vti";
   const std::string index = base + ".vtm";
   bool ok = true;
@@ -621,7 +628,7 @@ run_vtk(carbon::System& sys,
         for (int64_t y = 0; y < haloed.y; ++y) {
           for (int64_t x = 0; x < haloed.x; ++x) {
             const auto gl = span.global_location(span.make_idx(x, y, z));
-            const int64_t off = z * pitch + y * haloed.x + x;
+            const int64_t off = span.lead_pad() + z * pitch + y * span.y_stride() + x;
             for (int c = 0; c < kComps; ++c) {
               hf[c * per_comp + off] = is_owned_cell(x, y, z)
                                            ? static_cast<float>(encode(gl.x, gl.y, gl.z, c))
@@ -719,7 +726,7 @@ run_vtk(carbon::System& sys,
       for (int64_t y = 0; y < haloed.y; ++y) {
         for (int64_t x = 0; x < haloed.x; ++x) {
           const auto gl = span.global_location(span.make_idx(x, y, z));
-          const int64_t off = z * pitch + y * haloed.x + x;
+          const int64_t off = span.lead_pad() + z * pitch + y * span.y_stride() + x;
           for (int c = 0; c < kComps; ++c) {
             const float want = is_owned_cell(x, y, z)
                                    ? static_cast<float>(encode(gl.x, gl.y, gl.z, c))
@@ -921,25 +928,31 @@ main() {
   const std::string filter = filter_env != nullptr ? filter_env : "";
   size_t ran = 0;
   for (const Case& c : cases) {
-    if (!filter.empty() && std::string(c.label).find(filter) == std::string::npos) {
-      continue;
+    for (const bool pad_rows : {false, true}) {
+      const std::string tag = std::string(c.label) + (pad_rows ? "/rowpad" : "");
+      if (!filter.empty() && std::string(c.label).find(filter) == std::string::npos &&
+          tag.find(filter) == std::string::npos) {
+        continue;
+      }
+      g_pad_rows = pad_rows;
+      if (!run_halo<1>(sys, rank, c.pg, c.mode, tag, global) ||
+          (c.multi_component && !run_halo<3>(sys, rank, c.pg, c.mode, tag, global)) ||
+          !run_halo<6>(sys, rank, c.pg, c.mode, tag + "/lattice", global,
+                       carbon::StencilSemantic::LatticeDistributed) ||
+          !run_stencil(sys, rank, c.pg, c.mode, carbon::OverlapMode::None, tag + "/stencil",
+                       global) ||
+          !run_stencil(sys, rank, c.pg, c.mode, carbon::OverlapMode::Standard,
+                       tag + "/stencil-overlap", global) ||
+          !run_reduce_2d(sys, rank, c.pg, c.mode, tag.c_str(), global) ||
+          !run_vtk(sys, rank, world, c.pg, c.mode, tag, global)) {
+        return 1;
+      }
+      ++ran;
     }
-    if (!run_halo<1>(sys, rank, c.pg, c.mode, c.label, global) ||
-        (c.multi_component && !run_halo<3>(sys, rank, c.pg, c.mode, c.label, global)) ||
-        !run_halo<6>(sys, rank, c.pg, c.mode, std::string(c.label) + "/lattice", global,
-                     carbon::StencilSemantic::LatticeDistributed) ||
-        !run_stencil(sys, rank, c.pg, c.mode, carbon::OverlapMode::None,
-                     std::string(c.label) + "/stencil", global) ||
-        !run_stencil(sys, rank, c.pg, c.mode, carbon::OverlapMode::Standard,
-                     std::string(c.label) + "/stencil-overlap", global) ||
-        !run_reduce_2d(sys, rank, c.pg, c.mode, c.label, global) ||
-        !run_vtk(sys, rank, world, c.pg, c.mode, c.label, global)) {
-      return 1;
-    }
-    ++ran;
   }
 
-  CARBON_LOG_INFO("test_dense_distributed_dist: rank {} of {} ok ({} of {} cases, {} halo)", rank,
-                  world, ran, cases.size(), exchange);
+  CARBON_LOG_INFO(
+      "test_dense_distributed_dist: rank {} of {} ok ({} of {} cases x 2 layouts, {} halo)", rank,
+      world, ran, cases.size(), exchange);
   return 0;
 }

@@ -1,0 +1,102 @@
+# syntax=docker/dockerfile:1
+#
+# SYCL (AdaptiveCpp, OpenMP CPU target) + MPI image for carbon, for x86_64
+# CPU-only clusters.
+#
+# Covers the CPU analogue of the "sycl-mpi" configuration:
+#   - CARBON_BACKEND=Sycl
+#   - CARBON_SYCL_TARGETS=omp
+#   - CARBON_ENABLE_MPI=ON      (host-MPI distributed transport, no NCCL/RCCL)
+#
+# No CUDA / ROCm / GPU runtime is required: AdaptiveCpp's "cpu" conda build is
+# pinned here (rather than the "cuda" build used by Dockerfile.sycl), so both
+# the compiler probes and the runtime stay on the host. Open MPI 4.1.5 is
+# installed in the same conda env as AdaptiveCpp, and the MPI compiler wrappers
+# are pointed at AdaptiveCpp's clang-19 so the whole tree is built by one
+# toolchain.
+#
+# Typical use (source tree bind-mounted read-only, build dir on the host):
+#
+#   docker build -f docker/Dockerfile.cpu -t carbon-cpu:local .
+#   docker run --rm -it --network host --ipc=host \
+#     -v "$PWD:/src:ro" -v "$PWD/build-cpu:/work" \
+#     carbon-cpu:local /bin/bash
+#
+# Inside the container:
+#
+#   cmake -S /src -B /work -G Ninja \
+#     -DCMAKE_BUILD_TYPE=Release \
+#     -DCARBON_BACKEND=Sycl \
+#     -DCARBON_SYCL_TARGETS=omp \
+#     -DCARBON_ENABLE_MPI=ON \
+#     -DCMAKE_CXX_COMPILER="$(which clang++-19)" \
+#     -DAdaptiveCpp_DIR="${AdaptiveCpp_DIR}" \
+#     -DMPI_CXX_COMPILER="$(which mpicxx)" \
+#     -DMPI_C_COMPILER="$(which mpicc)"
+#   cmake --build /work -j "$(nproc)"
+#   mpirun -np 4 /work/examples/carbon_example_distributed_stencil_axpy brick --n 128 --iters 10
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+    build-essential \
+    git \
+    ninja-build \
+    ca-certificates \
+    curl bzip2 \
+    openssh-client \
+    iproute2 \
+    hostname \
+    python3 \
+    python3-pip \
+    python3-setuptools \
+    python3-wheel \
+ && rm -rf /var/lib/apt/lists/*
+
+# Ubuntu 22.04 ships cmake 3.22, but carbon needs >= 3.25. Install upstream.
+ARG CMAKE_VERSION=3.31.6
+RUN curl -fsSL "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+      | tar xz --strip-components=1 -C /usr/local
+
+ENV CONDA_DIR=/opt/conda
+RUN curl -fsSL "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh" -o /tmp/mf.sh \
+ && bash /tmp/mf.sh -b -p ${CONDA_DIR} \
+ && rm /tmp/mf.sh
+ENV PATH=${CONDA_DIR}/bin:${PATH}
+
+# The "cpu_llvm19" AdaptiveCpp build keeps CUDA/ROCm device toolchains out of
+# the image while still providing the OpenMP host backend carbon targets. The
+# version matches the toolchain already validated on the host. Open MPI 4.1.5 is
+# installed into the same env so `mpicxx`/`mpirun` share its libstdc++ and
+# clang-19. The conda build uses internal PMIx; verify the host-mpirun hybrid
+# launch on Mercurio before relying on it for multi-node runs.
+ARG ACPP_PACKAGE="adaptivecpp=25.02.0=cpu*llvm19*"
+RUN mamba create -y -n acpp -c conda-forge \
+        "${ACPP_PACKAGE}" \
+        clang=19 clangxx=19 lld=19 llvm-tools=19 \
+        libboost-devel \
+        openmpi=4.1.5 openmpi-mpicc=4.1.5 openmpi-mpicxx=4.1.5 \
+ && mamba clean -afy
+
+ENV ACPP_ENV=${CONDA_DIR}/envs/acpp
+ENV PATH=${ACPP_ENV}/bin:${PATH}
+ENV LD_LIBRARY_PATH=${ACPP_ENV}/lib:${LD_LIBRARY_PATH:-}
+ENV OPAL_PREFIX=${ACPP_ENV}
+
+ENV AdaptiveCpp_DIR=${ACPP_ENV}/lib/cmake/AdaptiveCpp
+ENV CARBON_SYCL_CXX=${ACPP_ENV}/bin/clang++-19
+
+# One toolchain for host code, MPI wrappers and AdaptiveCpp. These match the
+# host-side recipe that was used to validate the omp + MPI build.
+ENV CC=${ACPP_ENV}/bin/clang-19
+ENV CXX=${ACPP_ENV}/bin/clang++-19
+ENV OMPI_CC=${ACPP_ENV}/bin/clang-19
+ENV OMPI_CXX=${ACPP_ENV}/bin/clang++-19
+
+# CPU-only builds must not try to enumerate CUDA/HIP devices.
+ENV ACPP_VISIBILITY_MASK=omp
+
+WORKDIR /work

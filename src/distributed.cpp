@@ -115,6 +115,32 @@ Distributed::local_size() const noexcept -> int {
   return impl_->local_size;
 }
 
+#ifdef CARBON_HAVE_MPI_NCCL
+auto
+Distributed::rank_topology() const -> std::vector<RankTopology> {
+  // The minimum world rank in each shared-memory communicator is a stable node
+  // identifier for this MPI job. It avoids assuming that each node owns a
+  // contiguous interval of MPI_COMM_WORLD ranks.
+  int node_leader_world_rank = impl_->world_rank;
+  check_mpi("MPI_Allreduce(local node leader)",
+            MPI_Allreduce(&impl_->world_rank, &node_leader_world_rank, 1, MPI_INT, MPI_MIN,
+                          impl_->local_comm));
+
+  const int local[3] = {node_leader_world_rank, impl_->local_rank, impl_->local_size};
+  std::vector<int> gathered(static_cast<size_t>(impl_->world_size) * 3U);
+  check_mpi("MPI_Allgather(rank topology)",
+            MPI_Allgather(local, 3, MPI_INT, gathered.data(), 3, MPI_INT, MPI_COMM_WORLD));
+
+  std::vector<RankTopology> result(static_cast<size_t>(impl_->world_size));
+  for (int rank = 0; rank < impl_->world_size; ++rank) {
+    const size_t base = static_cast<size_t>(rank) * 3U;
+    result[static_cast<size_t>(rank)] =
+        RankTopology{gathered[base], gathered[base + 1U], gathered[base + 2U]};
+  }
+  return result;
+}
+#endif
+
 auto
 Distributed::owns_mpi() const noexcept -> bool {
   return impl_->owned_init;

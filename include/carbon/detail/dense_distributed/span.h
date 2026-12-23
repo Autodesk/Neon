@@ -160,7 +160,8 @@ struct ShellBands {
  *   cells follow, and the upper halo the remaining @c halo() layers.
  * - @c xy_slab_elements() is the number of T-sized elements between two adjacent z planes in
  *   the haloed buffer. It is at least @c haloed_extent().x * haloed_extent().y ; halos are
- *   included in the extent. When @ref LayoutOptions::pad_rows is enabled it is
+ *   included in the extent. When storage padding is active ( @ref LayoutOptions::pad_rows or
+ *   brick auto-padding via @ref LayoutOptions::auto_pad_brick ) it is
  *   @c y_stride() * haloed_extent().y , with each row rounded up to the requested alignment.
  * - @c global_extent() is the full Cartesian grid extent shared by every chunk. It is needed to
  *   distinguish, in @c Partition::neighbour, an in-buffer halo cell that maps to a real global
@@ -268,11 +269,13 @@ public:
    * @param spacing           Isotropic cell spacing along every axis (must be finite and > 0).
    * @param y_stride          Elements between adjacent y rows. Default 0 keeps the historical
    *                          @c haloed_extent.x stride. DenseDistributed passes the padded value
-   *                          when @ref LayoutOptions::pad_rows is enabled.
+   *                          when storage padding is active.
    * @param component_stride  Elements per component plane, including any lead pad and tail
    *                          padding. Default 0 derives the historical
    *                          @c haloed_extent.z * xy_slab_elements pitch.
    * @param lead_pad          Elements before buffer @c x == 0 in each component plane. Default 0.
+   *                          With padding active it aligns the Internal view start (buffer
+   *                          @c x == 2 * halo.x ) to the row alignment.
    */
   /** Z-only convenience overload: equivalent to full @c offset={0,0,z_offset} and
    *  @c halo={0,0,halo_z}. @p legacy_slab defaults to false; pass true for a legacy z-slab. */

@@ -1,6 +1,9 @@
-// Unified Conjugate-Gradient 3D Poisson solver across every carbon grid +
-// every transport. Companion to @c jacobi_unified.cu : same Skeleton-only main
-// loop, same per-cell device lambdas reused verbatim across:
+// Unified Conjugate-Gradient 3D Poisson solver across every carbon grid, every
+// transport and every CG formulation. This is the merge of the former
+// cg_poisson_unified.cu (grids / transports / scheduling knobs) and
+// cg_experiments.cu (algorithmic variants, fp32). Companion to
+// @c jacobi_unified.cu : same Skeleton-only main loop, same per-cell device
+// lambdas reused verbatim across:
 //
 //   - Grids:     carbon::Dense             (original, Z-slab only)
 //                carbon::DenseDistributed  (slab / pencil / brick decomposition)
@@ -31,9 +34,7 @@
 //   On Block with the bundled sphere predicate the "south cap" is the lower
 //   hemisphere shell and the "north cap" is the upper hemisphere shell, so the
 //   analytical solution is no longer linear-z; the example still reports the
-//   final residual norm and the RMS deviation against the linear-z reference
-//   purely as a sanity-of-convergence check (smaller after CG than before,
-//   *not* a correctness claim).
+//   final residual norm purely as a sanity-of-convergence check.
 //
 // Discretization (matches Neon's @c LaplacianMatVec):
 //   free cell:      @c (A x)[c] = (n_valid * x[c] - sum_valid_nghs(x)) / h^2
@@ -41,10 +42,29 @@
 //   Solver:         standard CG with Dirichlet BCs folded into the iterate
 //                   ( @c b == 0 , @c r = (Free) ? b : x , then @c r -= A x ).
 //
+// Solver variants (--impl)
+// ------------------------
+//   cg            Classic CG (default). Scalar residency chosen by --scalars host|device
+//                 (host = mid-iteration alpha sync, device = unrolled iteration pair with
+//                 device alpha/beta); --fused-dots fuses the dot products into the matvec /
+//                 axpy kernels. Every grid.
+//   single        Alias of  --impl cg --scalars device                (cg_experiments name)
+//   single_fused  Alias of  --impl cg --scalars device --fused-dots   (cg_experiments name)
+//   chronopoulos  Chronopoulos-Gear CG: one combined (gamma, delta) reduction per iteration,
+//                 host alpha/beta (one host sync per iteration). Every grid.
+//   pipelined     Pipelined CG (Ghysels-Vanroose): one Skeleton, device alpha/beta, unrolled
+//                 pair, the dots run concurrently with q := A w. Needs one local GPU per
+//                 process, not available on --grid block (alpha is carried through a
+//                 Sum reduction that assumes nx*ny*nz reduced cells).
+//
+// Precision: --precision double (default) | single. fp32 is only instantiated for
+// --grid dense, --grid dense_distributed and --grid disg_distributed (compile time); the
+// other grids are fp64.
+//
 // What Skeleton buys
 // ------------------
-// The three CG phases ("init", "iter_pre" = update_p + matvec + dot pAp,
-// "iter_post" = update_x_r + dot rTr) are each a @c carbon::Skeleton . The
+// The CG phases (e.g. "init", "iter_pre" = update_p + matvec + dot pAp, "iter_post" =
+// update_x_r + dot rTr) are each a @c carbon::Skeleton . The
 // @c loader.read_stencil(in) annotation on @c matvec triggers an auto-inserted
 // halo for the stencil read on every cycle, so the same source line exchanges:
 //   - nothing on single-GPU,
@@ -59,16 +79,19 @@
 //   - @c extended        : Standard plus one step of propagation.
 //   - @c two-way-extended: Extended in both directions.
 //
-// CLI
+// CLI (run with --help for the authoritative list)
 // ---
+//   --impl {cg|single|single_fused|chronopoulos|pipelined}   (default: cg)
+//   --precision {double|single}                              (default: double)
 //   --grid {dense|dense_distributed|disg|block|disg_distributed}
 //                                Grid family (default: dense). dense is the
 //                                original Z-slab-only grid; dense_distributed
 //                                honours --decomposition.
 //   --nx N --ny N --nz N         Grid extents (default 16 16 32; nz >= 2)
 //   --max_iter N                 Hard cap on CG iterations (default 4 * nz)
-//   --tol_rel R                  Relative tolerance ||r||/||r0|| (default 1e-10)
-//   --tol_abs R                  Absolute tolerance ||r||       (default 1e-12)
+//   --iters_per_rep N            Timed iterations per repetition; sets
+//                                max_iter = warmup + reps * N
+//   --tol_rel R / --tol_abs R    Relative / absolute residual tolerance
 //   --bd_min R --bd_max R        Dirichlet z-face values (default +1, -1)
 //   --precision {fp32|fp64}      Solver field / arithmetic precision (default fp64).
 //                                fp32 uses float fields, float reductions and
@@ -77,37 +100,21 @@
 //                                (e.g. 1e-5 / 1e-6) to converge in fp32.
 //   --report_every N             Log every N iterations (default 25)
 //   --warmup N                   Iterations excluded from timing (default 10)
+//   --reps N                     Split the timed iterations into N equal repetitions
 //   --overlap {none|standard|extended|two-way-extended}
-//                                Skeleton::Options::overlap_mode for the
-//                                in-iteration pipelines (default: none).
-//   --decomposition {slab|pencil|brick}
-//                                MPI process decomposition (default: slab,
-//                                only relevant for distributed runs; pencil and
-//                                brick need --grid dense_distributed): slab
-//                                splits z as 1x1xP, pencil splits the two
-//                                most-square factors, brick picks the factor
-//                                triple of P with the smallest max/min ratio.
-//   --halo-exchange {staged|direct}
-//                                Halo exchange of --grid dense_distributed:
-//                                staged (default) or direct (pencil and brick:
-//                                one packed pass with edge / corner peers).
-//   --hp-halo                    Halo steps on high-priority streams.
-//   --reps N                     Split the timed iterations (max_iter - warmup)
-//                                into N equal repetitions (default 1).
-//   --report path                Write a carbon-cg-report-v1 JSON (rank 0).
-//   --label text                 Free-form label stored in the report.
-//   --dot                        Dump the inferred main-loop DAGs as GraphViz
-//                                DOT on stdout (one block per Skeleton).
-//   --dot-out prefix             Write launch-matrix DOT + launch-order listings
-//                                for init / iter_pre / iter_post as
-//                                prefix_<tag>.dot / .txt.
-//   --dot-matrix                 With --dot-out, also write kernel-list DOT
-//                                (prefix_<tag>_kernels.dot).
+//   --decomposition {slab|pencil|brick}, --halo-exchange {staged|direct}, --hp-halo
+//   --scalars {host|device}, --fused-dots, --sync-check, --block-atomic,
+//   --executor {node|graph}, --cuda-graph          (--impl cg / single / single_fused)
+//   --profile-steps              Per-phase timings (host-drained; --impl cg only)
+//   --report path / --label text Write a carbon-cg-report-v1 JSON (rank 0).
+//   --dot / --dot-out prefix / --dot-matrix   Skeleton DAG dumps.
+//   --vtk-out path               Dump u and grad u as VTK (Dense / DenseDistributed).
 //   --help                       Print this help and exit.
 //
 // Build + run
 // -----------
-//   ./carbon_example_cg_poisson_unified                  # default: dense, 1 GPU
+//   ./carbon_example_cg_poisson_unified                  # default: dense, 1 GPU, classic CG
+//   ./carbon_example_cg_poisson_unified --impl pipelined --precision single --nz 256
 //   ./carbon_example_cg_poisson_unified --grid disg --nx 32 --ny 32 --nz 64
 //   ./carbon_example_cg_poisson_unified --grid block --nx 32 --ny 32 --nz 32
 //   ./carbon_example_cg_poisson_unified --grid dense --overlap standard
@@ -127,7 +134,7 @@
 #include <carbon/detail/backend/select.h>
 #include <carbon/devices.h>
 #include <carbon/integer3d.h>
-#include <carbon/io.h>  // NEW: write_vtk / write_vtk_multiblock_index
+#include <carbon/io.h>  // write_vtk / write_vtk_multiblock_index
 #include <carbon/kernel.h>
 #include <carbon/logging.h>
 #include <carbon/memory_side.h>
@@ -161,7 +168,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>  // NEW: std::is_same_v
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -181,6 +188,7 @@
 namespace {
 
 using SB = carbon::detail::block::DefaultStaticBlock;
+using BlockGrid = carbon::Block<SB>;
 
 struct SampleStats {
   size_t n = 0;
@@ -308,176 +316,78 @@ print_profile_summary(std::string_view grid_tag,
   }
 }
 
-struct Options {
-  std::string grid_kind = "dense";
-  /** "fp64" (double, default) or "fp32" (float) for solver fields, reductions and CG scalars. */
-  std::string precision = "fp64";
-  int64_t nx = 16;
-  int64_t ny = 16;
-  int64_t nz = 32;
-  size_t max_iter = 0;  // 0 = auto -> 4 * nz
-  double tol_rel = 1e-10;
-  double tol_abs = 1e-12;
-  double bd_min = 1.0;
-  double bd_max = -1.0;
-  int report_every = 25;
-  size_t warmup = 10;
-  std::string overlap_raw;
-  bool dump_dot = false;
-  bool show_help = false;
-  std::string dec;
-  std::string dot_out_prefix;
-  bool dot_matrix = false;
-  std::string vtk_path = "";  // NEW
-  bool profile_steps = false;
-  std::string halo_exchange = "staged";
-  bool hp_halo = false;
-  int64_t reps = 1;
-  std::string report_path;
-  std::string label;
-  /** host = mid-iter α sync (default); device = single Skeleton, unrolled pair, device α/β. */
-  std::string scalars = "host";
-  /** Device scalars only: drain and read the residual after every pair (no async readback). */
-  bool sync_check = false;
-  /** Skeleton host issue model: node | graph (default: graph). */
-  std::string executor = "graph";
-  /** Fuse pAp into s:=Ap and rr into x+=ap;r-=as (device scalars; separate series vs Neon). */
-  bool fused_dots = false;
-  /** ReduceFinalize::BlockAtomic on CG reductions (non-deterministic FP; separate series). */
-  bool block_atomic = false;
-  /** Capture / explicitly build a CUDA graph for the iteration Skeleton(s). */
-  bool cuda_graph = false;
+// ---- CG formulation / precision selectors -----------------------------------
+
+enum class Impl : unsigned char {
+  Cg = 0,            // classic CG; residency via --scalars, --fused-dots
+  Single = 1,        // alias: Cg + --scalars device
+  SingleFused = 2,   // alias: Cg + --scalars device + --fused-dots
+  Chronopoulos = 3,  // Chronopoulos-Gear, host alpha/beta
+  Pipelined = 4,     // Ghysels-Vanroose, device alpha/beta, unrolled pair
 };
 
-// Build a clipp parser bound directly to @p opts. Mirrors the structure of the
-// pre-unified single-GPU example.
-[[nodiscard]] auto
-build_cli(Options& opts) -> clipp::group {
-  using clipp::integer;
-  using clipp::number;
-  using clipp::option;
-  using clipp::value;
+enum class Precision : unsigned char {
+  Double = 0,
+  Single = 1,
+};
 
-  return clipp::group(
-             (option("-h", "--help").set(opts.show_help) % "Show this help message and exit"),
-             (option("--grid") & value("kind", opts.grid_kind)) %
-                 "Grid family: dense | disg | block | dense_distributed | disg_distributed  "
-                 "(default: dense)",
-             (option("--precision") & value("fp32|fp64", opts.precision)) %
-                 "Solver precision: fp32 (float) or fp64 (double, default)",
-             (option("--nx") & integer("nx", opts.nx)) % "Grid x extent (default 16)",
-             (option("--ny") & integer("ny", opts.ny)) % "Grid y extent (default 16)",
-             (option("--nz") & integer("nz", opts.nz)) % "Grid z extent (default 32, must be >= 2)",
-             (option("--max_iter") & integer("max_iter", opts.max_iter)) %
-                 "Maximum CG iterations (default 4 * nz)",
-             (option("--tol_rel") & number("tol_rel", opts.tol_rel)) %
-                 "Relative tolerance ||r||/||r0|| (default 1e-10)",
-             (option("--tol_abs") & number("tol_abs", opts.tol_abs)) %
-                 "Absolute tolerance ||r|| (default 1e-12)",
-             (option("--bd_min") & number("bd_min", opts.bd_min)) %
-                 "Dirichlet value at z=0 face / lower cap (default +1.0)",
-             (option("--bd_max") & number("bd_max", opts.bd_max)) %
-                 "Dirichlet value at z=Nz-1 face / upper cap (default -1.0)",
-             (option("--report_every") & integer("n", opts.report_every)) %
-                 "Log every N iterations (default 25)",
-             (option("--warmup") & integer("n", opts.warmup)) %
-                 "Iterations excluded from timing statistics (default 10)",
-             (option("--overlap") & value("mode", opts.overlap_raw)) %
-                 "Skeleton overlap mode: none | standard | extended | two-way-extended (default: "
-                 "none)",
-             (option("--profile-steps").set(opts.profile_steps) %
-              "Report per-phase kernel timings. With --overlap none each phase is one scheduled "
-              "launch; with overlap, each overlapped region is one phase and its makespan is "
-              "reported. Inserts host drains at phase boundaries, so use without this flag for "
-              "headline performance numbers."),
-             (option("--dot").set(opts.dump_dot) %
-              "Dump inferred main-loop Skeleton DAGs as GraphViz DOT on stdout")),
-         (option("--dot-out") & value("prefix", opts.dot_out_prefix)) %
-             "Write launch-matrix DOT + launch-order files as prefix_<tag>.dot / .txt "
-             "(tag = init | neon_iter | iter_pair | iter_pre | iter_post)",
-         (option("--dot-matrix").set(opts.dot_matrix)) %
-             "With --dot-out, also write kernel-list DOT files",
-         (option("--vtk-out") & value("path", opts.vtk_path)) %
-             "After the solve, dump the solution u and its gradient as a VTK "
-             "legacy STRUCTURED_POINTS file at PATH (appends .rankN under MPI; "
-             "Dense and DenseDistributed only). Off by default.",
-         (option("--decomposition") & value("mode", opts.dec)) %
-             "MPI decomposition: slab | pencil | brick (default: slab, only relevant for "
-             "distributed runs)",
-         (option("--halo-exchange") & value("staged|direct", opts.halo_exchange)) %
-             "Halo exchange of --grid dense_distributed: staged (default) | direct (pencil and "
-             "brick: one packed pass with edge / corner peers; slab stays staged)",
-         (option("--hp-halo").set(opts.hp_halo) %
-          "Run halo steps on high-priority streams (useful with --overlap standard)"),
-         (option("--reps") & integer("reps", opts.reps)) %
-             "Split the timed iterations (max_iter - warmup) into N equal repetitions (default 1)",
-         (option("--report") & value("path", opts.report_path)) %
-             "Write a carbon-cg-report-v1 JSON report to PATH (rank 0)",
-         (option("--label") & value("text", opts.label)) % "Free-form label stored in the report",
-         (option("--scalars") & value("host|device", opts.scalars)) %
-             "CG scalar residency: host (default; mid-iter α sync) | device (single Skeleton, "
-             "unrolled iteration pair, device α/β; Dense multi-GPU supported via replicated "
-             "ReductionResult scalars)",
-         (option("--sync-check").set(opts.sync_check) %
-          "Drain every Skeleton before reading a host scalar (default: wait only on the reduce "
-          "readback event). With --scalars device this also checks the current residual instead of "
-          "the previous pair's (may run one extra pair after convergence)"),
-         (option("--executor") & value("node|graph", opts.executor)) %
-             "Skeleton host issue model: graph (default; one OpenMP team per run) | "
-             "node (one OpenMP fork per multi-GPU launch)",
-         (option("--fused-dots").set(opts.fused_dots) %
-          "Fuse <p,Ap> into s:=Ap and <r,r> into x+=ap;r-=as (device scalars only; fewer "
-          "field passes; plotted as a separate series vs Neon)"),
-         (option("--block-atomic").set(opts.block_atomic) %
-          "Use ReduceFinalize::BlockAtomic for CG reductions (skips cub::DeviceReduce; "
-          "floating-point sums are not bitwise-deterministic)"),
-         (option("--cuda-graph").set(opts.cuda_graph) %
-          "Build/replay a CUDA graph for the CG iteration Skeleton(s). Multi-stream OCC "
-          "captures the full launch-order issue path; single-stream uses stream capture. "
-          "Device-scalar async residual uses post-launch events (ReductionResult slot "
-          "events recorded inside the graph are not host-synchronisable).");
+[[nodiscard]] auto
+impl_name(Impl i) -> const char* {
+  switch (i) {
+    case Impl::Cg:
+      return "cg";
+    case Impl::Single:
+      return "single";
+    case Impl::SingleFused:
+      return "single_fused";
+    case Impl::Chronopoulos:
+      return "chronopoulos";
+    case Impl::Pipelined:
+      return "pipelined";
+  }
+  return "?";
 }
 
 [[nodiscard]] auto
-parse_cli(int argc,
-          char** argv,
-          Options& opts) -> bool {
-  auto cli = build_cli(opts);
-  if (!clipp::parse(argc, argv, cli)) {
-    auto fmt = clipp::doc_formatting{}.doc_column(31);
-    std::cout << clipp::make_man_page(cli, argv[0], fmt) << '\n';
-    return false;
+parse_impl(std::string_view s) -> std::optional<Impl> {
+  if (s == "cg" || s == "classic" || s.empty()) {
+    return Impl::Cg;
   }
-  if (opts.show_help) {
-    auto fmt = clipp::doc_formatting{}.doc_column(31);
-    std::cout << clipp::make_man_page(cli, argv[0], fmt) << '\n';
-    return false;
+  if (s == "single") {
+    return Impl::Single;
   }
-  if (opts.precision != "fp32" && opts.precision != "fp64") {
-    std::cerr << "cg_poisson_unified: --precision must be fp32 or fp64 (got '" << opts.precision
-              << "')\n";
-    return false;
+  if (s == "single_fused" || s == "single-fused") {
+    return Impl::SingleFused;
   }
-  if (opts.nx <= 0 || opts.ny <= 0 || opts.nz < 2) {
-    std::cerr << "cg_poisson_unified: nx, ny must be > 0 and nz must be >= 2\n";
-    return false;
+  if (s == "chronopoulos" || s == "chronopoulos_gear" || s == "cggear" || s == "cg_gear") {
+    return Impl::Chronopoulos;
   }
-  if (opts.max_iter == 0U) {
-    opts.max_iter = static_cast<size_t>(opts.nz) * 4U;
+  if (s == "pipelined" || s == "pipe_cg" || s == "pipelined_cg" || s == "pipe-cg") {
+    return Impl::Pipelined;
   }
-  if (opts.report_every <= 0) {
-    opts.report_every = 1;
+  return std::nullopt;
+}
+
+[[nodiscard]] auto
+precision_name(Precision p) -> const char* {
+  switch (p) {
+    case Precision::Double:
+      return "double";
+    case Precision::Single:
+      return "single";
   }
-  if (opts.warmup > opts.max_iter) {
-    opts.warmup = opts.max_iter;
+  return "?";
+}
+
+[[nodiscard]] auto
+parse_precision(std::string_view s) -> std::optional<Precision> {
+  if (s == "double" || s == "fp64" || s == "f64" || s.empty()) {
+    return Precision::Double;
   }
-  const auto timed = static_cast<int64_t>(opts.max_iter - opts.warmup);
-  if (opts.reps < 1 || timed % opts.reps != 0) {
-    std::cerr << "cg_poisson_unified: --reps must be >= 1 and divide the " << timed
-              << " timed iterations (max_iter - warmup; got " << opts.reps << ")\n";
-    return false;
+  if (s == "single" || s == "float" || s == "fp32" || s == "f32") {
+    return Precision::Single;
   }
-  return true;
+  return std::nullopt;
 }
 
 [[nodiscard]] auto
@@ -539,6 +449,277 @@ decomposition_mode_name(carbon::DecompositionMode m) -> const char* {
   return "?";
 }
 
+// ---- Options / CLI ----------------------------------------------------------
+
+struct Options {
+  std::string impl_raw = "cg";
+  Impl impl = Impl::Cg;
+  std::string precision_raw = "double";
+  Precision precision = Precision::Double;
+  std::string grid_kind = "dense";
+  int64_t nx = 16;
+  int64_t ny = 16;
+  int64_t nz = 32;
+  size_t max_iter = 0;       // 0 = auto -> 4 * nz (ignored when --iters_per_rep is set)
+  size_t iters_per_rep = 0;  // 0 = derived from (max_iter - warmup) / reps
+  double tol_rel = 1e-10;
+  double tol_abs = 1e-12;
+  double bd_min = 1.0;
+  double bd_max = -1.0;
+  int report_every = 25;
+  size_t warmup = 10;
+  std::string overlap_raw;
+  carbon::OverlapMode overlap = carbon::OverlapMode::None;  // resolved from overlap_raw
+  bool dump_dot = false;
+  bool show_help = false;
+  std::string dec;
+  std::string dot_out_prefix;
+  bool dot_matrix = false;
+  std::string vtk_path;
+  bool profile_steps = false;
+  std::string halo_exchange = "staged";
+  bool hp_halo = false;
+  int64_t reps = 1;
+  std::string report_path;
+  std::string label;
+  /** --impl cg only: host = mid-iter alpha sync; device = single Skeleton, unrolled pair, device
+   *  alpha/beta. Empty = resolved from --impl (host for cg / chronopoulos, device otherwise). */
+  std::string scalars;
+  /** Device scalars only: drain and read the residual after every pair (no async readback). */
+  bool sync_check = false;
+  /** Skeleton host issue model: node | graph (default: graph). */
+  std::string executor = "graph";
+  /** Fuse pAp into s:=Ap and rr into x+=ap;r-=as (device scalars; separate series vs Neon). */
+  bool fused_dots = false;
+  /** ReduceFinalize::BlockAtomic on CG reductions (non-deterministic FP; separate series). */
+  bool block_atomic = false;
+  /** Capture / explicitly build a CUDA graph for the iteration Skeleton(s). */
+  bool cuda_graph = false;
+};
+
+// Build a clipp parser bound directly to @p opts.
+[[nodiscard]] auto
+build_cli(Options& opts) -> clipp::group {
+  using clipp::integer;
+  using clipp::number;
+  using clipp::option;
+  using clipp::value;
+
+  return clipp::group(
+      (option("-h", "--help").set(opts.show_help) % "Show this help message and exit"),
+      (option("--impl") & value("name", opts.impl_raw)) %
+          "CG formulation: cg (default) | single | single_fused | chronopoulos | pipelined. "
+          "single / single_fused are aliases of cg with --scalars device [--fused-dots]",
+      (option("--precision") & value("dtype", opts.precision_raw)) %
+          "double (default) | single (aliases fp64 / fp32 / float); single is only instantiated "
+          "for --grid dense, dense_distributed and disg_distributed",
+      (option("--grid") & value("kind", opts.grid_kind)) %
+          "Grid family: dense | disg | block | dense_distributed | disg_distributed  "
+          "(default: dense)",
+      (option("--nx") & integer("nx", opts.nx)) % "Grid x extent (default 16)",
+      (option("--ny") & integer("ny", opts.ny)) % "Grid y extent (default 16)",
+      (option("--nz") & integer("nz", opts.nz)) % "Grid z extent (default 32, must be >= 2)",
+      (option("--max_iter") & integer("max_iter", opts.max_iter)) %
+          "Maximum CG iterations (default 4 * nz; ignored when --iters_per_rep is set)",
+      (option("--iters_per_rep") & integer("n", opts.iters_per_rep)) %
+          "Timed iterations per repetition (with --reps; sets max_iter = warmup + reps * n)",
+      (option("--tol_rel") & number("tol_rel", opts.tol_rel)) %
+          "Relative tolerance ||r||/||r0|| (default 1e-10)",
+      (option("--tol_abs") & number("tol_abs", opts.tol_abs)) %
+          "Absolute tolerance ||r|| (default 1e-12)",
+      (option("--bd_min") & number("bd_min", opts.bd_min)) %
+          "Dirichlet value at z=0 face / lower cap (default +1.0)",
+      (option("--bd_max") & number("bd_max", opts.bd_max)) %
+          "Dirichlet value at z=Nz-1 face / upper cap (default -1.0)",
+      (option("--report_every") & integer("n", opts.report_every)) %
+          "Log every N iterations (default 25)",
+      (option("--warmup") & integer("n", opts.warmup)) %
+          "Iterations excluded from timing statistics (default 10)",
+      (option("--overlap") & value("mode", opts.overlap_raw)) %
+          "Skeleton overlap mode: none | standard | extended | two-way-extended (default: "
+          "none)",
+      (option("--profile-steps").set(opts.profile_steps) %
+       "Report per-phase kernel timings (--impl cg only). With --overlap none each phase is one "
+       "scheduled launch; with overlap, each overlapped region is one phase and its makespan is "
+       "reported. Inserts host drains at phase boundaries, so use without this flag for "
+       "headline performance numbers."),
+      (option("--dot").set(opts.dump_dot) %
+       "Dump inferred main-loop Skeleton DAGs as GraphViz DOT on stdout"),
+      (option("--dot-out") & value("prefix", opts.dot_out_prefix)) %
+          "Write launch-matrix DOT + launch-order files as prefix_<tag>.dot / .txt "
+          "(tag = init | neon_iter | iter_pair | iter_pre | iter_post | iter)",
+      (option("--dot-matrix").set(opts.dot_matrix)) %
+          "With --dot-out, also write kernel-list DOT files",
+      (option("--vtk-out") & value("path", opts.vtk_path)) %
+          "After the solve, dump the solution u and its gradient as a VTK "
+          "legacy STRUCTURED_POINTS file at PATH (appends .rankN under MPI; "
+          "Dense and DenseDistributed only). Off by default.",
+      (option("--decomposition") & value("mode", opts.dec)) %
+          "MPI decomposition: slab | pencil | brick (default: slab, only relevant for "
+          "distributed runs)",
+      (option("--halo-exchange") & value("staged|direct", opts.halo_exchange)) %
+          "Halo exchange of --grid dense_distributed: staged (default) | direct (pencil and "
+          "brick: one packed pass with edge / corner peers; slab stays staged)",
+      (option("--hp-halo").set(opts.hp_halo) %
+       "Run halo steps on high-priority streams (useful with --overlap standard)"),
+      (option("--reps") & integer("reps", opts.reps)) %
+          "Split the timed iterations (max_iter - warmup) into N equal repetitions (default 1)",
+      (option("--report") & value("path", opts.report_path)) %
+          "Write a carbon-cg-report-v1 JSON report to PATH (rank 0)",
+      (option("--label") & value("text", opts.label)) % "Free-form label stored in the report",
+      (option("--scalars") & value("host|device", opts.scalars)) %
+          "CG scalar residency for --impl cg: host (default; mid-iter alpha sync) | device "
+          "(single Skeleton, unrolled iteration pair, device alpha/beta; Dense multi-GPU "
+          "supported via replicated ReductionResult scalars)",
+      (option("--sync-check").set(opts.sync_check) %
+       "Drain every Skeleton before reading a host scalar (default: wait only on the reduce "
+       "readback event). With --scalars device this also checks the current residual instead of "
+       "the previous pair's (may run one extra pair after convergence)"),
+      (option("--executor") & value("node|graph", opts.executor)) %
+          "Skeleton host issue model: graph (default; one OpenMP team per run) | "
+          "node (one OpenMP fork per multi-GPU launch)",
+      (option("--fused-dots").set(opts.fused_dots) %
+       "Fuse <p,Ap> into s:=Ap and <r,r> into x+=ap;r-=as (device scalars only; fewer "
+       "field passes; plotted as a separate series vs Neon)"),
+      (option("--block-atomic").set(opts.block_atomic) %
+       "Use ReduceFinalize::BlockAtomic for CG reductions (skips cub::DeviceReduce; "
+       "floating-point sums are not bitwise-deterministic)"),
+      (option("--cuda-graph").set(opts.cuda_graph) %
+       "Build/replay a CUDA graph for the CG iteration Skeleton(s) (--impl cg / single / "
+       "single_fused). Multi-stream OCC captures the full launch-order issue path; "
+       "single-stream uses stream capture. Device-scalar async residual uses post-launch "
+       "events (ReductionResult slot events recorded inside the graph are not "
+       "host-synchronisable)."));
+}
+
+// Parse + validate. Resolves --impl / --scalars / --fused-dots / --overlap / the iteration
+// counts so the solvers never re-validate.
+[[nodiscard]] auto
+parse_cli(int argc,
+          char** argv,
+          Options& opts) -> bool {
+  auto cli = build_cli(opts);
+  if (!clipp::parse(argc, argv, cli) || opts.show_help) {
+    auto fmt = clipp::doc_formatting{}.doc_column(31);
+    std::cout << clipp::make_man_page(cli, argv[0], fmt) << '\n';
+    return false;
+  }
+
+  const auto fail = [](const std::string& msg) -> bool {
+    std::cerr << "cg_poisson_unified: " << msg << '\n';
+    return false;
+  };
+
+  if (opts.nx <= 0 || opts.ny <= 0 || opts.nz < 2) {
+    return fail("nx, ny must be > 0 and nz must be >= 2");
+  }
+
+  const auto impl = parse_impl(opts.impl_raw);
+  if (!impl) {
+    return fail("unknown --impl '" + opts.impl_raw +
+                "' (expected cg|single|single_fused|chronopoulos|pipelined)");
+  }
+  opts.impl = *impl;
+
+  const auto prec = parse_precision(opts.precision_raw);
+  if (!prec) {
+    return fail("unknown --precision '" + opts.precision_raw + "' (expected double|single)");
+  }
+  opts.precision = *prec;
+
+  const auto overlap = parse_overlap_mode(opts.overlap_raw);
+  if (!overlap) {
+    return fail("unknown --overlap '" + opts.overlap_raw +
+                "' (expected none|standard|extended|two-way-extended)");
+  }
+  opts.overlap = *overlap;
+
+  if (opts.executor != "node" && opts.executor != "graph") {
+    return fail("unknown --executor '" + opts.executor + "' (expected node|graph)");
+  }
+
+  // Scalar residency / dot fusion are properties of the formulation.
+  const std::string impl_str = impl_name(opts.impl);
+  switch (opts.impl) {
+    case Impl::Cg:
+      break;
+    case Impl::Single:
+    case Impl::SingleFused:
+      if (opts.scalars.empty()) {
+        opts.scalars = "device";
+      }
+      if (opts.scalars != "device") {
+        return fail("--impl " + impl_str + " requires --scalars device");
+      }
+      if (opts.impl == Impl::SingleFused) {
+        opts.fused_dots = true;
+      } else if (opts.fused_dots) {
+        return fail("--impl single with --fused-dots: use --impl single_fused");
+      }
+      break;
+    case Impl::Chronopoulos:
+    case Impl::Pipelined: {
+      const char* want = (opts.impl == Impl::Chronopoulos) ? "host" : "device";
+      if (opts.scalars.empty()) {
+        opts.scalars = want;
+      }
+      if (opts.scalars != want) {
+        return fail("--impl " + impl_str + " uses --scalars " + want);
+      }
+      if (opts.fused_dots) {
+        return fail("--fused-dots only applies to --impl cg / single_fused");
+      }
+      if (opts.cuda_graph) {
+        return fail("--cuda-graph is only supported for --impl cg / single / single_fused");
+      }
+      if (opts.profile_steps) {
+        return fail("--profile-steps is only supported for --impl cg");
+      }
+      if (opts.sync_check) {
+        return fail("--sync-check is only supported for --impl cg / single / single_fused");
+      }
+      break;
+    }
+  }
+  if (opts.scalars.empty()) {
+    opts.scalars = "host";
+  }
+  if (opts.scalars != "host" && opts.scalars != "device") {
+    return fail("unknown --scalars '" + opts.scalars + "' (expected host|device)");
+  }
+  if (opts.fused_dots && opts.scalars != "device") {
+    return fail("--fused-dots requires --scalars device");
+  }
+  if (opts.fused_dots && opts.overlap == carbon::OverlapMode::TwoWayExtended) {
+    // A fused write+reduce is both a stencil consumer and a Map writer; TwoWay's
+    // forward-split then builds a step-graph cycle. Use --overlap extended or below.
+    return fail("--fused-dots is not supported with --overlap two-way-extended");
+  }
+
+  // Iteration counts.
+  if (opts.reps < 1) {
+    return fail("--reps must be >= 1");
+  }
+  if (opts.iters_per_rep > 0U) {
+    opts.max_iter = opts.warmup + static_cast<size_t>(opts.reps) * opts.iters_per_rep;
+  } else if (opts.max_iter == 0U) {
+    opts.max_iter = static_cast<size_t>(opts.nz) * 4U;
+  }
+  if (opts.report_every <= 0) {
+    opts.report_every = 1;
+  }
+  if (opts.warmup > opts.max_iter) {
+    opts.warmup = opts.max_iter;
+  }
+  const auto timed = static_cast<int64_t>(opts.max_iter - opts.warmup);
+  if (timed % opts.reps != 0) {
+    return fail("--reps must divide the " + std::to_string(timed) +
+                " timed iterations (max_iter - warmup; got " + std::to_string(opts.reps) + ")");
+  }
+  opts.iters_per_rep = static_cast<size_t>(timed / opts.reps);
+  return true;
+}
+
 // Sphere predicate for Block, mirroring jacobi_unified.cu. Retained cells form
 // an inscribed sphere of radius 0.42 * max(nx, ny, nz). The CG solver then
 // sees Dirichlet on the lower / upper polar caps and Neumann on the
@@ -556,7 +737,10 @@ sphere_predicate(int64_t nmax,
   return (dx * dx + dy * dy + dz * dz) <= (r * r);
 }
 
-// ---- Kernel builders (grid-agnostic via Kernel::compute / Kernel::reduce) ----
+// ---- Kernel builders (grid- and precision-agnostic via Kernel::compute / Kernel::reduce) ----
+//
+// Every builder is <Grid, T>; T cannot be deduced from the Field parameter, so callers always
+// spell out <Grid, T>.
 
 // Initialise @c u with the BC values:
 //   south face (!zm.valid) -> bd_min
@@ -565,33 +749,34 @@ sphere_predicate(int64_t nmax,
 // Topology probes through @c loader.write(u) -> @c partition.neighbour are
 // safe even before any write: @c .valid is determined by Span+offset only, not
 // by the buffer's contents.
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_init_u(const Grid& grid,
-             typename Grid::template Field<Scalar,
-                                           1>& u,
-             Scalar bd_min,
-             Scalar bd_max,
+             typename Grid::template Field<T, 1>& u,
+             double bd_min,
+             double bd_max,
              std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
+  const T bd0 = static_cast<T>(bd_min);
+  const T bd1 = static_cast<T>(bd_max);
   return carbon::Kernel::compute(
       grid,
-      [&u, bd_min, bd_max](carbon::KernelLoader& loader) {
+      [&u, bd0, bd1](carbon::KernelLoader& loader) {
         auto u_p = loader.write(u);
-        return [u_p, bd_min, bd_max] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
+        return [u_p, bd0, bd1] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
           const auto zm = u_p.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
           if (!zm.valid) {
-            u_p.write(s, idx, 0, bd_min);
+            u_p.write(s, idx, 0, bd0);
             return;
           }
           const auto zp = u_p.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
           if (!zp.valid) {
-            u_p.write(s, idx, 0, bd_max);
+            u_p.write(s, idx, 0, bd1);
             return;
           }
-          u_p.write(s, idx, 0, Scalar{0});
+          u_p.write(s, idx, 0, T{0});
         };
       },
       std::move(name));
@@ -602,8 +787,7 @@ template <typename Grid,
           typename T>
 [[nodiscard]] auto
 build_set_const(const Grid& grid,
-                typename Grid::template Field<T,
-                                              1>& field,
+                typename Grid::template Field<T, 1>& field,
                 T value,
                 std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
@@ -619,19 +803,61 @@ build_set_const(const Grid& grid,
       std::move(name));
 }
 
-// Discrete Laplacian: out = A * in. Halo on @c in auto-inserted by Skeleton
-// via @c read_stencil. Topological BC handling (south / north face = identity
-// row) lets the same kernel work on Dense, DenseDistributed, DenseDisg, and Block without an
-// explicit boundary-mask field.
-template <typename Scalar,
-          typename Grid>
+// Per-cell discrete Laplacian shared by the plain and the fused (matvec + dot) kernels.
+// Topological BC handling (south / north face = identity row) lets the same code work on
+// Dense, DenseDistributed, DenseDisg, and Block without an explicit boundary-mask field.
+template <typename Span,
+          typename Idx,
+          typename Part,
+          typename T>
+[[nodiscard]] CARBON_HOST_DEVICE auto
+laplacian_at(const Part& in_p,
+             Span s,
+             Idx idx,
+             T invh2) -> T {
+  const T center = in_p.read(s, idx, 0);
+  const auto zm = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
+  const auto zp = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
+  if (!zm.valid || !zp.valid) {
+    return center;
+  }
+  const auto xp = in_p.neighbour(s, idx, carbon::int8_3d{1, 0, 0}, 0);
+  const auto xm = in_p.neighbour(s, idx, carbon::int8_3d{-1, 0, 0}, 0);
+  const auto yp = in_p.neighbour(s, idx, carbon::int8_3d{0, 1, 0}, 0);
+  const auto ym = in_p.neighbour(s, idx, carbon::int8_3d{0, -1, 0}, 0);
+  T sum = T{0};
+  int n_valid = 0;
+  if (xp.valid) {
+    sum += xp.value;
+    ++n_valid;
+  }
+  if (xm.valid) {
+    sum += xm.value;
+    ++n_valid;
+  }
+  if (yp.valid) {
+    sum += yp.value;
+    ++n_valid;
+  }
+  if (ym.valid) {
+    sum += ym.value;
+    ++n_valid;
+  }
+  sum += zp.value;
+  ++n_valid;
+  sum += zm.value;
+  ++n_valid;
+  return (static_cast<T>(n_valid) * center - sum) * invh2;
+}
+
+// Discrete Laplacian: out = A * in. Halo on @c in auto-inserted by Skeleton via @c read_stencil.
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_matvec(const Grid& grid,
-             typename Grid::template Field<Scalar,
-                                           1>& in,
-             typename Grid::template Field<Scalar,
-                                           1>& out,
-             Scalar invh2,
+             typename Grid::template Field<T, 1>& in,
+             typename Grid::template Field<T, 1>& out,
+             T invh2,
              std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -641,56 +867,20 @@ build_matvec(const Grid& grid,
         const auto in_p = loader.read_stencil(in);
         auto out_p = loader.write(out);
         return [in_p, out_p, invh2] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
-          const Scalar center = in_p.read(s, idx, 0);
-          const auto zm = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
-          const auto zp = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
-          if (!zm.valid || !zp.valid) {
-            out_p.write(s, idx, 0, center);
-            return;
-          }
-          const auto xp = in_p.neighbour(s, idx, carbon::int8_3d{1, 0, 0}, 0);
-          const auto xm = in_p.neighbour(s, idx, carbon::int8_3d{-1, 0, 0}, 0);
-          const auto yp = in_p.neighbour(s, idx, carbon::int8_3d{0, 1, 0}, 0);
-          const auto ym = in_p.neighbour(s, idx, carbon::int8_3d{0, -1, 0}, 0);
-          Scalar sum = Scalar{0};
-          int n_valid = 0;
-          if (xp.valid) {
-            sum += xp.value;
-            ++n_valid;
-          }
-          if (xm.valid) {
-            sum += xm.value;
-            ++n_valid;
-          }
-          if (yp.valid) {
-            sum += yp.value;
-            ++n_valid;
-          }
-          if (ym.valid) {
-            sum += ym.value;
-            ++n_valid;
-          }
-          sum += zp.value;
-          ++n_valid;
-          sum += zm.value;
-          ++n_valid;
-          out_p.write(s, idx, 0, (static_cast<Scalar>(n_valid) * center - sum) * invh2);
+          out_p.write(s, idx, 0, laplacian_at(in_p, s, idx, invh2));
         };
       },
       std::move(name));
 }
 
 // r := (Dirichlet) ? u : b   — Dirichlet detected topologically.
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_init_r(const Grid& grid,
-             typename Grid::template Field<Scalar,
-                                           1>& r,
-             typename Grid::template Field<Scalar,
-                                           1>& u,
-             typename Grid::template Field<Scalar,
-                                           1>& b,
+             typename Grid::template Field<T, 1>& r,
+             typename Grid::template Field<T, 1>& u,
+             typename Grid::template Field<T, 1>& b,
              std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -704,22 +894,19 @@ build_init_r(const Grid& grid,
           const auto zm = u_p.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
           const auto zp = u_p.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
           const bool is_dirichlet = (!zm.valid || !zp.valid);
-          const Scalar v = is_dirichlet ? u_p.read(s, idx, 0) : b_p.read(s, idx, 0);
-          r_p.write(s, idx, 0, v);
+          r_p.write(s, idx, 0, is_dirichlet ? u_p.read(s, idx, 0) : b_p.read(s, idx, 0));
         };
       },
       std::move(name));
 }
 
 // r := r - s.
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_axpy_minus(const Grid& grid,
-                 typename Grid::template Field<Scalar,
-                                               1>& r,
-                 typename Grid::template Field<Scalar,
-                                               1>& s_field,
+                 typename Grid::template Field<T, 1>& r,
+                 typename Grid::template Field<T, 1>& s_field,
                  std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -736,14 +923,12 @@ build_axpy_minus(const Grid& grid,
 }
 
 // p := r (one-shot, right before the iteration loop).
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_copy_p_from_r(const Grid& grid,
-                    typename Grid::template Field<Scalar,
-                                                  1>& p,
-                    typename Grid::template Field<Scalar,
-                                                  1>& r,
+                    typename Grid::template Field<T, 1>& p,
+                    typename Grid::template Field<T, 1>& r,
                     std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -759,28 +944,57 @@ build_copy_p_from_r(const Grid& grid,
       std::move(name));
 }
 
-// p := r + beta * p ; @c beta_host captured @b by reference so the device
-// closure picks up the latest host value at every launch.
-template <typename Scalar,
-          typename Grid>
+// y := x + beta * y  with host @p beta_host captured @b by reference so the device closure
+// picks up the latest host value at every launch. Used for p := r + beta p (classic /
+// chronopoulos) and s := w + beta s (chronopoulos). NOT CUDA-graph safe (value frozen at
+// capture) — host-scalar paths only.
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
-build_update_p(const Grid& grid,
-               typename Grid::template Field<Scalar,
-                                             1>& p,
-               typename Grid::template Field<Scalar,
-                                             1>& r,
-               Scalar& beta_host,
-               std::string name) -> carbon::Kernel {
+build_axpy_beta_host(const Grid& grid,
+                     typename Grid::template Field<T, 1>& y,
+                     typename Grid::template Field<T, 1>& x,
+                     T& beta_host,
+                     std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
   return carbon::Kernel::compute(
       grid,
-      [&p, &r, &beta_host](carbon::KernelLoader& loader) {
-        auto p_p = loader.read_write(p);
-        const auto r_p = loader.read(r);
-        const Scalar beta = beta_host;
-        return [p_p, r_p, beta] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
-          p_p.write(s, idx, 0, r_p.read(s, idx, 0) + beta * p_p.read(s, idx, 0));
+      [&y, &x, &beta_host](carbon::KernelLoader& loader) {
+        auto y_p = loader.read_write(y);
+        const auto x_p = loader.read(x);
+        const T beta = beta_host;
+        return [y_p, x_p, beta] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
+          y_p.write(s, idx, 0, x_p.read(s, idx, 0) + beta * y_p.read(s, idx, 0));
+        };
+      },
+      std::move(name));
+}
+
+// x := x + alpha * p ; r := r - alpha * s ; same alpha-by-reference trick.
+template <typename Grid,
+          typename T>
+[[nodiscard]] auto
+build_update_x_r_host(const Grid& grid,
+                      typename Grid::template Field<T, 1>& u,
+                      typename Grid::template Field<T, 1>& r,
+                      typename Grid::template Field<T, 1>& p,
+                      typename Grid::template Field<T, 1>& s_field,
+                      T& alpha_host,
+                      std::string name) -> carbon::Kernel {
+  using Span = typename Grid::Span;
+  using Idx = typename Grid::Idx;
+  return carbon::Kernel::compute(
+      grid,
+      [&u, &r, &p, &s_field, &alpha_host](carbon::KernelLoader& loader) {
+        auto x_p = loader.read_write(u);
+        auto r_p = loader.read_write(r);
+        const auto p_p = loader.read(p);
+        const auto s_p = loader.read(s_field);
+        const T alpha = alpha_host;
+        return [x_p, r_p, p_p, s_p, alpha] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
+          x_p.write(s, idx, 0, x_p.read(s, idx, 0) + alpha * p_p.read(s, idx, 0));
+          r_p.write(s, idx, 0, r_p.read(s, idx, 0) - alpha * s_p.read(s, idx, 0));
         };
       },
       std::move(name));
@@ -789,16 +1003,15 @@ build_update_p(const Grid& grid,
 // Device-scalar UpdateP: beta = 0 when rr_old is still cleared (first CG step), else
 // rr_cur / rr_old. Do not bake a host `first_iter` bool into the device lambda — under
 // CUDA graphs that value is frozen at capture (always true) and CG never applies beta.
-template <typename Scalar,
-          typename Grid>
+// (Relies on ReductionResult being zero-initialised.)
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_update_p_device(const Grid& grid,
-                      typename Grid::template Field<Scalar,
-                                                    1>& p,
-                      typename Grid::template Field<Scalar,
-                                                    1>& r,
-                      carbon::ReductionResult<Scalar>& rr_cur,
-                      carbon::ReductionResult<Scalar>& rr_old,
+                      typename Grid::template Field<T, 1>& p,
+                      typename Grid::template Field<T, 1>& r,
+                      carbon::ReductionResult<T>& rr_cur,
+                      carbon::ReductionResult<T>& rr_old,
                       std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -810,8 +1023,8 @@ build_update_p_device(const Grid& grid,
         const auto cur = loader.read_scalar(rr_cur);
         const auto old = loader.read_scalar(rr_old);
         return [p_p, r_p, cur, old] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
-          const Scalar old_v = old.value();
-          const Scalar beta = (old_v == Scalar{0}) ? Scalar{0} : (cur.value() / old_v);
+          const T old_v = old.value();
+          const T beta = (old_v == T{0}) ? T{0} : (cur.value() / old_v);
           p_p.write(s, idx, 0, r_p.read(s, idx, 0) + beta * p_p.read(s, idx, 0));
         };
       },
@@ -819,20 +1032,16 @@ build_update_p_device(const Grid& grid,
 }
 
 // Device-scalar UpdateXandR: alpha = rr_cur / pAp.
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_update_x_r_device(const Grid& grid,
-                        typename Grid::template Field<Scalar,
-                                                      1>& u,
-                        typename Grid::template Field<Scalar,
-                                                      1>& r,
-                        typename Grid::template Field<Scalar,
-                                                      1>& p,
-                        typename Grid::template Field<Scalar,
-                                                      1>& s_field,
-                        carbon::ReductionResult<Scalar>& rr_cur,
-                        carbon::ReductionResult<Scalar>& pAp,
+                        typename Grid::template Field<T, 1>& u,
+                        typename Grid::template Field<T, 1>& r,
+                        typename Grid::template Field<T, 1>& p,
+                        typename Grid::template Field<T, 1>& s_field,
+                        carbon::ReductionResult<T>& rr_cur,
+                        carbon::ReductionResult<T>& pAp,
                         std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -846,40 +1055,7 @@ build_update_x_r_device(const Grid& grid,
         const auto cur = loader.read_scalar(rr_cur);
         const auto pap = loader.read_scalar(pAp);
         return [x_p, r_p, p_p, s_p, cur, pap] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
-          const Scalar alpha = cur.value() / pap.value();
-          x_p.write(s, idx, 0, x_p.read(s, idx, 0) + alpha * p_p.read(s, idx, 0));
-          r_p.write(s, idx, 0, r_p.read(s, idx, 0) - alpha * s_p.read(s, idx, 0));
-        };
-      },
-      std::move(name));
-}
-
-// x := x + alpha * p ; r := r - alpha * s ; same alpha-by-reference trick.
-template <typename Scalar,
-          typename Grid>
-[[nodiscard]] auto
-build_update_x_r(const Grid& grid,
-                 typename Grid::template Field<Scalar,
-                                               1>& u,
-                 typename Grid::template Field<Scalar,
-                                               1>& r,
-                 typename Grid::template Field<Scalar,
-                                               1>& p,
-                 typename Grid::template Field<Scalar,
-                                               1>& s_field,
-                 Scalar& alpha_host,
-                 std::string name) -> carbon::Kernel {
-  using Span = typename Grid::Span;
-  using Idx = typename Grid::Idx;
-  return carbon::Kernel::compute(
-      grid,
-      [&u, &r, &p, &s_field, &alpha_host](carbon::KernelLoader& loader) {
-        auto x_p = loader.read_write(u);
-        auto r_p = loader.read_write(r);
-        const auto p_p = loader.read(p);
-        const auto s_p = loader.read(s_field);
-        const Scalar alpha = alpha_host;
-        return [x_p, r_p, p_p, s_p, alpha] CARBON_HOST_DEVICE(Span s, Idx idx) -> void {
+          const T alpha = cur.value() / pap.value();
           x_p.write(s, idx, 0, x_p.read(s, idx, 0) + alpha * p_p.read(s, idx, 0));
           r_p.write(s, idx, 0, r_p.read(s, idx, 0) - alpha * s_p.read(s, idx, 0));
         };
@@ -888,138 +1064,122 @@ build_update_x_r(const Grid& grid,
 }
 
 // <r, r>
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_reduce_rTr(const Grid& grid,
-                 typename Grid::template Field<Scalar,
-                                               1>& r,
-                 carbon::ReductionResult<Scalar>& dst,
+                 typename Grid::template Field<T, 1>& r,
+                 carbon::ReductionResult<T>& dst,
                  std::string name,
                  carbon::reduce::ReduceOptions reduce_opts = {}) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
-  return carbon::Kernel::reduce<Scalar>(
+  return carbon::Kernel::reduce<T>(
       grid,
       [&r](carbon::KernelLoader& loader) {
         const auto r_p = loader.read(r);
-        return [r_p] CARBON_HOST_DEVICE(Span s, Idx idx) -> Scalar {
-          const Scalar v = r_p.read(s, idx, 0);
+        return [r_p] CARBON_HOST_DEVICE(Span s, Idx idx) -> T {
+          const T v = r_p.read(s, idx, 0);
           return v * v;
         };
       },
-      dst, carbon::reduce::Sum<Scalar>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
+      dst, carbon::reduce::Sum<T>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
 }
 
 // <p, s>
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_reduce_pAp(const Grid& grid,
-                 typename Grid::template Field<Scalar,
-                                               1>& p,
-                 typename Grid::template Field<Scalar,
-                                               1>& s_field,
-                 carbon::ReductionResult<Scalar>& dst,
+                 typename Grid::template Field<T, 1>& p,
+                 typename Grid::template Field<T, 1>& s_field,
+                 carbon::ReductionResult<T>& dst,
                  std::string name,
                  carbon::reduce::ReduceOptions reduce_opts = {}) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
-  return carbon::Kernel::reduce<Scalar>(
+  return carbon::Kernel::reduce<T>(
       grid,
       [&p, &s_field](carbon::KernelLoader& loader) {
         const auto p_p = loader.read(p);
         const auto s_p = loader.read(s_field);
-        return [p_p, s_p] CARBON_HOST_DEVICE(Span s, Idx idx) -> Scalar {
+        return [p_p, s_p] CARBON_HOST_DEVICE(Span s, Idx idx) -> T {
           return p_p.read(s, idx, 0) * s_p.read(s, idx, 0);
         };
       },
-      dst, carbon::reduce::Sum<Scalar>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
+      dst, carbon::reduce::Sum<T>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
 }
 
-// s := Ap and contribute p*s to a fused reduce (device-scalar --fused-dots).
-template <typename Scalar,
-          typename Grid>
+// <w, r>
+template <typename Grid,
+          typename T>
+[[nodiscard]] auto
+build_reduce_wr(const Grid& grid,
+                typename Grid::template Field<T, 1>& w,
+                typename Grid::template Field<T, 1>& r,
+                carbon::ReductionResult<T>& dst,
+                std::string name,
+                carbon::reduce::ReduceOptions reduce_opts = {}) -> carbon::Kernel {
+  using Span = typename Grid::Span;
+  using Idx = typename Grid::Idx;
+  return carbon::Kernel::reduce<T>(
+      grid,
+      [&w, &r](carbon::KernelLoader& loader) {
+        const auto w_p = loader.read(w);
+        const auto r_p = loader.read(r);
+        return [w_p, r_p] CARBON_HOST_DEVICE(Span s, Idx idx) -> T {
+          return w_p.read(s, idx, 0) * r_p.read(s, idx, 0);
+        };
+      },
+      dst, carbon::reduce::Sum<T>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
+}
+
+// s := Ap and contribute p*s to a fused reduce (device-scalar --fused-dots). Stencil reduce,
+// OCC-splittable. The centre value comes from the stencil partition (no second read of p).
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_matvec_pAp(const Grid& grid,
-                 typename Grid::template Field<Scalar,
-                                               1>& p,
-                 typename Grid::template Field<Scalar,
-                                               1>& s_field,
-                 Scalar invh2,
-                 carbon::ReductionResult<Scalar>& dst,
+                 typename Grid::template Field<T, 1>& p,
+                 typename Grid::template Field<T, 1>& s_field,
+                 T invh2,
+                 carbon::ReductionResult<T>& dst,
                  carbon::reduce::ReduceOptions reduce_opts,
                  std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
-  return carbon::Kernel::reduce<Scalar>(
+  return carbon::Kernel::reduce<T>(
       grid,
       [&p, &s_field, invh2](carbon::KernelLoader& loader) {
         const auto in_p = loader.read_stencil(p);
         auto out_p = loader.write(s_field);
-        const auto p_p = loader.read(p);
-        return [in_p, out_p, p_p, invh2] CARBON_HOST_DEVICE(Span s, Idx idx) -> Scalar {
-          const Scalar center = in_p.read(s, idx, 0);
-          const auto zm = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, -1}, 0);
-          const auto zp = in_p.neighbour(s, idx, carbon::int8_3d{0, 0, 1}, 0);
-          Scalar ap = center;
-          if (zm.valid && zp.valid) {
-            const auto xp = in_p.neighbour(s, idx, carbon::int8_3d{1, 0, 0}, 0);
-            const auto xm = in_p.neighbour(s, idx, carbon::int8_3d{-1, 0, 0}, 0);
-            const auto yp = in_p.neighbour(s, idx, carbon::int8_3d{0, 1, 0}, 0);
-            const auto ym = in_p.neighbour(s, idx, carbon::int8_3d{0, -1, 0}, 0);
-            Scalar sum = Scalar{0};
-            int n_valid = 0;
-            if (xp.valid) {
-              sum += xp.value;
-              ++n_valid;
-            }
-            if (xm.valid) {
-              sum += xm.value;
-              ++n_valid;
-            }
-            if (yp.valid) {
-              sum += yp.value;
-              ++n_valid;
-            }
-            if (ym.valid) {
-              sum += ym.value;
-              ++n_valid;
-            }
-            sum += zp.value;
-            ++n_valid;
-            sum += zm.value;
-            ++n_valid;
-            ap = (static_cast<Scalar>(n_valid) * center - sum) * invh2;
-          }
+        return [in_p, out_p, invh2] CARBON_HOST_DEVICE(Span s, Idx idx) -> T {
+          const T center = in_p.read(s, idx, 0);
+          const T ap = laplacian_at(in_p, s, idx, invh2);
           out_p.write(s, idx, 0, ap);
-          return p_p.read(s, idx, 0) * ap;
+          return center * ap;
         };
       },
-      dst, carbon::reduce::Sum<Scalar>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
+      dst, carbon::reduce::Sum<T>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
 }
 
 // x+=ap; r-=as and contribute r*r (device-scalar --fused-dots).
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_update_x_r_rr_device(const Grid& grid,
-                           typename Grid::template Field<Scalar,
-                                                         1>& u,
-                           typename Grid::template Field<Scalar,
-                                                         1>& r,
-                           typename Grid::template Field<Scalar,
-                                                         1>& p,
-                           typename Grid::template Field<Scalar,
-                                                         1>& s_field,
-                           carbon::ReductionResult<Scalar>& rr_cur,
-                           carbon::ReductionResult<Scalar>& pAp,
-                           carbon::ReductionResult<Scalar>& rr_next,
+                           typename Grid::template Field<T, 1>& u,
+                           typename Grid::template Field<T, 1>& r,
+                           typename Grid::template Field<T, 1>& p,
+                           typename Grid::template Field<T, 1>& s_field,
+                           carbon::ReductionResult<T>& rr_cur,
+                           carbon::ReductionResult<T>& pAp,
+                           carbon::ReductionResult<T>& rr_next,
                            carbon::reduce::ReduceOptions reduce_opts,
                            std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
-  return carbon::Kernel::reduce<Scalar>(
+  return carbon::Kernel::reduce<T>(
       grid,
       [&u, &r, &p, &s_field, &rr_cur, &pAp](carbon::KernelLoader& loader) {
         auto u_p = loader.read_write(u);
@@ -1028,58 +1188,177 @@ build_update_x_r_rr_device(const Grid& grid,
         const auto s_p = loader.read(s_field);
         const auto cur = loader.read_scalar(rr_cur);
         const auto pap = loader.read_scalar(pAp);
-        return [u_p, r_p, p_p, s_p, cur, pap] CARBON_HOST_DEVICE(Span s, Idx idx) -> Scalar {
-          const Scalar alpha = cur.value() / pap.value();
+        return [u_p, r_p, p_p, s_p, cur, pap] CARBON_HOST_DEVICE(Span s, Idx idx) -> T {
+          const T alpha = cur.value() / pap.value();
           u_p.write(s, idx, 0, u_p.read(s, idx, 0) + alpha * p_p.read(s, idx, 0));
-          const Scalar rn = r_p.read(s, idx, 0) - alpha * s_p.read(s, idx, 0);
+          const T rn = r_p.read(s, idx, 0) - alpha * s_p.read(s, idx, 0);
           r_p.write(s, idx, 0, rn);
           return rn * rn;
         };
       },
-      rr_next, carbon::reduce::Sum<Scalar>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
+      rr_next, carbon::reduce::Sum<T>{}, std::move(name), /*shared_mem=*/0U, reduce_opts);
 }
 
-template <typename Scalar,
-          typename Grid>
+// One classic CG iteration with device alpha/beta (appended twice for the unrolled pair).
+template <typename Grid,
+          typename T>
 auto
 append_device_iteration(carbon::Skeleton& sk,
                         Grid& grid,
-                        typename Grid::template Field<Scalar,
-                                                      1>& u,
-                        typename Grid::template Field<Scalar,
-                                                      1>& r,
-                        typename Grid::template Field<Scalar,
-                                                      1>& p,
-                        typename Grid::template Field<Scalar,
-                                                      1>& s_field,
-                        Scalar invh2,
-                        carbon::ReductionResult<Scalar>& rr_cur,
-                        carbon::ReductionResult<Scalar>& rr_old,
-                        carbon::ReductionResult<Scalar>& pAp,
+                        typename Grid::template Field<T, 1>& u,
+                        typename Grid::template Field<T, 1>& r,
+                        typename Grid::template Field<T, 1>& p,
+                        typename Grid::template Field<T, 1>& s_field,
+                        T invh2,
+                        carbon::ReductionResult<T>& rr_cur,
+                        carbon::ReductionResult<T>& rr_old,
+                        carbon::ReductionResult<T>& pAp,
                         bool fused_dots,
                         carbon::reduce::ReduceOptions reduce_opts) -> void {
-  sk.add(build_update_p_device<Scalar>(grid, p, r, rr_cur, rr_old, "p:=r+beta*p"));
+  sk.add(build_update_p_device<Grid, T>(grid, p, r, rr_cur, rr_old, "p:=r+beta*p"));
   if (fused_dots) {
-    sk.add(build_matvec_pAp<Scalar>(grid, p, s_field, invh2, pAp, reduce_opts, "s:=Ap,<p,Ap>"));
-    sk.add(build_update_x_r_rr_device<Scalar>(grid, u, r, p, s_field, rr_cur, pAp, rr_old,
-                                              reduce_opts, "x+=ap;r-=as,<r,r>"));
+    sk.add(build_matvec_pAp<Grid, T>(grid, p, s_field, invh2, pAp, reduce_opts, "s:=Ap,<p,Ap>"));
+    sk.add(build_update_x_r_rr_device<Grid, T>(grid, u, r, p, s_field, rr_cur, pAp, rr_old,
+                                               reduce_opts, "x+=ap;r-=as,<r,r>"));
   } else {
-    sk.add(build_matvec<Scalar>(grid, p, s_field, invh2, "s:=Ap"));
-    sk.add(build_reduce_pAp<Scalar>(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
-    sk.add(build_update_x_r_device<Scalar>(grid, u, r, p, s_field, rr_cur, pAp, "x+=ap;r-=as"));
-    sk.add(build_reduce_rTr<Scalar>(grid, r, rr_old, "delta:=<r,r>", reduce_opts));
+    sk.add(build_matvec<Grid, T>(grid, p, s_field, invh2, "s:=Ap"));
+    sk.add(build_reduce_pAp<Grid, T>(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
+    sk.add(build_update_x_r_device<Grid, T>(grid, u, r, p, s_field, rr_cur, pAp, "x+=ap;r-=as"));
+    sk.add(build_reduce_rTr<Grid, T>(grid, r, rr_old, "delta:=<r,r>", reduce_opts));
   }
 }
 
-// Convert the solution (solver precision) to a (float) HostDevice field for VTK export.
-template <typename Scalar,
-          typename Grid>
+// Pipelined CG step (Ghysels-Vanroose), device alpha/beta: z,s,p updates + x+=alpha*p;
+// r-=alpha*s; w-=alpha*z. The Sum reduction stashes alpha (each of the N cells contributes
+// alpha / N) in alpha_out for the next step, so N must equal the number of reduced cells.
+// First step is detected on-device (gamma_old still cleared), not with a host flag, so the
+// kernel stays CUDA-graph safe (see build_update_p_device).
+template <typename Grid,
+          typename T>
+[[nodiscard]] auto
+build_pipe_step_device(const Grid& grid,
+                       typename Grid::template Field<T, 1>& u,
+                       typename Grid::template Field<T, 1>& r,
+                       typename Grid::template Field<T, 1>& w,
+                       typename Grid::template Field<T, 1>& p,
+                       typename Grid::template Field<T, 1>& s_field,
+                       typename Grid::template Field<T, 1>& q,
+                       typename Grid::template Field<T, 1>& z,
+                       carbon::ReductionResult<T>& gamma_cur,
+                       carbon::ReductionResult<T>& gamma_old,
+                       carbon::ReductionResult<T>& delta,
+                       carbon::ReductionResult<T>& alpha_old,
+                       carbon::ReductionResult<T>& alpha_out,
+                       T inv_n_global,
+                       std::string name) -> carbon::Kernel {
+  using Span = typename Grid::Span;
+  using Idx = typename Grid::Idx;
+  return carbon::Kernel::reduce<T>(
+      grid,
+      [&u, &r, &w, &p, &s_field, &q, &z, &gamma_cur, &gamma_old, &delta, &alpha_old,
+       inv_n_global](carbon::KernelLoader& loader) {
+        auto x_p = loader.read_write(u);
+        auto r_p = loader.read_write(r);
+        auto w_p = loader.read_write(w);
+        auto p_p = loader.read_write(p);
+        auto s_p = loader.read_write(s_field);
+        auto z_p = loader.read_write(z);
+        const auto q_p = loader.read(q);
+        const auto g_cur = loader.read_scalar(gamma_cur);
+        const auto g_old = loader.read_scalar(gamma_old);
+        const auto dlt = loader.read_scalar(delta);
+        const auto a_old = loader.read_scalar(alpha_old);
+        return [x_p, r_p, w_p, p_p, s_p, z_p, q_p, g_cur, g_old, dlt, a_old,
+                inv_n_global] CARBON_HOST_DEVICE(Span s, Idx idx) -> T {
+          const T gamma = g_cur.value();
+          const T del = dlt.value();
+          const T g_prev = g_old.value();
+          const bool first = (g_prev == T{0});
+          const T beta = first ? T{0} : (gamma / g_prev);
+          const T alpha = first ? (gamma / del) : (gamma / (del - beta * gamma / a_old.value()));
+          const T qv = q_p.read(s, idx, 0);
+          const T wv = w_p.read(s, idx, 0);
+          const T rv = r_p.read(s, idx, 0);
+          z_p.write(s, idx, 0, qv + beta * z_p.read(s, idx, 0));
+          s_p.write(s, idx, 0, wv + beta * s_p.read(s, idx, 0));
+          p_p.write(s, idx, 0, rv + beta * p_p.read(s, idx, 0));
+          const T pv = p_p.read(s, idx, 0);
+          const T sv = s_p.read(s, idx, 0);
+          const T zv = z_p.read(s, idx, 0);
+          x_p.write(s, idx, 0, x_p.read(s, idx, 0) + alpha * pv);
+          r_p.write(s, idx, 0, rv - alpha * sv);
+          w_p.write(s, idx, 0, wv - alpha * zv);
+          return alpha * inv_n_global;
+        };
+      },
+      alpha_out, carbon::reduce::Sum<T>{}, std::move(name));
+}
+
+// One pipelined step: gamma, delta are independent of q:=Aw, so OCC / multi-stream can
+// overlap the reductions with the matvec.
+template <typename Grid,
+          typename T>
+auto
+append_pipe_iteration_device(carbon::Skeleton& sk,
+                             Grid& grid,
+                             typename Grid::template Field<T, 1>& u,
+                             typename Grid::template Field<T, 1>& r,
+                             typename Grid::template Field<T, 1>& w,
+                             typename Grid::template Field<T, 1>& p,
+                             typename Grid::template Field<T, 1>& s_field,
+                             typename Grid::template Field<T, 1>& q,
+                             typename Grid::template Field<T, 1>& z,
+                             T invh2,
+                             carbon::ReductionResult<T>& gamma_cur,
+                             carbon::ReductionResult<T>& gamma_old,
+                             carbon::ReductionResult<T>& delta,
+                             carbon::ReductionResult<T>& alpha_old,
+                             carbon::ReductionResult<T>& alpha_out,
+                             T inv_n_global,
+                             carbon::reduce::ReduceOptions reduce_opts) -> void {
+  sk.add(build_reduce_rTr<Grid, T>(grid, r, gamma_cur, "gamma:=<r,r>", reduce_opts));
+  sk.add(build_reduce_wr<Grid, T>(grid, w, r, delta, "delta:=<w,r>", reduce_opts));
+  sk.add(build_matvec<Grid, T>(grid, w, q, invh2, "q:=Aw"));
+  sk.add(build_pipe_step_device<Grid, T>(grid, u, r, w, p, s_field, q, z, gamma_cur, gamma_old,
+                                         delta, alpha_old, alpha_out, inv_n_global,
+                                         "pipe_step(alpha)"));
+}
+
+// Chronopoulos-Gear scalar recurrence. Returns false on breakdown (non-positive gamma /
+// delta, or a vanishing denominator).
+template <typename T>
+[[nodiscard]] auto
+update_chronopoulos_scalars(T gamma_new,
+                            T delta,
+                            T& gamma_old,
+                            T& alpha,
+                            T& beta,
+                            bool first_iter) -> bool {
+  if (!(gamma_new > T{0}) || !(delta > T{0})) {
+    return false;
+  }
+  if (first_iter) {
+    beta = T{0};
+    alpha = gamma_new / delta;
+  } else {
+    beta = gamma_new / gamma_old;
+    const T denom = delta - beta * gamma_new / alpha;
+    if (!(std::abs(denom) > T{0})) {
+      return false;
+    }
+    alpha = gamma_new / denom;
+  }
+  gamma_old = gamma_new;
+  return true;
+}
+
+// Convert the solution to a (float) HostDevice field for VTK export.
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_solution_to_float(const Grid& grid,
-                        typename Grid::template Field<Scalar,
-                                                      1>& u,
-                        typename Grid::template Field<float,
-                                                      1>& u_out,
+                        typename Grid::template Field<T, 1>& u,
+                        typename Grid::template Field<float, 1>& u_out,
                         std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -1098,15 +1377,13 @@ build_solution_to_float(const Grid& grid,
 // Central-difference gradient of the solution (for the VTK vector field).
 // Dirichlet rows (zm or zp missing) -> zero vector: their u is the prescribed
 // boundary value, so an interior-difference there is not meaningful.
-template <typename Scalar,
-          typename Grid>
+template <typename Grid,
+          typename T>
 [[nodiscard]] auto
 build_gradient(const Grid& grid,
-               typename Grid::template Field<Scalar,
-                                             1>& u,
-               typename Grid::template Field<float,
-                                             3>& grad,
-               Scalar inv2h,
+               typename Grid::template Field<T, 1>& u,
+               typename Grid::template Field<float, 3>& grad,
+               T inv2h,
                std::string name) -> carbon::Kernel {
   using Span = typename Grid::Span;
   using Idx = typename Grid::Idx;
@@ -1141,6 +1418,8 @@ build_gradient(const Grid& grid,
       std::move(name));
 }
 
+// ---- Run context / results / JSON report ------------------------------------
+
 // Run setup recorded in the --report JSON.
 struct RunContext {
   int world_size = 1;
@@ -1156,14 +1435,19 @@ struct CgResults {
   double r0_norm = 0.0;
   double final_r_norm = 0.0;
   std::vector<double> iteration_ms;
-  /** Host time spent inside Skeleton::run() per iteration (ms, warmup excluded). */
+  /** Host time spent inside Skeleton::run() per iteration (ms, warmup excluded). Empty when the
+   *  driver does not measure it (pipelined). */
   std::vector<double> issue_ms;
+  /** Per-phase profile samples (ms) from Skeleton::run_profile(). Filled only when
+   *  --profile-steps is set on a classic-CG run; empty for every other variant. */
+  SkeletonProfile iter_pre_profile;
+  SkeletonProfile iter_post_profile;
 };
 
 // Throughput is in MDOF/s: domain cells x timed iterations / timed seconds / 1e6 (every
 // iteration does one matvec and the vector updates over every cell). Repetition i covers timed
-// iterations [i * k, (i + 1) * k), k = (max_iter - warmup) / reps; a run that converged early
-// keeps only its complete repetitions.
+// iterations [i * k, (i + 1) * k), k = opts.iters_per_rep; a run that converged early keeps
+// only its complete repetitions.
 [[nodiscard]] auto
 write_cg_report(const Options& opts,
                 const RunContext& ctx,
@@ -1186,7 +1470,7 @@ write_cg_report(const Options& opts,
   const double mdofs = cells * timed / timing_seconds / 1.0e6;
   const SampleStats stats = compute_sample_stats(res.iteration_ms);
 
-  const size_t iters_per_rep = (opts.max_iter - opts.warmup) / static_cast<size_t>(opts.reps);
+  const size_t iters_per_rep = opts.iters_per_rep;
   std::vector<double> rep_seconds;
   std::vector<double> rep_mdofs;
   std::vector<double> rep_median_ms;
@@ -1206,6 +1490,36 @@ write_cg_report(const Options& opts,
       out << (i == 0 ? "" : ", ") << v[i];
     }
     out << "]";
+  };
+  
+
+  // Emits one profile's phase array and returns the sum of the phase means.
+  const auto write_profile_phases = [](std::ostream& out, const SkeletonProfile& profile) -> double {
+    double total_mean = 0.0;
+    bool first = true;
+    out << "[";
+    for (size_t i = 0; i < profile.size(); ++i) {
+      if (profile[i].milliseconds.empty()) {
+        continue;
+      }
+      const SampleStats s = compute_sample_stats(profile[i].milliseconds);
+      total_mean += s.mean;
+      if (!first) {
+        out << ", ";
+      }
+      first = false;
+      out << "{\"index\": " << i
+          << ", \"label\": \"" << json_escape(profile[i].label) << "\""
+          << ", \"n\": " << s.n
+          << ", \"mean_ms\": " << s.mean
+          << ", \"min_ms\": " << s.min
+          << ", \"max_ms\": " << s.max
+          << ", \"median_ms\": " << s.median
+          << ", \"stddev_ms\": " << s.stddev
+          << "}";
+    }
+    out << "]";
+    return total_mean;
   };
 
   std::ofstream out(opts.report_path);
@@ -1227,7 +1541,6 @@ write_cg_report(const Options& opts,
   out << "    \"reps\": " << opts.reps << ",\n";
   out << "    \"tol_rel\": " << opts.tol_rel << ",\n";
   out << "    \"tol_abs\": " << opts.tol_abs << ",\n";
-  out << "    \"precision\": \"" << json_escape(opts.precision) << "\",\n";
   out << "    \"grid\": \"" << json_escape(opts.grid_kind) << "\",\n";
   out << "    \"decomposition\": \"" << json_escape(ctx.decomposition) << "\",\n";
   out << "    \"halo_exchange\": \"" << json_escape(opts.halo_exchange) << "\",\n";
@@ -1243,6 +1556,9 @@ write_cg_report(const Options& opts,
   out << "    \"fused_dots\": " << (opts.fused_dots ? "true" : "false") << ",\n";
   out << "    \"cuda_graph\": " << (opts.cuda_graph ? "true" : "false") << ",\n";
   out << "    \"block_atomic\": " << (opts.block_atomic ? "true" : "false") << ",\n";
+  out << "    \"impl\": \"" << impl_name(opts.impl) << "\",\n";
+  out << "    \"precision\": \"" << precision_name(opts.precision) << "\",\n";
+  out << "    \"scalars\": \"" << json_escape(opts.scalars) << "\",\n";
   out << "    \"label\": \"" << json_escape(opts.label) << "\"\n";
   out << "  },\n";
   out << "  \"system\": {\n";
@@ -1283,6 +1599,20 @@ write_cg_report(const Options& opts,
     const SampleStats issue = compute_sample_stats(res.issue_ms);
     out << "    \"issue_ms\": {\"median\": " << issue.median << ", \"mean\": " << issue.mean
         << ", \"min\": " << issue.min << ", \"max\": " << issue.max << "},\n";
+  } else {
+    out << "    \"issue_ms\": null,\n";  
+  }
+
+  if (!res.iter_pre_profile.empty() || !res.iter_post_profile.empty()) {
+    out << "    \"profile_steps\": {\n";
+    out << "      \"perturbs_timing\": true,\n";
+    out << "      \"iter_pre\": {\"phases\": ";
+    const double pre_total = write_profile_phases(out,res.iter_pre_profile);
+    out << ", \"total_mean_ms\": " << pre_total << "},\n";
+    out << "      \"iter_post\": {\"phases\": ";
+    const double post_total = write_profile_phases(out,res.iter_post_profile);
+    out << ", \"total_mean_ms\": " << post_total << "}\n";
+    out << "    },\n";
   }
   out << "    \"repetitions\": {\n";
   out << "      \"count\": " << rep_seconds.size() << ",\n";
@@ -1305,52 +1635,237 @@ write_cg_report(const Options& opts,
   return true;
 }
 
-// ---- Solver ----
+// ---- Helpers shared by every solver variant ---------------------------------
 
-template <typename Scalar,
-          typename Grid>
-auto
-run_cg(Grid& grid,
-       carbon::System& sys,
-       const Options& opts,
-       std::string_view grid_tag,
-       const RunContext& ctx) -> int {
-  using Field = typename Grid::template Field<Scalar, 1>;
-  const int world_rank = ctx.world_rank;
+[[nodiscard]] auto
+make_iter_options(const Options& opts) -> carbon::Skeleton::Options {
+  carbon::Skeleton::Options iter_opts(
+      opts.overlap, opts.hp_halo ? carbon::StreamPriority::High : carbon::StreamPriority::Normal);
+  iter_opts.executor = opts.executor == "graph" ? carbon::SkeletonExecutor::GraphLevel
+                                                : carbon::SkeletonExecutor::NodeLevel;
+  iter_opts.use_cuda_graph = opts.cuda_graph;
+  return iter_opts;
+}
 
-  Field u = grid.template newField<Scalar, 1>(carbon::MemorySide::Device, "u");
-  Field b = grid.template newField<Scalar, 1>(carbon::MemorySide::Device, "b");
-  Field p = grid.template newField<Scalar, 1>(carbon::MemorySide::Device, "p");
-  Field r = grid.template newField<Scalar, 1>(carbon::MemorySide::Device, "r");
-  Field s_field = grid.template newField<Scalar, 1>(carbon::MemorySide::Device, "s");
-
-  // h = 1, so invh2 = 1. Matches the upstream Neon LaplacianMatVec scaling.
-  constexpr Scalar invh2 = Scalar{1};
-
-  Scalar alpha_host = Scalar{0};
-  Scalar beta_host = Scalar{0};
-
-  if (opts.scalars != "host" && opts.scalars != "device") {
-    CARBON_LOG_ERROR("cg_poisson_unified: unknown --scalars '{}' (expected host|device)",
-                     opts.scalars);
-    return EXIT_FAILURE;
-  }
-  const bool device_scalars = (opts.scalars == "device");
-  if (opts.fused_dots && !device_scalars) {
-    CARBON_LOG_ERROR("cg_poisson_unified: --fused-dots requires --scalars device");
-    return EXIT_FAILURE;
-  }
-  if (opts.fused_dots && opts.overlap_raw == "two-way-extended") {
-    // A fused write+reduce is both a stencil consumer and a Map writer; TwoWay's
-    // forward-split then builds a step-graph cycle. Use --overlap extended or below.
-    CARBON_LOG_ERROR(
-        "cg_poisson_unified: --fused-dots is not supported with --overlap two-way-extended");
-    return EXIT_FAILURE;
-  }
+[[nodiscard]] auto
+make_reduce_options(const Options& opts) -> carbon::reduce::ReduceOptions {
   carbon::reduce::ReduceOptions reduce_opts{};
   if (opts.block_atomic) {
     reduce_opts.finalize = carbon::reduce::ReduceFinalize::BlockAtomic;
   }
+  return reduce_opts;
+}
+
+// --dot: print one Skeleton's inferred DAG.
+auto
+log_skeleton_dag(std::string_view grid_tag,
+                 std::string_view label,
+                 const std::string& dot_name,
+                 carbon::Skeleton& sk) -> void {
+  CARBON_LOG_INFO("cg_poisson_unified[{}]: --- {} DAG ---\n{}", grid_tag, label,
+                  sk.export_dot(dot_name));
+}
+
+// --dot-out: launch-matrix DOT + launch-order listing (+ kernel-list DOT with --dot-matrix).
+auto
+export_skeleton_files(const Options& opts,
+                      carbon::Skeleton& sk,
+                      const char* tag) -> void {
+  const std::string base = opts.dot_out_prefix + "_" + tag;
+  if (!sk.export_launch_matrix_dot_file(base + ".dot", std::string{"cg_"} + tag)) {
+    CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}.dot", base);
+  }
+  if (!sk.export_launch_order_file(base + ".txt")) {
+    CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}.txt", base);
+  }
+  if (opts.dot_matrix) {
+    if (!sk.export_kernel_list_dot_file(base + "_kernels.dot", std::string{"cg_"} + tag)) {
+      CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}_kernels.dot", base);
+    }
+  }
+}
+
+[[nodiscard]] auto
+ms_between(std::chrono::steady_clock::time_point a,
+           std::chrono::steady_clock::time_point b) -> double {
+  return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+// Rank-0 epilogue: convergence line, timing statistics, the machine-readable MDOFS= line and the
+// optional JSON report. Returns false only when the report could not be written.
+[[nodiscard]] auto
+finish_run(const Options& opts,
+           const RunContext& ctx,
+           const carbon::System& sys,
+           std::string_view grid_tag,
+           const CgResults& res) -> bool {
+  if (ctx.world_rank != 0) {
+    return true;
+  }
+  if (res.converged) {
+    CARBON_LOG_INFO("cg_poisson_unified[{}]: CONVERGED at iter {}  ||r||={:.6e}", grid_tag,
+                    res.iterations, res.final_r_norm);
+  } else {
+    CARBON_LOG_INFO("cg_poisson_unified[{}]: STOPPED at iter {}  ||r||={:.6e}  (tolerance not met)",
+                    grid_tag, res.iterations, res.final_r_norm);
+  }
+
+  if (res.iteration_ms.empty()) {
+    CARBON_LOG_INFO("cg_poisson_unified[{}]: no timed iterations (warmup={}, max_iter={})",
+                    grid_tag, opts.warmup, opts.max_iter);
+  } else {
+    const SampleStats stats = compute_sample_stats(res.iteration_ms);
+    CARBON_LOG_INFO(
+        "cg_poisson_unified[{}]: iteration ms: n={} warmup={} min={:.3f} max={:.3f} "
+        "mean={:.3f} std={:.3f} median={:.3f}",
+        grid_tag, stats.n, opts.warmup, stats.min, stats.max, stats.mean, stats.stddev,
+        stats.median);
+    const double total_ms = std::accumulate(res.iteration_ms.begin(), res.iteration_ms.end(), 0.0);
+    const double mdofs = static_cast<double>(opts.nx) * static_cast<double>(opts.ny) *
+                         static_cast<double>(opts.nz) * static_cast<double>(stats.n) /
+                         (total_ms * 1.0e3);
+    const double issue_median =
+        res.issue_ms.empty() ? 0.0 : compute_sample_stats(res.issue_ms).median;
+    std::cout << "MDOFS=" << mdofs << " ITER_MS=" << stats.median << " ISSUE_MS=" << issue_median
+              << std::endl;
+  }
+
+  if (!opts.report_path.empty() &&
+      !write_cg_report(opts, ctx, sys, overlap_mode_name(opts.overlap), res)) {
+    return false;
+  }
+  return true;
+}
+
+// Process exit code: hitting max_iter counts as success (benchmark runs use a fixed iteration
+// budget); otherwise the final residual has to meet the target.
+[[nodiscard]] auto
+cg_exit_code(const Options& opts,
+             const RunContext& ctx,
+             std::string_view grid_tag,
+             const CgResults& res,
+             double abs_target) -> int {
+  if (res.iterations >= opts.max_iter) {
+    if (ctx.world_rank == 0) {
+      CARBON_LOG_INFO("cg_poisson_unified[{}]: halted at max_iter={}, convergence status: {}",
+                      grid_tag, opts.max_iter, res.converged);
+    }
+    return EXIT_SUCCESS;
+  }
+  return (res.final_r_norm <= abs_target) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+// ---- Optional VTK dump ------------------------------------------------------
+// Same pattern as benchmarks/lbm_ldc: build a small Skeleton that materialises the solution
+// (and a gradient) into HostDevice fields, download them, then write via
+// carbon::io::write_vtk. Only carbon::Dense and carbon::DenseDistributed have a VTK writer;
+// DenseDisg and Block are skipped with a warning (matching LBM). Returns false on failure.
+template <typename Grid,
+          typename T>
+[[nodiscard]] auto
+maybe_write_vtk(Grid& grid,
+                carbon::System& sys,
+                typename Grid::template Field<T, 1>& u,
+                const Options& opts,
+                std::string_view grid_tag,
+                int world_rank) -> bool {
+  if (opts.vtk_path.empty()) {
+    return true;
+  }
+  if constexpr (std::is_same_v<Grid, carbon::Dense> ||
+                std::is_same_v<Grid, carbon::DenseDistributed>) {
+    auto u_scalar = grid.template newField<float, 1>(carbon::MemorySide::HostDevice, "u");
+    auto grad_field = grid.template newField<float, 3>(carbon::MemorySide::HostDevice, "grad_u");
+
+    carbon::Skeleton vtk_sk(sys);
+    vtk_sk.add(build_solution_to_float<Grid, T>(grid, u, u_scalar, "vtk_u"));
+    // h = 1 -> inv2h = 0.5
+    vtk_sk.add(build_gradient<Grid, T>(grid, u, grad_field, static_cast<T>(0.5), "vtk_grad"));
+    try {
+      vtk_sk.compile();
+      vtk_sk.run();
+      vtk_sk.wait();
+    } catch (const std::exception& e) {
+      CARBON_LOG_ERROR("cg_poisson_unified: VTK kernel failed: {}", e.what());
+      return false;
+    }
+
+    carbon::Stream dl_stream = sys.stream();
+    try {
+      carbon::Transfer<float>(sys, u_scalar.gpu_buffers(), u_scalar.cpu_buffers())(dl_stream);
+      carbon::Transfer<float>(sys, grad_field.gpu_buffers(), grad_field.cpu_buffers())(dl_stream);
+      dl_stream.wait();
+    } catch (const std::exception& e) {
+      CARBON_LOG_ERROR("cg_poisson_unified: VTK download failed: {}", e.what());
+      return false;
+    }
+
+    try {
+      carbon::io::write_vtk(opts.vtk_path, grid, u_scalar, grad_field);
+      // Master .vtm alongside the per-rank shards (no-op on single rank).
+      carbon::io::write_vtk_multiblock_index(opts.vtk_path, grid);
+    } catch (const std::exception& e) {
+      CARBON_LOG_ERROR("cg_poisson_unified: write_vtk('{}') failed: {}", opts.vtk_path, e.what());
+      return false;
+    }
+    if (world_rank == 0) {
+      CARBON_LOG_INFO("cg_poisson_unified[{}]: wrote VTK (u + grad_u) to {}", grid_tag,
+                      opts.vtk_path);
+    }
+    return true;
+  } else {
+    if (world_rank == 0) {
+      CARBON_LOG_WARN(
+          "cg_poisson_unified[{}]: --vtk-out is only supported for --grid dense and "
+          "--grid dense_distributed (no VTK writer for {}); skipping dump.",
+          grid_tag, grid_tag);
+    }
+    return true;
+  }
+}
+
+// ---- Solver: classic CG (--impl cg | single | single_fused) -----------------
+
+template <typename Grid,
+          typename T>
+auto
+run_cg_classic(Grid& grid,
+               carbon::System& sys,
+               const Options& opts,
+               std::string_view grid_tag,
+               const RunContext& ctx) -> int {
+  using Field = typename Grid::template Field<T, 1>;
+  const int world_rank = ctx.world_rank;
+
+  const bool device_scalars = (opts.scalars == "device");
+  if (device_scalars &&
+      ((opts.warmup % 2U) != 0U || ((opts.max_iter - opts.warmup) % 2U) != 0U)) {
+    CARBON_LOG_ERROR(
+        "cg_poisson_unified: --scalars device needs even --warmup and even timed "
+        "iters (max_iter - warmup); got warmup={} max_iter={}",
+        opts.warmup, opts.max_iter);
+    return EXIT_FAILURE;
+  }
+  if (opts.cuda_graph && !device_scalars && world_rank == 0) {
+    CARBON_LOG_WARN(
+        "cg_poisson_unified[{}]: --cuda-graph with --scalars host bakes alpha/beta into the "
+        "captured graph at capture time; use --scalars device",
+        grid_tag);
+  }
+
+  Field u = grid.template newField<T, 1>(carbon::MemorySide::Device, "u");
+  Field b = grid.template newField<T, 1>(carbon::MemorySide::Device, "b");
+  Field p = grid.template newField<T, 1>(carbon::MemorySide::Device, "p");
+  Field r = grid.template newField<T, 1>(carbon::MemorySide::Device, "r");
+  Field s_field = grid.template newField<T, 1>(carbon::MemorySide::Device, "s");
+
+  // h = 1, so invh2 = 1. Matches the upstream Neon LaplacianMatVec scaling.
+  constexpr T invh2 = T{1};
+
+  T alpha_host = T{0};
+  T beta_host = T{0};
+
+  const carbon::reduce::ReduceOptions reduce_opts = make_reduce_options(opts);
   carbon::reduce::ReductionResultOptions scalar_opts{};
   if (device_scalars) {
     // Lagged wait_value needs a 2-slot ring. CUDA graphs freeze the device/host
@@ -1359,9 +1874,9 @@ run_cg(Grid& grid,
     // slot when graphing; residual checks sync each pair (no lag-1 pipeline).
     scalar_opts.slots = opts.cuda_graph ? 1U : 2U;
   }
-  carbon::ReductionResult<Scalar> delta_new(sys, scalar_opts);
-  carbon::ReductionResult<Scalar> delta_old(sys, scalar_opts);
-  carbon::ReductionResult<Scalar> pAp(sys, scalar_opts);
+  carbon::ReductionResult<T> delta_new(sys, scalar_opts);
+  carbon::ReductionResult<T> delta_old(sys, scalar_opts);
+  carbon::ReductionResult<T> pAp(sys, scalar_opts);
 
   carbon::Stream stream = sys.stream();
 
@@ -1371,17 +1886,16 @@ run_cg(Grid& grid,
   // The matvec inserts an auto-halo on u because @c init_u writes u and
   // @c matvec read_stencil-s it. Single-GPU runs collapse the halo to a no-op.
   carbon::Skeleton init(sys);
-  init.add(build_set_const<Grid, Scalar>(grid, b, Scalar{0}, "set_b=0"));
-  init.add(build_set_const<Grid, Scalar>(grid, p, Scalar{0}, "set_p=0"));
-  init.add(build_set_const<Grid, Scalar>(grid, r, Scalar{0}, "set_r=0"));
-  init.add(build_set_const<Grid, Scalar>(grid, s_field, Scalar{0}, "set_s=0"));
-  init.add(build_init_u<Scalar>(grid, u, static_cast<Scalar>(opts.bd_min),
-                                static_cast<Scalar>(opts.bd_max), "init_u"));
-  init.add(build_init_r<Scalar>(grid, r, u, b, "init_r"));
-  init.add(build_matvec<Scalar>(grid, u, s_field, invh2, "s:=Ax"));
-  init.add(build_axpy_minus<Scalar>(grid, r, s_field, "r-=s"));
-  init.add(build_reduce_rTr<Scalar>(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
-  init.add(build_copy_p_from_r<Scalar>(grid, p, r, "p:=r"));
+  init.add(build_set_const<Grid, T>(grid, b, T{0}, "set_b=0"));
+  init.add(build_set_const<Grid, T>(grid, p, T{0}, "set_p=0"));
+  init.add(build_set_const<Grid, T>(grid, r, T{0}, "set_r=0"));
+  init.add(build_set_const<Grid, T>(grid, s_field, T{0}, "set_s=0"));
+  init.add(build_init_u<Grid, T>(grid, u, opts.bd_min, opts.bd_max, "init_u"));
+  init.add(build_init_r<Grid, T>(grid, r, u, b, "init_r"));
+  init.add(build_matvec<Grid, T>(grid, u, s_field, invh2, "s:=Ax"));
+  init.add(build_axpy_minus<Grid, T>(grid, r, s_field, "r-=s"));
+  init.add(build_reduce_rTr<Grid, T>(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
+  init.add(build_copy_p_from_r<Grid, T>(grid, p, r, "p:=r"));
   init.compile();
 
   // Neon UpdateP-first CG iteration (gd-Neon CG.cpp), host scalars:
@@ -1394,108 +1908,62 @@ run_cg(Grid& grid,
   //   iter_pre  : update_p (beta_host) ; matvec(p -> s) ; reduce <p,s>
   //   host      : alpha_host = delta_new / pAp
   //   iter_post : update_x_r (alpha_host) ; reduce <r,r>
-  const auto overlap_opt = parse_overlap_mode(opts.overlap_raw);
-  if (!overlap_opt) {
-    CARBON_LOG_ERROR(
-        "cg_poisson_unified: unknown --overlap '{}' (expected "
-        "none|standard|extended|two-way-extended)",
-        opts.overlap_raw);
-    return EXIT_FAILURE;
-  }
-  const carbon::OverlapMode overlap_mode = *overlap_opt;
-
-  if (opts.executor != "node" && opts.executor != "graph") {
-    CARBON_LOG_ERROR("cg_poisson_unified: unknown --executor '{}' (expected node|graph)",
-                     opts.executor);
-    return EXIT_FAILURE;
-  }
-  carbon::Skeleton::Options iter_opts(
-      overlap_mode, opts.hp_halo ? carbon::StreamPriority::High : carbon::StreamPriority::Normal);
-  iter_opts.executor = opts.executor == "graph" ? carbon::SkeletonExecutor::GraphLevel
-                                                : carbon::SkeletonExecutor::NodeLevel;
-  iter_opts.use_cuda_graph = opts.cuda_graph;
-
-  if (device_scalars) {
-    if ((opts.warmup % 2U) != 0U || ((opts.max_iter - opts.warmup) % 2U) != 0U) {
-      CARBON_LOG_ERROR(
-          "cg_poisson_unified: --scalars device needs even --warmup and even timed "
-          "iters (max_iter - warmup); got warmup={} max_iter={}",
-          opts.warmup, opts.max_iter);
-      return EXIT_FAILURE;
-    }
-  }
+  const carbon::OverlapMode overlap_mode = opts.overlap;
+  const carbon::Skeleton::Options iter_opts = make_iter_options(opts);
 
   carbon::Skeleton iter_pair(sys, iter_opts);
   if (device_scalars) {
-    append_device_iteration<Scalar>(iter_pair, grid, u, r, p, s_field, invh2, delta_new, delta_old,
-                                    pAp, opts.fused_dots, reduce_opts);
-    append_device_iteration<Scalar>(iter_pair, grid, u, r, p, s_field, invh2, delta_old, delta_new,
-                                    pAp, opts.fused_dots, reduce_opts);
+    append_device_iteration<Grid, T>(iter_pair, grid, u, r, p, s_field, invh2, delta_new,
+                                     delta_old, pAp, opts.fused_dots, reduce_opts);
+    append_device_iteration<Grid, T>(iter_pair, grid, u, r, p, s_field, invh2, delta_old,
+                                     delta_new, pAp, opts.fused_dots, reduce_opts);
     iter_pair.compile();
   }
 
   // Full Neon-ordered iteration Skeleton (DOT / launch-order only for host path).
   carbon::Skeleton cg_iter_neon(sys, iter_opts);
-  cg_iter_neon.add(build_update_p<Scalar>(grid, p, r, beta_host, "p:=r+beta*p"));
-  cg_iter_neon.add(build_matvec<Scalar>(grid, p, s_field, invh2, "s:=Ap"));
-  cg_iter_neon.add(build_reduce_pAp<Scalar>(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
-  cg_iter_neon.add(build_update_x_r<Scalar>(grid, u, r, p, s_field, alpha_host, "x+=ap;r-=as"));
-  cg_iter_neon.add(build_reduce_rTr<Scalar>(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
+  cg_iter_neon.add(build_axpy_beta_host<Grid, T>(grid, p, r, beta_host, "p:=r+beta*p"));
+  cg_iter_neon.add(build_matvec<Grid, T>(grid, p, s_field, invh2, "s:=Ap"));
+  cg_iter_neon.add(build_reduce_pAp<Grid, T>(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
+  cg_iter_neon.add(build_update_x_r_host<Grid, T>(grid, u, r, p, s_field, alpha_host, "x+=ap;r-=as"));
+  cg_iter_neon.add(build_reduce_rTr<Grid, T>(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
   cg_iter_neon.compile();
 
   carbon::Skeleton iter_pre(sys, iter_opts);
-  iter_pre.add(build_update_p<Scalar>(grid, p, r, beta_host, "p:=r+beta*p"));
-  iter_pre.add(build_matvec<Scalar>(grid, p, s_field, invh2, "s:=Ap"));
-  iter_pre.add(build_reduce_pAp<Scalar>(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
+  iter_pre.add(build_axpy_beta_host<Grid, T>(grid, p, r, beta_host, "p:=r+beta*p"));
+  iter_pre.add(build_matvec<Grid, T>(grid, p, s_field, invh2, "s:=Ap"));
+  iter_pre.add(build_reduce_pAp<Grid, T>(grid, p, s_field, pAp, "pAp:=<p,s>", reduce_opts));
   iter_pre.compile();
 
   carbon::Skeleton iter_post(sys, iter_opts);
-  iter_post.add(build_update_x_r<Scalar>(grid, u, r, p, s_field, alpha_host, "x+=ap;r-=as"));
-  iter_post.add(build_reduce_rTr<Scalar>(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
+  iter_post.add(build_update_x_r_host<Grid, T>(grid, u, r, p, s_field, alpha_host, "x+=ap;r-=as"));
+  iter_post.add(build_reduce_rTr<Grid, T>(grid, r, delta_new, "delta:=<r,r>", reduce_opts));
   iter_post.compile();
 
   if (world_rank == 0) {
     CARBON_LOG_INFO(
-        "cg_poisson_unified[{}]: scalars={} init.kernels={}/{} neon_iter.kernels={}/{} "
+        "cg_poisson_unified[{}]: impl={} scalars={} init.kernels={}/{} neon_iter.kernels={}/{} "
         "iter_pre.kernels={}/{} iter_post.kernels={}/{} iter_pair.kernels={}/{} "
         "overlap={} hp_halo={}",
-        grid_tag, opts.scalars, init.size(), init.effective_kernels().size(), cg_iter_neon.size(),
-        cg_iter_neon.effective_kernels().size(), iter_pre.size(),
+        grid_tag, impl_name(opts.impl), opts.scalars, init.size(), init.effective_kernels().size(),
+        cg_iter_neon.size(), cg_iter_neon.effective_kernels().size(), iter_pre.size(),
         iter_pre.effective_kernels().size(), iter_post.size(), iter_post.effective_kernels().size(),
         iter_pair.size(), iter_pair.effective_kernels().size(), overlap_mode_name(overlap_mode),
         opts.hp_halo);
     if (opts.dump_dot) {
-      CARBON_LOG_INFO("cg_poisson_unified[{}]: --- init DAG ---\n{}", grid_tag,
-                      init.export_dot("cg_init"));
-      CARBON_LOG_INFO("cg_poisson_unified[{}]: --- neon_iter DAG ---\n{}", grid_tag,
-                      cg_iter_neon.export_dot("cg_neon_iter"));
-      CARBON_LOG_INFO("cg_poisson_unified[{}]: --- iter_pre DAG ---\n{}", grid_tag,
-                      iter_pre.export_dot("cg_iter_pre"));
-      CARBON_LOG_INFO("cg_poisson_unified[{}]: --- iter_post DAG ---\n{}", grid_tag,
-                      iter_post.export_dot("cg_iter_post"));
+      log_skeleton_dag(grid_tag, "init", "cg_init", init);
+      log_skeleton_dag(grid_tag, "neon_iter", "cg_neon_iter", cg_iter_neon);
+      log_skeleton_dag(grid_tag, "iter_pre", "cg_iter_pre", iter_pre);
+      log_skeleton_dag(grid_tag, "iter_post", "cg_iter_post", iter_post);
     }
     if (!opts.dot_out_prefix.empty()) {
-      const auto export_one = [&](carbon::Skeleton& sk, const char* tag) {
-        const std::string base = opts.dot_out_prefix + "_" + tag;
-        if (!sk.export_launch_matrix_dot_file(base + ".dot", std::string{"cg_"} + tag)) {
-          CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}.dot", base);
-        }
-        if (!sk.export_launch_order_file(base + ".txt")) {
-          CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}.txt", base);
-        }
-        if (opts.dot_matrix) {
-          if (!sk.export_kernel_list_dot_file(base + "_kernels.dot", std::string{"cg_"} + tag)) {
-            CARBON_LOG_ERROR("cg_poisson_unified: failed to write {}_kernels.dot", base);
-          }
-        }
-      };
-      export_one(init, "init");
-      export_one(cg_iter_neon, "neon_iter");
+      export_skeleton_files(opts, init, "init");
+      export_skeleton_files(opts, cg_iter_neon, "neon_iter");
       if (device_scalars) {
-        export_one(iter_pair, "iter_pair");
+        export_skeleton_files(opts, iter_pair, "iter_pair");
       } else {
-        export_one(iter_pre, "iter_pre");
-        export_one(iter_post, "iter_post");
+        export_skeleton_files(opts, iter_pre, "iter_pre");
+        export_skeleton_files(opts, iter_post, "iter_post");
       }
       CARBON_LOG_INFO("cg_poisson_unified[{}]: wrote Skeleton exports under prefix '{}'", grid_tag,
                       opts.dot_out_prefix);
@@ -1523,10 +1991,6 @@ run_cg(Grid& grid,
   std::vector<double> issue_ms;
   SkeletonProfile iter_pre_profile;
   SkeletonProfile iter_post_profile;
-  const auto ms_between = [](std::chrono::steady_clock::time_point a,
-                             std::chrono::steady_clock::time_point b) -> double {
-    return std::chrono::duration<double, std::milli>(b - a).count();
-  };
 
   if (device_scalars) {
     // Unrolled pair: each iter_pair.run() advances two CG iterations without a host
@@ -1554,15 +2018,17 @@ run_cg(Grid& grid,
       if (graph_async) {
         graph_pair_done.record(iter_pair.streams()[0]);
         graph_pair_done.synchronize();
-        delta_new_h = delta_new.value_at_lag(carbon::DataView::Standard, /*lag=*/0U);
+        delta_new_h =
+            static_cast<double>(delta_new.value_at_lag(carbon::DataView::Standard, /*lag=*/0U));
       } else if (async_check) {
-        delta_new_h = delta_new.wait_value(carbon::DataView::Standard, /*lag=*/1U);
+        delta_new_h =
+            static_cast<double>(delta_new.wait_value(carbon::DataView::Standard, /*lag=*/1U));
         checked_iter = iter;
       } else {
         iter_pair.wait();
         delta_new.sync(stream);
         stream.wait();
-        delta_new_h = delta_new.host_value();
+        delta_new_h = static_cast<double>(delta_new.host_value());
       }
       const auto iter_t1 = std::chrono::steady_clock::now();
       if (collect_timing) {
@@ -1589,7 +2055,8 @@ run_cg(Grid& grid,
     } else if (async_check && iter > 0U) {
       // Drain the last enqueued pair; its time belongs to the timed window.
       const auto drain_t0 = std::chrono::steady_clock::now();
-      delta_new_h = delta_new.wait_value(carbon::DataView::Standard, /*lag=*/0U);
+      delta_new_h =
+          static_cast<double>(delta_new.wait_value(carbon::DataView::Standard, /*lag=*/0U));
       iter_pair.wait();
       const double drain_ms = ms_between(drain_t0, std::chrono::steady_clock::now());
       if (!iteration_ms.empty()) {
@@ -1608,7 +2075,7 @@ run_cg(Grid& grid,
     const bool collect_timing = iter >= opts.warmup;
     const bool drain = opts.sync_check || opts.profile_steps;
 
-    beta_host = (delta_old_h > 0.0) ? static_cast<Scalar>(delta_new_h / delta_old_h) : Scalar{0};
+    beta_host = (delta_old_h > 0.0) ? static_cast<T>(delta_new_h / delta_old_h) : T{0};
     double iter_issue_ms = 0.0;
 
     if (opts.profile_steps) {
@@ -1625,13 +2092,13 @@ run_cg(Grid& grid,
         iter_pre.wait();
       }
     }
-    const auto host_scalar = [&](carbon::ReductionResult<Scalar>& r) -> double {
+    const auto host_scalar = [&](carbon::ReductionResult<T>& rr) -> double {
       if (drain) {
-        r.sync(stream);
+        rr.sync(stream);
         stream.wait();
-        return r.host_value();
+        return static_cast<double>(rr.host_value());
       }
-      return r.wait_value();
+      return static_cast<double>(rr.wait_value());
     };
     const double pAp_h = host_scalar(pAp);
     if (!(pAp_h > 0.0)) {
@@ -1642,7 +2109,7 @@ run_cg(Grid& grid,
       }
       return EXIT_FAILURE;
     }
-    alpha_host = static_cast<Scalar>(delta_new_h / pAp_h);
+    alpha_host = static_cast<T>(delta_new_h / pAp_h);
 
     if (opts.profile_steps) {
       const auto phases = iter_post.run_profile();
@@ -1662,7 +2129,7 @@ run_cg(Grid& grid,
     delta_new_h = host_scalar(delta_new);
     const auto iter_t1 = std::chrono::steady_clock::now();
     if (collect_timing) {
-      iteration_ms.push_back(std::chrono::duration<double, std::milli>(iter_t1 - iter_t0).count());
+      iteration_ms.push_back(ms_between(iter_t0, iter_t1));
       if (!opts.profile_steps) {
         issue_ms.push_back(iter_issue_ms);
       }
@@ -1673,7 +2140,7 @@ run_cg(Grid& grid,
         ((iter + 1) % static_cast<size_t>(opts.report_every) == 0U || r_norm <= abs_target)) {
       CARBON_LOG_INFO(
           "cg_poisson_unified[{}]: iter {:5d}  ||r||={:.6e}  alpha={:+.3e}  beta={:+.3e}", grid_tag,
-          iter + 1, r_norm, alpha_host, beta_host);
+          iter + 1, r_norm, static_cast<double>(alpha_host), static_cast<double>(beta_host));
     }
     if (r_norm <= abs_target) {
       converged = true;
@@ -1681,140 +2148,429 @@ run_cg(Grid& grid,
     CARBON_HALO_NVTX_POP();
   }
 
-  const double final_r_norm = std::sqrt(std::max(0.0, delta_new_h));
-  if (world_rank == 0) {
-    if (converged) {
-      CARBON_LOG_INFO("cg_poisson_unified[{}]: CONVERGED at iter {}  ||r||={:.6e}", grid_tag, iter,
-                      final_r_norm);
-    } else {
-      CARBON_LOG_INFO(
-          "cg_poisson_unified[{}]: STOPPED at iter {}  ||r||={:.6e}  (tolerance not met)", grid_tag,
-          iter, final_r_norm);
-    }
+  CgResults res;
+  res.iterations = iter;
+  res.converged = converged;
+  res.r0_norm = r0_norm;
+  res.final_r_norm = std::sqrt(std::max(0.0, delta_new_h));
+  res.iteration_ms = std::move(iteration_ms);
+  res.issue_ms = std::move(issue_ms);
+  res.iter_pre_profile = std::move(iter_pre_profile);
+  res.iter_post_profile = std::move(iter_post_profile);
 
-    if (iteration_ms.empty()) {
-      CARBON_LOG_INFO("cg_poisson_unified[{}]: no timed iterations (warmup={}, max_iter={})",
-                      grid_tag, opts.warmup, opts.max_iter);
-    } else {
-      const SampleStats stats = compute_sample_stats(iteration_ms);
-      CARBON_LOG_INFO(
-          "cg_poisson_unified[{}]: iteration ms: n={} warmup={} min={:.3f} max={:.3f} "
-          "mean={:.3f} std={:.3f} median={:.3f}",
-          grid_tag, stats.n, opts.warmup, stats.min, stats.max, stats.mean, stats.stddev,
-          stats.median);
-      const double total_ms = std::accumulate(iteration_ms.begin(), iteration_ms.end(), 0.0);
-      const double mdofs = static_cast<double>(opts.nx) * static_cast<double>(opts.ny) *
-                           static_cast<double>(opts.nz) * static_cast<double>(stats.n) /
-                           (total_ms * 1.0e3);
-      const double issue_median = issue_ms.empty() ? 0.0 : compute_sample_stats(issue_ms).median;
-      std::cout << "MDOFS=" << mdofs << " ITER_MS=" << stats.median << " ISSUE_MS=" << issue_median
-                << std::endl;
-    }
 
-    if (!opts.report_path.empty()) {
-      CgResults res;
-      res.iterations = iter;
-      res.converged = converged;
-      res.r0_norm = r0_norm;
-      res.final_r_norm = final_r_norm;
-      res.iteration_ms = iteration_ms;
-      res.issue_ms = issue_ms;
-      if (!write_cg_report(opts, ctx, sys, overlap_mode_name(overlap_mode), res)) {
-        return EXIT_FAILURE;
-      }
-    }
-
-    if (opts.profile_steps) {
-      CARBON_LOG_INFO(
-          "cg_poisson_unified[{}]: step profile (host-drained phase makespans; "
-          "timing is perturbed by --profile-steps)",
-          grid_tag);
-      print_profile_summary(grid_tag, "iter_pre", iter_pre_profile);
-      print_profile_summary(grid_tag, "iter_post", iter_post_profile);
-    }
+  if (!finish_run(opts, ctx, sys, grid_tag, res)) {
+    return EXIT_FAILURE;
   }
-
-  // ---- Optional VTK dump ------------------------------------------------
-  // Same pattern as benchmarks/lbm_ldc: build a small
-  // Skeleton that materialises the solution (and a gradient) into
-  // HostDevice fields, download them, then write via carbon::io::write_vtk.
-  // Only carbon::Dense and carbon::DenseDistributed have a VTK writer;
-  // DenseDisg and Block are skipped with a warning (matching LBM).
-  if (!opts.vtk_path.empty()) {
-    if constexpr (std::is_same_v<Grid, carbon::Dense> ||
-                  std::is_same_v<Grid, carbon::DenseDistributed>) {
-      auto u_scalar = grid.template newField<float, 1>(carbon::MemorySide::HostDevice, "u");
-      auto grad_field = grid.template newField<float, 3>(carbon::MemorySide::HostDevice, "grad_u");
-
-      carbon::Skeleton vtk_sk(sys);
-      vtk_sk.add(build_solution_to_float<Scalar>(grid, u, u_scalar, "vtk_u"));
-      vtk_sk.add(build_gradient<Scalar>(grid, u, grad_field,
-                                        /*inv2h=*/invh2 * static_cast<Scalar>(0.5), "vtk_grad"));
-      try {
-        vtk_sk.compile();
-        vtk_sk.run();
-        vtk_sk.wait();
-      } catch (const std::exception& e) {
-        CARBON_LOG_ERROR("cg_poisson_unified: VTK kernel failed: {}", e.what());
-        return EXIT_FAILURE;
-      }
-
-      carbon::Stream dl_stream = sys.stream();
-      try {
-        carbon::Transfer<float>(sys, u_scalar.gpu_buffers(), u_scalar.cpu_buffers())(dl_stream);
-        carbon::Transfer<float>(sys, grad_field.gpu_buffers(), grad_field.cpu_buffers())(dl_stream);
-        dl_stream.wait();
-      } catch (const std::exception& e) {
-        CARBON_LOG_ERROR("cg_poisson_unified: VTK download failed: {}", e.what());
-        return EXIT_FAILURE;
-      }
-
-      try {
-        carbon::io::write_vtk(opts.vtk_path, grid, u_scalar, grad_field);
-        // Master .vtm alongside the per-rank shards (no-op on single rank).
-        carbon::io::write_vtk_multiblock_index(opts.vtk_path, grid);
-      } catch (const std::exception& e) {
-        CARBON_LOG_ERROR("cg_poisson_unified: write_vtk('{}') failed: {}", opts.vtk_path, e.what());
-        return EXIT_FAILURE;
-      }
-      if (world_rank == 0) {
-        CARBON_LOG_INFO("cg_poisson_unified[{}]: wrote VTK (u + grad_u) to {}", grid_tag,
-                        opts.vtk_path);
-      }
-    } else {
-      if (world_rank == 0) {
-        CARBON_LOG_WARN(
-            "cg_poisson_unified[{}]: --vtk-out is only supported for --grid dense "
-            "and --grid dense_distributed disg_distributed (no VTK writer for {}); skipping dump.",
-            grid_tag, grid_tag);
-      }
-    }
+  if (world_rank == 0 && opts.profile_steps) {
+    CARBON_LOG_INFO(
+        "cg_poisson_unified[{}]: step profile (host-drained phase makespans; "
+        "timing is perturbed by --profile-steps)",
+        grid_tag);
+    print_profile_summary(grid_tag, "iter_pre", res.iter_pre_profile);
+    print_profile_summary(grid_tag, "iter_post", res.iter_post_profile);
   }
-  // ---- end VTK dump -----------------------------------------------------
-
-  if (iter == opts.max_iter) {
-    if (world_rank == 0) {
-      CARBON_LOG_INFO("cg_poisson_unified[{}]: halted at max_iter={}, convergence status: {}",
-                      grid_tag, opts.max_iter, converged);
-    }
-    return EXIT_SUCCESS;
+  if (!maybe_write_vtk<Grid, T>(grid, sys, u, opts, grid_tag, world_rank)) {
+    return EXIT_FAILURE;
   }
-
-  return (final_r_norm <= abs_target) ? EXIT_SUCCESS : EXIT_FAILURE;
+  return cg_exit_code(opts, ctx, grid_tag, res, abs_target);
 }
 
-// --precision fp32|fp64 (validated in parse_cli) selects the Scalar of run_cg.
-template <typename Grid>
+// ---- Solver: Chronopoulos-Gear CG (--impl chronopoulos) ---------------------
+//
+// Body: p,s updates → x,r → w := A r → combined (gamma, delta) sync point. Host alpha/beta,
+// one host sync per iteration (always drains; --sync-check is a no-op here).
+
+template <typename Grid,
+          typename T>
 auto
-run_cg_dispatch(Grid& grid,
-                carbon::System& sys,
-                const Options& opts,
-                std::string_view grid_tag,
-                const RunContext& ctx) -> int {
-  if (opts.precision == "fp32") {
-    return run_cg<float>(grid, sys, opts, grid_tag, ctx);
+run_cg_chronopoulos(Grid& grid,
+                    carbon::System& sys,
+                    const Options& opts,
+                    std::string_view grid_tag,
+                    const RunContext& ctx) -> int {
+  using Field = typename Grid::template Field<T, 1>;
+  const int world_rank = ctx.world_rank;
+
+  Field u = grid.template newField<T, 1>(carbon::MemorySide::Device, "u");
+  Field b = grid.template newField<T, 1>(carbon::MemorySide::Device, "b");
+  Field p = grid.template newField<T, 1>(carbon::MemorySide::Device, "p");
+  Field r = grid.template newField<T, 1>(carbon::MemorySide::Device, "r");
+  Field s_field = grid.template newField<T, 1>(carbon::MemorySide::Device, "s");
+  Field w = grid.template newField<T, 1>(carbon::MemorySide::Device, "w");
+
+  constexpr T invh2 = T{1};
+  T alpha = T{0};
+  T beta = T{0};
+  T gamma_old = T{0};
+
+  const carbon::reduce::ReduceOptions reduce_opts = make_reduce_options(opts);
+  carbon::ReductionResult<T> gamma_rr(sys);
+  carbon::ReductionResult<T> delta_wr(sys);
+  carbon::Stream stream = sys.stream();
+  const carbon::Skeleton::Options iter_opts = make_iter_options(opts);
+
+  carbon::Skeleton init(sys);
+  init.add(build_set_const<Grid, T>(grid, b, T{0}, "set_b=0"));
+  init.add(build_set_const<Grid, T>(grid, p, T{0}, "set_p=0"));
+  init.add(build_set_const<Grid, T>(grid, r, T{0}, "set_r=0"));
+  init.add(build_set_const<Grid, T>(grid, s_field, T{0}, "set_s=0"));
+  init.add(build_set_const<Grid, T>(grid, w, T{0}, "set_w=0"));
+  init.add(build_init_u<Grid, T>(grid, u, opts.bd_min, opts.bd_max, "init_u"));
+  init.add(build_init_r<Grid, T>(grid, r, u, b, "init_r"));
+  init.add(build_matvec<Grid, T>(grid, u, s_field, invh2, "s:=Ax"));
+  init.add(build_axpy_minus<Grid, T>(grid, r, s_field, "r-=s"));
+  init.add(build_matvec<Grid, T>(grid, r, w, invh2, "w:=Ar"));
+  init.add(build_reduce_rTr<Grid, T>(grid, r, gamma_rr, "gamma:=<r,r>", reduce_opts));
+  init.add(build_reduce_wr<Grid, T>(grid, w, r, delta_wr, "delta:=<w,r>", reduce_opts));
+  init.compile();
+
+  carbon::Skeleton iter_sk(sys, iter_opts);
+  iter_sk.add(build_axpy_beta_host<Grid, T>(grid, p, r, beta, "p:=r+beta*p"));
+  iter_sk.add(build_axpy_beta_host<Grid, T>(grid, s_field, w, beta, "s:=w+beta*s"));
+  iter_sk.add(build_update_x_r_host<Grid, T>(grid, u, r, p, s_field, alpha, "x+=ap;r-=as"));
+  iter_sk.add(build_matvec<Grid, T>(grid, r, w, invh2, "w:=Ar"));
+  iter_sk.add(build_reduce_rTr<Grid, T>(grid, r, gamma_rr, "gamma:=<r,r>", reduce_opts));
+  iter_sk.add(build_reduce_wr<Grid, T>(grid, w, r, delta_wr, "delta:=<w,r>", reduce_opts));
+  iter_sk.compile();
+
+  if (world_rank == 0) {
+    CARBON_LOG_INFO(
+        "cg_poisson_unified[{}]: impl={} scalars={} init.kernels={}/{} iter.kernels={}/{} "
+        "overlap={} hp_halo={}",
+        grid_tag, impl_name(opts.impl), opts.scalars, init.size(), init.effective_kernels().size(),
+        iter_sk.size(), iter_sk.effective_kernels().size(), overlap_mode_name(opts.overlap),
+        opts.hp_halo);
+    if (opts.dump_dot) {
+      log_skeleton_dag(grid_tag, "init", "cg_init", init);
+      log_skeleton_dag(grid_tag, "chronopoulos iter", "cg_chronopoulos", iter_sk);
+    }
+    if (!opts.dot_out_prefix.empty()) {
+      export_skeleton_files(opts, init, "init");
+      export_skeleton_files(opts, iter_sk, "iter");
+    }
   }
-  return run_cg<double>(grid, sys, opts, grid_tag, ctx);
+
+  init.run();
+  init.wait();
+  gamma_rr.sync(stream);
+  delta_wr.sync(stream);
+  stream.wait();
+  const T gamma0_t = gamma_rr.host_value();
+  const T delta0_t = delta_wr.host_value();
+  const double gamma0 = static_cast<double>(gamma0_t);
+  const double r0_norm = std::sqrt(std::max(0.0, gamma0));
+  const double abs_target = std::max(opts.tol_abs, opts.tol_rel * r0_norm);
+  bool converged = (r0_norm <= abs_target);
+  // Init seeds alpha, beta, gamma_old for the first body step; subsequent updates use the
+  // recurrence (first_iter = false).
+  if (!converged &&
+      !update_chronopoulos_scalars(gamma0_t, delta0_t, gamma_old, alpha, beta, /*first_iter=*/true)) {
+    CARBON_LOG_ERROR("cg_poisson_unified[{}]: chronopoulos init scalars failed", grid_tag);
+    return EXIT_FAILURE;
+  }
+  if (world_rank == 0) {
+    CARBON_LOG_INFO("cg_poisson_unified[{}]: ||r_0|| = {:.6e}, target ||r|| = {:.6e}", grid_tag,
+                    r0_norm, abs_target);
+  }
+
+  double gamma_h = gamma0;
+  size_t iter = 0;
+  std::vector<double> iteration_ms;
+  std::vector<double> issue_ms;
+
+  for (; iter < opts.max_iter && !converged; ++iter) {
+    CARBON_HALO_NVTX_PUSH("cg_iter");
+    const auto iter_t0 = std::chrono::steady_clock::now();
+    const bool collect_timing = iter >= opts.warmup;
+
+    iter_sk.run();
+    const auto issue_t1 = std::chrono::steady_clock::now();
+    iter_sk.wait();
+    gamma_rr.sync(stream);
+    delta_wr.sync(stream);
+    stream.wait();
+    const T gamma_t = gamma_rr.host_value();
+    const T delta_t = delta_wr.host_value();
+    const auto iter_t1 = std::chrono::steady_clock::now();
+    if (collect_timing) {
+      iteration_ms.push_back(ms_between(iter_t0, iter_t1));
+      issue_ms.push_back(ms_between(iter_t0, issue_t1));
+    }
+
+    gamma_h = static_cast<double>(gamma_t);
+    const double r_norm = std::sqrt(std::max(0.0, gamma_h));
+    if (world_rank == 0 &&
+        ((iter + 1) % static_cast<size_t>(opts.report_every) == 0U || r_norm <= abs_target)) {
+      CARBON_LOG_INFO("cg_poisson_unified[{}]: iter {:5d}  ||r||={:.6e}  (chronopoulos)",
+                      grid_tag, iter + 1, r_norm);
+    }
+    if (r_norm <= abs_target) {
+      // Converged: do not advance the recurrence (gamma may be exactly 0 here).
+      converged = true;
+    } else if (!update_chronopoulos_scalars(gamma_t, delta_t, gamma_old, alpha, beta,
+                                            /*first_iter=*/false)) {
+      CARBON_HALO_NVTX_POP();
+      if (world_rank == 0) {
+        CARBON_LOG_ERROR(
+            "cg_poisson_unified[{}]: chronopoulos scalar update failed at iter {} "
+            "(gamma={:.6e}, delta={:.6e})",
+            grid_tag, iter, gamma_h, static_cast<double>(delta_t));
+      }
+      return EXIT_FAILURE;
+    }
+    CARBON_HALO_NVTX_POP();
+  }
+
+  CgResults res;
+  res.iterations = iter;
+  res.converged = converged;
+  res.r0_norm = r0_norm;
+  res.final_r_norm = std::sqrt(std::max(0.0, gamma_h));
+  res.iteration_ms = std::move(iteration_ms);
+  res.issue_ms = std::move(issue_ms);
+
+  if (!finish_run(opts, ctx, sys, grid_tag, res)) {
+    return EXIT_FAILURE;
+  }
+  if (!maybe_write_vtk<Grid, T>(grid, sys, u, opts, grid_tag, world_rank)) {
+    return EXIT_FAILURE;
+  }
+  return cg_exit_code(opts, ctx, grid_tag, res, abs_target);
+}
+
+// ---- Solver: pipelined CG (--impl pipelined) --------------------------------
+//
+// One Skeleton, two unrolled pipelined steps (gamma/alpha ping-pong). Each step is
+// gamma, delta, q := A w + one fused pipe_step kernel (device alpha/beta, no host sync).
+// The step's own gamma is the residual *before* its update, so the true residual is measured
+// with a separate reduction at the end of warmup and of every repetition; the timed region
+// ends before that reduction. Convergence is therefore only checked at those boundaries.
+
+template <typename Grid,
+          typename T>
+auto
+run_cg_pipelined(Grid& grid,
+                 carbon::System& sys,
+                 const Options& opts,
+                 std::string_view grid_tag,
+                 const RunContext& ctx) -> int {
+  using Field = typename Grid::template Field<T, 1>;
+  const int world_rank = ctx.world_rank;
+
+  if (sys.gpu_group().size() > 1U) {
+    CARBON_LOG_ERROR(
+        "cg_poisson_unified[{}]: --impl pipelined needs one GPU per process (got {} local GPUs)",
+        grid_tag, sys.gpu_group().size());
+    return EXIT_FAILURE;
+  }
+  if ((opts.warmup % 2U) != 0U || (opts.iters_per_rep % 2U) != 0U) {
+    CARBON_LOG_ERROR(
+        "cg_poisson_unified[{}]: --impl pipelined needs even --warmup and even iters_per_rep "
+        "(got warmup={}, iters_per_rep={})",
+        grid_tag, opts.warmup, opts.iters_per_rep);
+    return EXIT_FAILURE;
+  }
+
+  Field u = grid.template newField<T, 1>(carbon::MemorySide::Device, "u");
+  Field b = grid.template newField<T, 1>(carbon::MemorySide::Device, "b");
+  Field p = grid.template newField<T, 1>(carbon::MemorySide::Device, "p");
+  Field r = grid.template newField<T, 1>(carbon::MemorySide::Device, "r");
+  Field s_field = grid.template newField<T, 1>(carbon::MemorySide::Device, "s");
+  Field w = grid.template newField<T, 1>(carbon::MemorySide::Device, "w");
+  Field q = grid.template newField<T, 1>(carbon::MemorySide::Device, "q");
+  Field z = grid.template newField<T, 1>(carbon::MemorySide::Device, "z");
+
+  constexpr T invh2 = T{1};
+  const T inv_n_global =
+      T{1} / static_cast<T>(static_cast<double>(opts.nx) * static_cast<double>(opts.ny) *
+                            static_cast<double>(opts.nz));
+
+  const carbon::reduce::ReduceOptions reduce_opts = make_reduce_options(opts);
+  carbon::ReductionResult<T> gamma0(sys);
+  carbon::ReductionResult<T> gamma1(sys);
+  carbon::ReductionResult<T> delta(sys);
+  carbon::ReductionResult<T> alpha0(sys);
+  carbon::ReductionResult<T> alpha1(sys);
+  carbon::ReductionResult<T> resid(sys);
+  carbon::Stream stream = sys.stream();
+  const carbon::Skeleton::Options iter_opts = make_iter_options(opts);
+
+  carbon::Skeleton init(sys);
+  init.add(build_set_const<Grid, T>(grid, b, T{0}, "set_b=0"));
+  init.add(build_set_const<Grid, T>(grid, p, T{0}, "set_p=0"));
+  init.add(build_set_const<Grid, T>(grid, r, T{0}, "set_r=0"));
+  init.add(build_set_const<Grid, T>(grid, s_field, T{0}, "set_s=0"));
+  init.add(build_set_const<Grid, T>(grid, w, T{0}, "set_w=0"));
+  init.add(build_set_const<Grid, T>(grid, q, T{0}, "set_q=0"));
+  init.add(build_set_const<Grid, T>(grid, z, T{0}, "set_z=0"));
+  init.add(build_init_u<Grid, T>(grid, u, opts.bd_min, opts.bd_max, "init_u"));
+  init.add(build_init_r<Grid, T>(grid, r, u, b, "init_r"));
+  init.add(build_matvec<Grid, T>(grid, u, s_field, invh2, "s:=Ax"));
+  init.add(build_axpy_minus<Grid, T>(grid, r, s_field, "r-=s"));
+  init.add(build_matvec<Grid, T>(grid, r, w, invh2, "w:=Ar"));
+  init.add(build_reduce_rTr<Grid, T>(grid, r, gamma0, "gamma0:=<r,r>", reduce_opts));
+  init.compile();
+
+  // gamma/alpha ping-pong; first step is detected on-device (gamma_old still cleared).
+  carbon::Skeleton iter_pair(sys, iter_opts);
+  append_pipe_iteration_device<Grid, T>(iter_pair, grid, u, r, w, p, s_field, q, z, invh2, gamma0,
+                                        gamma1, delta, alpha1, alpha0, inv_n_global, reduce_opts);
+  append_pipe_iteration_device<Grid, T>(iter_pair, grid, u, r, w, p, s_field, q, z, invh2, gamma1,
+                                        gamma0, delta, alpha0, alpha1, inv_n_global, reduce_opts);
+  iter_pair.compile();
+
+  // True-residual probe, built once (kept out of the timed region).
+  carbon::Skeleton norm(sys);
+  norm.add(build_reduce_rTr<Grid, T>(grid, r, resid, "resid:=<r,r>", reduce_opts));
+  norm.compile();
+
+  if (world_rank == 0) {
+    CARBON_LOG_INFO(
+        "cg_poisson_unified[{}]: impl={} scalars={} overlap={} hp_halo={} max_iter={} "
+        "warmup={} reps={} x {}",
+        grid_tag, impl_name(opts.impl), opts.scalars, overlap_mode_name(opts.overlap),
+        opts.hp_halo, opts.max_iter, opts.warmup, opts.reps, opts.iters_per_rep);
+    if (opts.dump_dot) {
+      log_skeleton_dag(grid_tag, "init", "cg_init", init);
+      log_skeleton_dag(grid_tag, "pipelined iter_pair", "cg_pipe_pair", iter_pair);
+    }
+    if (!opts.dot_out_prefix.empty()) {
+      export_skeleton_files(opts, init, "init");
+      export_skeleton_files(opts, iter_pair, "iter_pair");
+    }
+  }
+
+  init.run();
+  init.wait();
+  gamma0.sync(stream);
+  stream.wait();
+  const double gamma_init = static_cast<double>(gamma0.host_value());
+  const double r0_norm = std::sqrt(std::max(0.0, gamma_init));
+  const double abs_target = std::max(opts.tol_abs, opts.tol_rel * r0_norm);
+  if (world_rank == 0) {
+    CARBON_LOG_INFO("cg_poisson_unified[{}]: ||r_0|| = {:.6e}, target ||r|| = {:.6e}", grid_tag,
+                    r0_norm, abs_target);
+  }
+
+  double gamma_h = gamma_init;
+  size_t iter = 0;
+  bool converged = (r0_norm <= abs_target);
+  std::vector<double> iteration_ms;
+
+  const auto sync_true_residual = [&]() {
+    norm.run();
+    norm.wait();
+    resid.sync(stream);
+    stream.wait();
+    gamma_h = static_cast<double>(resid.host_value());
+  };
+
+  {
+    const size_t pairs = opts.warmup / 2U;
+    for (size_t i = 0; i < pairs && !converged; ++i) {
+      iter_pair.run();
+      iter += 2;
+    }
+    iter_pair.wait();
+    if (iter > 0U) {
+      sync_true_residual();
+      converged = (std::sqrt(std::max(0.0, gamma_h)) <= abs_target);
+    }
+  }
+
+  for (int64_t rep = 0; rep < opts.reps && !converged; ++rep) {
+    CARBON_HALO_NVTX_PUSH("cg_rep");
+    const auto t0 = std::chrono::steady_clock::now();
+    const size_t pairs = opts.iters_per_rep / 2U;
+    for (size_t i = 0; i < pairs; ++i) {
+      iter_pair.run();
+    }
+    iter_pair.wait();
+    const auto t1 = std::chrono::steady_clock::now();
+    iter += opts.iters_per_rep;
+    sync_true_residual();  // untimed bookkeeping
+    const double per_iter = ms_between(t0, t1) / static_cast<double>(opts.iters_per_rep);
+    for (size_t i = 0; i < opts.iters_per_rep; ++i) {
+      iteration_ms.push_back(per_iter);
+    }
+    const double r_norm = std::sqrt(std::max(0.0, gamma_h));
+    converged = (r_norm <= abs_target);
+    if (world_rank == 0) {
+      CARBON_LOG_INFO("cg_poisson_unified[{}]: rep {}/{}  ||r||={:.6e}  {:.3f} ms/iter",
+                      grid_tag, rep + 1, opts.reps, r_norm, per_iter);
+    }
+    CARBON_HALO_NVTX_POP();
+  }
+
+  CgResults res;
+  res.iterations = iter;
+  res.converged = converged;
+  res.r0_norm = r0_norm;
+  res.final_r_norm = std::sqrt(std::max(0.0, gamma_h));
+  res.iteration_ms = std::move(iteration_ms);
+
+  if (!finish_run(opts, ctx, sys, grid_tag, res)) {
+    return EXIT_FAILURE;
+  }
+  if (!maybe_write_vtk<Grid, T>(grid, sys, u, opts, grid_tag, world_rank)) {
+    return EXIT_FAILURE;
+  }
+  return cg_exit_code(opts, ctx, grid_tag, res, abs_target);
+}
+
+// ---- Dispatch ---------------------------------------------------------------
+
+template <typename Grid,
+          typename T>
+auto
+run_solver(Grid& grid,
+           carbon::System& sys,
+           const Options& opts,
+           std::string_view grid_tag,
+           const RunContext& ctx) -> int {
+  switch (opts.impl) {
+    case Impl::Cg:
+    case Impl::Single:
+    case Impl::SingleFused:
+      return run_cg_classic<Grid, T>(grid, sys, opts, grid_tag, ctx);
+    case Impl::Chronopoulos:
+      return run_cg_chronopoulos<Grid, T>(grid, sys, opts, grid_tag, ctx);
+    case Impl::Pipelined:
+      if constexpr (std::is_same_v<Grid, BlockGrid>) {
+        // alpha travels through a Sum reduction of N copies of alpha / N; Block retains only the
+        // sphere, so the reduced cell count is not nx*ny*nz.
+        CARBON_LOG_ERROR("cg_poisson_unified: --impl pipelined is not supported on --grid block");
+        return EXIT_FAILURE;
+      } else {
+        return run_cg_pipelined<Grid, T>(grid, sys, opts, grid_tag, ctx);
+      }
+  }
+  return EXIT_FAILURE;
+}
+
+// fp32 is only instantiated where kAllowSingle is true (compile time: every Grid x T pair
+// instantiates ~40 kernels).
+template <typename Grid,
+          bool kAllowSingle>
+auto
+run_grid(Grid& grid,
+         carbon::System& sys,
+         const Options& opts,
+         std::string_view grid_tag,
+         const RunContext& ctx) -> int {
+  if (opts.precision == Precision::Single) {
+    if constexpr (kAllowSingle) {
+      return run_solver<Grid, float>(grid, sys, opts, grid_tag, ctx);
+    } else {
+      CARBON_LOG_ERROR(
+          "cg_poisson_unified: --precision single is only instantiated for --grid dense, "
+          "dense_distributed or disg_distributed (got {})",
+          grid_tag);
+      return EXIT_FAILURE;
+    }
+  }
+  return run_solver<Grid, double>(grid, sys, opts, grid_tag, ctx);
 }
 
 }  // namespace
@@ -1844,15 +2600,26 @@ main(int argc,
   const carbon::DecompositionMode dec_mode = carbon::DecompositionMode::Slab;
 #endif
 
+  // --impl pipelined reads device scalars that live on the root GPU only: one GPU per process.
+  const auto make_local_gpus = [&]() -> std::vector<carbon::detail::Gpu> {
+    std::vector<carbon::detail::Gpu> gpus = carbon::get_all_devices();
+    if (opts.impl == Impl::Pipelined) {
+      while (gpus.size() > 1U) {
+        gpus.pop_back();
+      }
+    }
+    return gpus;
+  };
+
 #ifdef CARBON_HAVE_MPI_NCCL
   auto distributed = std::make_shared<const carbon::Distributed>();
   const int world_size = distributed->world_size();
   const int world_rank = distributed->world_rank();
   carbon::System sys =
-      (world_size > 1) ? carbon::System(distributed) : carbon::System(carbon::get_all_devices());
+      (world_size > 1) ? carbon::System(distributed) : carbon::System(make_local_gpus());
   const bool is_distributed = (world_size > 1);
 #else
-  carbon::System sys(carbon::get_all_devices());
+  carbon::System sys(make_local_gpus());
   const int world_size = 1;
   const int world_rank = 0;
   const bool is_distributed = false;
@@ -1862,15 +2629,20 @@ main(int argc,
     CARBON_LOG_ERROR("cg_poisson_unified: no devices visible");
     return EXIT_FAILURE;
   }
+  if (opts.impl == Impl::Pipelined && world_rank == 0 && carbon::get_all_devices().size() > 1U &&
+      world_size == 1) {
+    CARBON_LOG_INFO(
+        "cg_poisson_unified: --impl pipelined uses 1 GPU (device scalars are root-GPU only); "
+        "set CUDA_VISIBLE_DEVICES to pick a different one");
+  }
 
   if (world_rank == 0) {
     CARBON_LOG_INFO(
-        "cg_poisson_unified: grid={} precision={} nx={} ny={} nz={} max_iter={} tol_rel={:.1e} "
-        "tol_abs={:.1e} "
-        "bd_min={:+.3f} bd_max={:+.3f} backend={} gpus_local={} world_size={} distributed={} "
-        "decomposition={}",
-        opts.grid_kind, opts.precision, opts.nx, opts.ny, opts.nz, opts.max_iter, opts.tol_rel,
-        opts.tol_abs, opts.bd_min, opts.bd_max,
+        "cg_poisson_unified: impl={} precision={} grid={} nx={} ny={} nz={} max_iter={} "
+        "tol_rel={:.1e} tol_abs={:.1e} bd_min={:+.3f} bd_max={:+.3f} backend={} gpus_local={} "
+        "world_size={} distributed={} decomposition={}",
+        impl_name(opts.impl), precision_name(opts.precision), opts.grid_kind, opts.nx, opts.ny,
+        opts.nz, opts.max_iter, opts.tol_rel, opts.tol_abs, opts.bd_min, opts.bd_max,
 #if CARBON_BACKEND_IS_SYCL
         "SYCL",
 #else
@@ -1891,7 +2663,11 @@ main(int argc,
   std::optional<carbon::ProcessGrid> pg;
   if (is_distributed &&
       (opts.grid_kind == "dense_distributed" || opts.grid_kind == "disg_distributed")) {
+#ifdef CARBON_HAVE_MPI_NCCL
+    pg.emplace(carbon::ProcessGrid::topology_aware(*distributed, dec_mode, carbon::RankMappingPolicy::MortonNodeTile));
+#else
     pg.emplace(carbon::ProcessGrid::make(world_size, dec_mode));
+#endif
     const carbon::int32_3d dims = pg->dims();
     if (world_rank == 0) {
       CARBON_LOG_INFO("cg_poisson_unified: process_grid={}x{}x{} (world_size={})", dims.x, dims.y,
@@ -1922,7 +2698,7 @@ main(int argc,
         return EXIT_FAILURE;
       }
       carbon::Dense dense(sys, global, stencil);
-      return run_cg_dispatch(dense, sys, opts, "dense", ctx);
+      return run_grid<carbon::Dense, /*kAllowSingle=*/true>(dense, sys, opts, "dense", ctx);
     }
     if (opts.grid_kind == "dense_distributed") {
       if (opts.halo_exchange != "staged" && opts.halo_exchange != "direct") {
@@ -1942,7 +2718,8 @@ main(int argc,
         dense_distributed.emplace(sys, global, stencil, carbon::BoundaryModeDistributed::Open,
                                   carbon::float32_3d{}, 1.0F, std::nullopt, halo_exchange);
       }
-      return run_cg_dispatch(*dense_distributed, sys, opts, "dense_distributed", ctx);
+      return run_grid<carbon::DenseDistributed, /*kAllowSingle=*/true>(
+          *dense_distributed, sys, opts, "dense_distributed", ctx);
     }
     if (opts.grid_kind == "disg") {
       std::optional<carbon::DenseDisg> disg;
@@ -1953,14 +2730,13 @@ main(int argc,
       // }
       disg.emplace(sys, global, /*halo_z=*/1);
 
-      return run_cg_dispatch(*disg, sys, opts, "disg", ctx);
+      return run_grid<carbon::DenseDisg, /*kAllowSingle=*/false>(*disg, sys, opts, "disg", ctx);
     }
     if (opts.grid_kind == "block") {
       const int64_t nmax = std::max({opts.nx, opts.ny, opts.nz});
       const auto predicate = [nmax](const carbon::int64_3d& gc) -> bool {
         return sphere_predicate(nmax, gc);
       };
-      using BlockGrid = carbon::Block<SB>;
       std::optional<BlockGrid> block;
       // if (pg) {
       //   block.emplace(sys, global, predicate, "cg_poisson_unified_block", *pg);
@@ -1969,7 +2745,7 @@ main(int argc,
       // }
       block.emplace(sys, global, predicate, "cg_poisson_unified_block");
 
-      return run_cg_dispatch(*block, sys, opts, "block", ctx);
+      return run_grid<BlockGrid, /*kAllowSingle=*/false>(*block, sys, opts, "block", ctx);
     }
     if (opts.grid_kind == "disg_distributed") {
       std::optional<carbon::DenseDisgDistributed> disg_distributed;
@@ -1980,7 +2756,8 @@ main(int argc,
         // (System, int64_3d, Stencil)
         disg_distributed.emplace(sys, global, stencil);
       }
-      return run_cg_dispatch(*disg_distributed, sys, opts, "disg_distributed", ctx);
+      return run_grid<carbon::DenseDisgDistributed, /*kAllowSingle=*/true>(
+          *disg_distributed, sys, opts, "disg_distributed", ctx);
     }
     CARBON_LOG_ERROR(
         "cg_poisson_unified: unknown --grid '{}' (expected "

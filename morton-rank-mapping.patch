@@ -1,0 +1,133 @@
+diff -ruN a/include/carbon/process_grid.h b/include/carbon/process_grid.h
+--- a/include/carbon/process_grid.h	2026-12-14 00:02:31.511399805 +0000
++++ b/include/carbon/process_grid.h	2026-12-14 00:02:31.517034298 +0000
+@@ -34,6 +34,13 @@
+   Custom = 3,
+ };
+ 
++/** How @c ProcessGrid::topology_aware assigns MPI ranks to logical grid positions. */
++enum class RankMappingPolicy : std::uint8_t {
++  Identity = 0,         ///< Logical rank == MPI world rank, as in @c ProcessGrid::make.
++  CompactNodeTile = 1,  ///< One compact tile per node; nodes placed row-major, Z fastest.
++  MortonNodeTile = 2,   ///< One compact tile per node; nodes placed along a Morton (Z) curve.
++};
++
+ /**
+  * Rank <-> process-coordinate mapping for a 3D decomposition.
+  *
+@@ -88,12 +95,13 @@
+    * are selected by @ref make; ranks on each node are placed in a compact
+    * sub-grid of that process grid. All ranks must call this collectively.
+    *
+-   * The automatic local sub-grid is selected to balance the fractions
+-   * (local_dims / process_grid_dims), subject to divisibility constraints.
++   * The automatic local sub-grid is the most compact one that divides the
++   * process grid; balance of (local_dims / process_grid_dims) breaks ties.
+    */
+   [[nodiscard]] static auto
+   topology_aware(const Distributed& distributed,
+-                 DecompositionMode mode) -> ProcessGrid;
++                 DecompositionMode mode,
++                 RankMappingPolicy policy = RankMappingPolicy::CompactNodeTile) -> ProcessGrid;
+ 
+   /**
+    * Topology-aware mapping with an explicitly selected node-local process-grid
+@@ -103,7 +111,8 @@
+   [[nodiscard]] static auto
+   topology_aware(const Distributed& distributed,
+                  DecompositionMode mode,
+-                 int32_3d local_dims) -> ProcessGrid;
++                 int32_3d local_dims,
++                 RankMappingPolicy policy = RankMappingPolicy::CompactNodeTile) -> ProcessGrid;
+ 
+   /**
+    * Return a copy with an explicit logical-rank -> MPI-world-rank permutation.
+diff -ruN a/src/process_grid.cpp b/src/process_grid.cpp
+--- a/src/process_grid.cpp	2026-12-14 00:02:31.512235434 +0000
++++ b/src/process_grid.cpp	2026-12-14 00:02:31.517746651 +0000
+@@ -187,6 +187,39 @@
+   return best;
+ }
+ 
++// Z-curve key: interleaved coordinate bits, z lowest so that Z stays the fastest axis.
++[[nodiscard]] auto
++morton_key(int32_3d c) -> std::uint64_t {
++  std::uint64_t key = 0;
++  for (int bit = 0; bit < 21; ++bit) {
++    key |= static_cast<std::uint64_t>((c.z >> bit) & 1) << (3 * bit);
++    key |= static_cast<std::uint64_t>((c.y >> bit) & 1) << (3 * bit + 1);
++    key |= static_cast<std::uint64_t>((c.x >> bit) & 1) << (3 * bit + 2);
++  }
++  return key;
++}
++
++// Node-grid coordinate of every node, indexed by node_id. Sorting real coordinates (instead of
++// decoding node_id bits) also works when the node grid is not a power of two.
++[[nodiscard]] auto
++node_coordinates(int32_3d node_dims,
++                 RankMappingPolicy policy) -> std::vector<int32_3d> {
++  std::vector<int32_3d> coords;
++  for (int32_t x = 0; x < node_dims.x; ++x) {
++    for (int32_t y = 0; y < node_dims.y; ++y) {
++      for (int32_t z = 0; z < node_dims.z; ++z) {
++        coords.push_back(int32_3d{x, y, z});
++      }
++    }
++  }
++  if (policy == RankMappingPolicy::MortonNodeTile) {
++    std::sort(coords.begin(), coords.end(), [](const int32_3d& a, const int32_3d& b) {
++      return morton_key(a) < morton_key(b);
++    });
++  }
++  return coords;
++}
++
+ #endif
+ 
+ }  // namespace
+@@ -243,17 +276,25 @@
+ #ifdef CARBON_HAVE_MPI_NCCL
+ auto
+ ProcessGrid::topology_aware(const Distributed& distributed,
+-                            DecompositionMode mode) -> ProcessGrid {
++                            DecompositionMode mode,
++                            RankMappingPolicy policy) -> ProcessGrid {
++  if (policy == RankMappingPolicy::Identity) {
++    return make(distributed.world_size(), mode);
++  }
+   const int32_3d dims = factorized_dims(distributed.world_size(), mode);
+   const int32_3d local_dims = choose_local_dims(dims, distributed.local_size());
+-  return topology_aware(distributed, mode, local_dims);
++  return topology_aware(distributed, mode, local_dims, policy);
+ }
+ 
+ auto
+ ProcessGrid::topology_aware(const Distributed& distributed,
+                             DecompositionMode mode,
+-                            int32_3d local_dims) -> ProcessGrid {
++                            int32_3d local_dims,
++                            RankMappingPolicy policy) -> ProcessGrid {
+   ProcessGrid grid = make(distributed.world_size(), mode);
++  if (policy == RankMappingPolicy::Identity) {
++    return grid;
++  }
+   const int32_3d dims = grid.dims();
+   if (local_dims.x <= 0 || local_dims.y <= 0 || local_dims.z <= 0 ||
+       dims.x % local_dims.x != 0 || dims.y % local_dims.y != 0 ||
+@@ -293,6 +334,7 @@
+ 
+   const std::vector<int> ordered_leaders(leaders.begin(), leaders.end());
+   std::vector<int32_t> logical_to_world(static_cast<size_t>(distributed.world_size()), -1);
++  const std::vector<int32_3d> node_coords = node_coordinates(node_dims, policy);
+   for (int world_rank = 0; world_rank < distributed.world_size(); ++world_rank) {
+     const RankTopology& loc = topology[static_cast<size_t>(world_rank)];
+     const auto it = std::lower_bound(ordered_leaders.begin(), ordered_leaders.end(),
+@@ -303,7 +345,7 @@
+           "ProcessGrid::topology_aware: invalid topology record for world rank {}", world_rank);
+     }
+     const int node_id = static_cast<int>(it - ordered_leaders.begin());
+-    const int32_3d node_coord = coords_from_linear(node_id, node_dims);
++    const int32_3d node_coord = node_coords[static_cast<size_t>(node_id)];
+     const int32_3d local_coord = coords_from_linear(loc.local_rank, local_dims);
+     const int32_3d logical_coord{node_coord.x * local_dims.x + local_coord.x,
+                                  node_coord.y * local_dims.y + local_coord.y,

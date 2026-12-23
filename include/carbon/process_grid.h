@@ -4,8 +4,13 @@
 #include <carbon/integer3d.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace carbon {
+
+#ifdef CARBON_HAVE_MPI_NCCL
+class Distributed;
+#endif
 
 /**
  * Axis index used by per-axis process-grid and boundary queries.
@@ -27,6 +32,13 @@ enum class DecompositionMode : std::uint8_t {
   Pencil = 1,
   Brick = 2,
   Custom = 3,
+};
+
+/** How @c ProcessGrid::topology_aware assigns MPI ranks to logical grid positions. */
+enum class RankMappingPolicy : std::uint8_t {
+  Identity = 0,         ///< Logical rank == MPI world rank, as in @c ProcessGrid::make.
+  CompactNodeTile = 1,  ///< One compact tile per node; nodes placed row-major, Z fastest.
+  MortonNodeTile = 2,   ///< One compact tile per node; nodes placed along a Morton (Z) curve.
 };
 
 /**
@@ -77,6 +89,40 @@ public:
          int32_t py,
          int32_t pz) -> ProcessGrid;
 
+#ifdef CARBON_HAVE_MPI_NCCL
+  /**
+   * Build a topology-aware mapping for an MPI run. The process-grid dimensions
+   * are selected by @ref make; ranks on each node are placed in a compact
+   * sub-grid of that process grid. All ranks must call this collectively.
+   *
+   * The automatic local sub-grid is the most compact one that divides the
+   * process grid; balance of (local_dims / process_grid_dims) breaks ties.
+   */
+  [[nodiscard]] static auto
+  topology_aware(const Distributed& distributed,
+                 DecompositionMode mode,
+                 RankMappingPolicy policy = RankMappingPolicy::CompactNodeTile) -> ProcessGrid;
+
+  /**
+   * Topology-aware mapping with an explicitly selected node-local process-grid
+   * shape. The local dimensions must multiply to local_size and divide the
+   * global process-grid dimensions axis by axis. All ranks call collectively.
+   */
+  [[nodiscard]] static auto
+  topology_aware(const Distributed& distributed,
+                 DecompositionMode mode,
+                 int32_3d local_dims,
+                 RankMappingPolicy policy = RankMappingPolicy::CompactNodeTile) -> ProcessGrid;
+
+  /**
+   * Return a copy with an explicit logical-rank -> MPI-world-rank permutation.
+   * The vector is indexed by logical row-major rank and stores its physical
+   * MPI_COMM_WORLD rank. It must be a permutation of [0, world_size()).
+   */
+  [[nodiscard]] auto
+  with_rank_mapping(std::vector<int32_t> logical_to_world) const -> ProcessGrid;
+#endif
+
   /** Process-grid dimensions as @c (Px,Py,Pz). */
   [[nodiscard]] auto
   dims() const noexcept -> int32_3d {
@@ -102,7 +148,9 @@ public:
   }
 
   /**
-   * Map a global rank to process coordinates.
+   * Map an MPI world rank (or local GPU index in a non-MPI run) to process
+   * coordinates. With a rank permutation, the input is always the physical
+   * world rank; the returned coordinates are logical domain coordinates.
    *
    * @throws std::out_of_range if @p rank is outside @c [0,world_size()).
    */
@@ -110,7 +158,8 @@ public:
   coords_of(int32_t rank) const -> int32_3d;
 
   /**
-   * Map process coordinates back to the global rank.
+   * Map logical process coordinates back to the physical world rank (or local
+   * GPU index when using the identity mapping).
    *
    * @throws std::out_of_range if any coordinate is outside its axis' grid extent.
    */
@@ -125,6 +174,12 @@ private:
 
   int32_3d dims_{1, 1, 1};
   DecompositionMode mode_{DecompositionMode::Slab};
+#ifdef CARBON_HAVE_MPI_NCCL
+  // Empty vectors mean identity mapping. Otherwise both vectors are full
+  // permutations: logical_to_world_[logical] = physical world rank.
+  std::vector<int32_t> logical_to_world_{};
+  std::vector<int32_t> world_to_logical_{};
+#endif
 };
 
 }  // namespace carbon

@@ -5,8 +5,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace carbon {
+
+/** Per-world-rank placement information gathered from MPI shared-memory domains. */
+struct RankTopology {
+  int node_leader_world_rank{};
+  int local_rank{};
+  int local_size{};
+};
 
 namespace detail {
 class Communicator;
@@ -85,6 +93,17 @@ public:
    */
   [[nodiscard]] auto
   local_size() const noexcept -> int;
+
+#ifdef CARBON_HAVE_MPI_NCCL
+  /**
+   * Collect the physical node/local-rank placement of every MPI world rank.
+   * This is collective on MPI_COMM_WORLD and must be called by every rank.
+   * Node identity is represented by the world rank of that node's local leader;
+   * no assumption is made that ranks belonging to a node are contiguous.
+   */
+  [[nodiscard]] auto
+  rank_topology() const -> std::vector<RankTopology>;
+#endif
 
   /**
    * Pin the calling thread's CUDA device for the rank's exclusive use. If the launcher has
