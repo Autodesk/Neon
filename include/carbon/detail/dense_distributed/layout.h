@@ -33,6 +33,105 @@
 
 namespace carbon::detail::dense_distributed {
 
+/**
+ * Storage padding for @ref DenseDistributed spans.
+ *
+ * With padding disabled the layout is exactly the historical compact one:
+ * @c y_stride == haloed.x, no lead pad, and @c component_stride == haloed.z * xy_pitch.
+ * Slab and pencil layouts stay compact by default.
+ *
+ * Brick layouts (@c halo.x > 0) enable padding by default through @c auto_pad_brick. Rationale:
+ * the x-halo shifts the Internal view start (buffer @c 2 * halo.x) off a warp-aligned buffer
+ * origin; without padding every internal warp writes a misaligned cache-line partial and
+ * triggers write-allocate on every row. Measured on 8xH100 N=1024 brick: 78% -> 90% of pencil.
+ * Set @c auto_pad_brick to false to force compact brick (for comparison tests); @c pad_rows =
+ * true always wins and pads every decomposition regardless.
+ *
+ * With padding active, each y row is rounded up to @p row_alignment elements, each component
+ * plane starts with a lead pad so buffer @c x == 2 * halo.x (the Internal view start) is
+ * @p row_alignment aligned, and the component stride is rounded up to @p component_alignment
+ * elements. Both alignments are in elements, not bytes; the defaults (32 and 64) are 128 B and
+ * 256 B for a 4-byte element such as the fp32 LBM populations. @p component_alignment must be a
+ * multiple of @p row_alignment.
+ */
+struct LayoutOptions {
+  bool pad_rows{false};
+  int64_t row_alignment{32};
+  int64_t component_alignment{64};
+  bool auto_pad_brick{true};
+};
+
+/** Round @p value up to the next multiple of @p alignment (which must be positive). */
+[[nodiscard]] inline auto
+round_up(int64_t value,
+         int64_t alignment) -> int64_t {
+  if (alignment <= 0) {
+    carbon::log::throw_with_log<std::invalid_argument>(
+        "DenseDistributed: storage alignment must be positive (alignment={})", alignment);
+  }
+  if (value < 0) {
+    carbon::log::throw_with_log<std::invalid_argument>(
+        "DenseDistributed: cannot round a negative extent (value={})", value);
+  }
+  const int64_t remainder = value % alignment;
+  if (remainder == 0) {
+    return value;
+  }
+  const int64_t delta = alignment - remainder;
+  if (value > std::numeric_limits<int64_t>::max() - delta) {
+    carbon::log::throw_with_log<std::overflow_error>(
+        "DenseDistributed: padded storage extent overflows int64 (value={}, alignment={})", value,
+        alignment);
+  }
+  return value + delta;
+}
+
+/** Per-component storage strides derived from an extent and @ref LayoutOptions. */
+struct StoragePadding {
+  int64_t y_stride{};
+  int64_t lead_pad{};
+  int64_t xy_pitch{};
+  int64_t component_stride{};
+};
+
+/**
+ * Compute the storage layout for @p haloed / @p halo. The returned offsets are all in
+ * elements. The default @ref LayoutOptions reproduces the historical compact layout on slab /
+ * pencil and auto-pads brick layouts (@c halo.x > 0).
+ */
+[[nodiscard]] inline auto
+storage_padding(const int64_3d& haloed,
+                const int64_3d& halo,
+                const LayoutOptions& layout = {}) -> StoragePadding {
+  StoragePadding p;
+  p.y_stride = haloed.x;
+  p.lead_pad = 0;
+  p.xy_pitch = haloed.x * haloed.y;
+  p.component_stride = haloed.z * p.xy_pitch;
+  const bool brick_layout = halo.x > 0;
+  const bool effective_pad = layout.pad_rows || (layout.auto_pad_brick && brick_layout);
+  if (!effective_pad) {
+    return p;  // compact — the default for slab / pencil
+  }
+  if (layout.row_alignment <= 0 || layout.component_alignment <= 0) {
+    carbon::log::throw_with_log<std::invalid_argument>(
+        "DenseDistributed: storage alignments must be positive (row={}, component={})",
+        layout.row_alignment, layout.component_alignment);
+  }
+  if (layout.component_alignment % layout.row_alignment != 0) {
+    carbon::log::throw_with_log<std::invalid_argument>(
+        "DenseDistributed: component_alignment ({}) must be a multiple of row_alignment ({})",
+        layout.component_alignment, layout.row_alignment);
+  }
+  p.y_stride = round_up(haloed.x, layout.row_alignment);
+  // Align the Internal view start (buffer x == 2 * halo.x), not the owned start.
+  p.lead_pad =
+      (layout.row_alignment - ((2 * halo.x) % layout.row_alignment)) % layout.row_alignment;
+  p.xy_pitch = p.y_stride * haloed.y;
+  p.component_stride = round_up(p.lead_pad + haloed.z * p.xy_pitch, layout.component_alignment);
+  return p;
+}
+
 /** Split @p n layers over @p num_parts coordinates as evenly as possible (earlier ones get +1). */
 [[nodiscard]] inline auto
 split_extent(int64_t n,
@@ -130,8 +229,14 @@ struct RankChunk {
   int64_3d halo{};
   /** Storage extent: owned + 2 * halo on each axis. */
   int64_3d haloed{};
-  /** Elements per XY plane (@c haloed.x * haloed.y). */
+  /** Elements between adjacent y rows; @c haloed.x when row padding is disabled. */
+  int64_t y_stride{};
+  /** Elements per XY plane, including row padding when enabled. */
   int64_t xy_pitch{};
+  /** Elements per component plane, including lead pad and tail padding. */
+  int64_t component_stride{};
+  /** Elements before buffer @c x == 0 in each component plane. */
+  int64_t lead_pad{};
 };
 
 /** Chunk owned by process coordinate @p coords of @p pg over @p global, with halo @p halo. */
@@ -139,7 +244,8 @@ struct RankChunk {
 rank_chunk(const int64_3d& global,
            const ProcessGrid& pg,
            int32_3d coords,
-           const int64_3d& halo) -> RankChunk {
+           const int64_3d& halo,
+           const LayoutOptions& layout = {}) -> RankChunk {
   const int32_3d dims = pg.dims();
   const auto locate = [](int64_t n, int32_t parts, int32_t coord) -> std::pair<int64_t, int64_t> {
     const std::vector<size_t> counts = split_extent(n, static_cast<size_t>(parts));
@@ -158,7 +264,11 @@ rank_chunk(const int64_3d& global,
   c.halo = halo;
   c.offset = {ox - halo.x, oy - halo.y, oz - halo.z};
   c.haloed = {nx + 2 * halo.x, ny + 2 * halo.y, nz + 2 * halo.z};
-  c.xy_pitch = c.haloed.x * c.haloed.y;
+  const StoragePadding padding = storage_padding(c.haloed, c.halo, layout);
+  c.y_stride = padding.y_stride;
+  c.xy_pitch = padding.xy_pitch;
+  c.component_stride = padding.component_stride;
+  c.lead_pad = padding.lead_pad;
   return c;
 }
 

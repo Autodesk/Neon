@@ -89,7 +89,8 @@ DenseDistributed::init_common_(System system,
                                float spacing,
                                ProcessGrid process_grid,
                                std::optional<LaunchShape> block_override,
-                               HaloExchangeMode halo_exchange) {
+                               HaloExchangeMode halo_exchange,
+                               LayoutOptions layout) {
   if (!std::isfinite(spacing) || spacing <= 0.0F) {
     log::throw_with_log<std::invalid_argument>(
         "DenseDistributed: spacing must be finite and strictly positive (spacing={})", spacing);
@@ -117,6 +118,7 @@ DenseDistributed::init_common_(System system,
   stencil_ = std::move(stencil);
   boundary_mode_ = boundary_mode;
   halo_exchange_ = halo_exchange;
+  layout_ = layout;
   origin_ = origin;
   spacing_ = spacing;
   process_grid_ = std::move(process_grid);
@@ -196,12 +198,12 @@ DenseDistributed::init_common_(System system,
     const int32_3d gpu_coords =
         distributed ? coords : process_grid_.coords_of(static_cast<int32_t>(i));
     const detail::dense_distributed::RankChunk chunk =
-        detail::dense_distributed::rank_chunk(global_, process_grid_, gpu_coords, halo);
+        detail::dense_distributed::rank_chunk(global_, process_grid_, gpu_coords, halo, layout_);
 
     try {
-      return detail::dense_distributed::Span::checked(chunk.haloed, global_, chunk.xy_pitch,
-                                                      chunk.offset, chunk.halo, boundary_mode_,
-                                                      legacy_slab, origin_, spacing_);
+      return detail::dense_distributed::Span::checked(
+          chunk.haloed, global_, chunk.xy_pitch, chunk.offset, chunk.halo, boundary_mode_,
+          legacy_slab, origin_, spacing_, chunk.y_stride, chunk.component_stride, chunk.lead_pad);
     } catch (const std::overflow_error& e) {
       log::throw_with_log<std::overflow_error>("DenseDistributed: {}", e.what());
     }
@@ -251,13 +253,14 @@ DenseDistributed::DenseDistributed(System system,
                                    float32_3d origin,
                                    float spacing,
                                    std::optional<LaunchShape> block_override,
-                                   HaloExchangeMode halo_exchange)
+                                   HaloExchangeMode halo_exchange,
+                                   LayoutOptions layout)
     : DenseDistributed() {
   const int world_size = resolve_world_size(system);
   const ProcessGrid pg =
       world_size > 0 ? ProcessGrid::make(world_size, DecompositionMode::Slab) : ProcessGrid{};
   init_common_(std::move(system), global_extent, std::move(stencil), boundary_mode, origin, spacing,
-               pg, block_override, halo_exchange);
+               pg, block_override, halo_exchange, layout);
 }
 
 DenseDistributed::DenseDistributed(System system,
@@ -268,13 +271,14 @@ DenseDistributed::DenseDistributed(System system,
                                    float32_3d origin,
                                    float spacing,
                                    std::optional<LaunchShape> block_override,
-                                   HaloExchangeMode halo_exchange)
+                                   HaloExchangeMode halo_exchange,
+                                   LayoutOptions layout)
     : DenseDistributed() {
   const int world_size = resolve_world_size(system);
   const ProcessGrid pg =
       world_size > 0 ? ProcessGrid::make(world_size, decomposition) : ProcessGrid{};
   init_common_(std::move(system), global_extent, std::move(stencil), boundary_mode, origin, spacing,
-               pg, block_override, halo_exchange);
+               pg, block_override, halo_exchange, layout);
 }
 
 DenseDistributed::DenseDistributed(System system,
@@ -285,10 +289,11 @@ DenseDistributed::DenseDistributed(System system,
                                    float32_3d origin,
                                    float spacing,
                                    std::optional<LaunchShape> block_override,
-                                   HaloExchangeMode halo_exchange)
+                                   HaloExchangeMode halo_exchange,
+                                   LayoutOptions layout)
     : DenseDistributed() {
   init_common_(std::move(system), global_extent, std::move(stencil), boundary_mode, origin, spacing,
-               std::move(process_grid), block_override, halo_exchange);
+               std::move(process_grid), block_override, halo_exchange, layout);
 }
 
 auto
